@@ -63,9 +63,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.4.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.9.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • Streaming Tokens • Keep-Warm • Specific GPU Routing • S3 Volumes</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • Fast Token Streaming • 0.045s Keep-Warm • ASGI Web Apps • WebSockets • S3 Volumes • Tunnels</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
@@ -306,7 +306,9 @@ async def dashboard_ui():
           } else {
             epBody.innerHTML = data.endpoints.map(ep => `
               <tr class="hover:bg-slate-800/30">
-                <td class="px-5 py-3 font-semibold font-mono text-cyan-400">${ep.method}</td>
+                <td class="px-5 py-3 font-semibold font-mono text-cyan-400">
+                  ${ep.is_asgi ? '<span class="px-1.5 py-0.5 rounded bg-purple-950 text-purple-400 border border-purple-800 text-[10px] mr-1.5 font-sans font-normal">ASGI</span>' : ''}${ep.method}${ep.auth ? '<span class="px-1.5 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800 text-[10px] ml-1.5 font-sans font-normal">Auth</span>' : ''}
+                </td>
                 <td class="px-5 py-3 font-mono text-emerald-400 hover:underline">
                   <a href="/web/${ep.app_name}/${ep.function_name}" target="_blank">/web/${ep.app_name}/${ep.function_name}</a>
                 </td>
@@ -364,8 +366,14 @@ async def dashboard_ui():
 
               return `
                 <tr class="hover:bg-slate-800/30">
-                  <td class="px-5 py-3 text-slate-300">${t.task_id.substring(0, 8)}</td>
-                  <td class="px-5 py-3 font-sans font-medium text-white">${t.app_name} / <span class="text-cyan-400">${t.function_name}()</span></td>
+                  <td class="px-5 py-3 text-slate-300">
+                    ${t.task_id.substring(0, 8)}
+                    ${t.retry_count > 0 ? `<span class="text-[10px] px-1 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800 ml-1 font-sans">retry #${t.retry_count}</span>` : ''}
+                  </td>
+                  <td class="px-5 py-3 font-sans font-medium text-white">
+                    ${t.app_name} / <span class="text-cyan-400">${t.function_name}()</span>
+                    ${t.concurrency_limit ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 ml-1.5 font-normal">limit: ${t.concurrency_limit}</span>` : ''}
+                  </td>
                   <td class="px-5 py-3 text-slate-400 text-[11px]">${t.image}</td>
                   <td class="px-5 py-3 font-sans text-xs">${t.gpu ? '⚡ Yes' : 'No'}</td>
                   <td class="px-5 py-3 font-sans">${statusBadge}</td>

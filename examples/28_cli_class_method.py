@@ -45,3 +45,4 @@ if __name__ == "__main__":
     assert "Initializing neural weights into VRAM" in res.stdout
     assert "'confidence': 0.98" in res.stdout
     print("🎉 Example 28 (Parameterized Class CLI Runner) PASSED perfectly!")
+

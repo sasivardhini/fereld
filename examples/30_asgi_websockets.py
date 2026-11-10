@@ -59,3 +59,4 @@ if __name__ == "__main__":
     print("🚀 Testing Full Bidirectional WebSockets in ASGI Web Apps...")
     asyncio.run(test_websocket_client())
     print("🎉 Example 30 (WebSockets in ASGI Web Apps) PASSED perfectly!")
+

@@ -46,3 +46,4 @@ if __name__ == "__main__":
     assert res["file_exists"] is True, f"Expected /opt/models/weights.bin to exist! Got: {res}"
     assert res["content"] == "OPENMODAL_PRE_BAKED_WEIGHTS_V1", f"Unexpected content: {res}"
     print("🎉 Example 27 (Image.run_function) PASSED perfectly!")
+
