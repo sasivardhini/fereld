@@ -12,8 +12,11 @@ import docker
 import websockets
 
 RUNNER_SCRIPT = """# OpenModal Container Runner
-import cloudpickle
 import sys
+import os
+sys.path.insert(0, "/workspace")
+
+import cloudpickle
 import traceback
 
 def main():
@@ -164,6 +167,11 @@ class OpenModalWorker:
         os.makedirs(workdir, exist_ok=True)
 
         try:
+            # Inject cloudpickle runtime into the container workspace
+            import cloudpickle
+            cp_src = os.path.dirname(cloudpickle.__file__)
+            shutil.copytree(cp_src, os.path.join(workdir, "cloudpickle"), dirs_exist_ok=True)
+
             # Write payload & runner script
             payload_bytes = base64.b64decode(payload_b64)
             with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
