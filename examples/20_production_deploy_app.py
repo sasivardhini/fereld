@@ -29,3 +29,4 @@ def health_monitor():
 def heavy_batch_processor(batch_id: str):
     print(f"⚡ Processing batch {batch_id} with 2 CPUs and 1Gi RAM...")
     return f"Batch {batch_id} completed successfully"
+

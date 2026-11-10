@@ -27,6 +27,7 @@ class WebEndpointRecord(BaseModel):
     gpu: Union[bool, str] = False
     timeout: int = 300
     keep_warm: int = 0
+    auth: bool = False
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0

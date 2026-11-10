@@ -20,6 +20,16 @@ class App:
         self.registered_functions: Dict[str, RemoteFunction] = {}
         self.registered_endpoints: Dict[str, dict] = {}
         self.registered_crons: Dict[str, dict] = {}
+        self._local_entrypoint_fn: Optional[Callable] = None
+
+    def local_entrypoint(self) -> Callable[[Callable], Callable]:
+        """
+        Decorator to designate the local entrypoint function executed by `openmodal run script.py`.
+        """
+        def decorator(fn: Callable) -> Callable:
+            self._local_entrypoint_fn = fn
+            return fn
+        return decorator
 
     def function(
         self,
@@ -119,10 +129,12 @@ class App:
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         mounts: Optional[List[Mount]] = None,
+        auth: bool = False,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that exposes a Python function as a public HTTPS web endpoint with scale-to-zero.
+        If auth=True, requires 'Authorization: Bearer <token>' header on incoming requests.
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = RemoteFunction(
@@ -143,7 +155,7 @@ class App:
                 name=name
             )
             self.registered_functions[remote_fn.name] = remote_fn
-            self._register_web_endpoint(remote_fn, method)
+            self._register_web_endpoint(remote_fn, method, auth=auth)
             return remote_fn
         return decorator
 
@@ -190,7 +202,7 @@ class App:
         except Exception:
             pass
 
-    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str):
+    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str, auth: bool = False):
         endpoint_url = f"{config.control_plane_url}/v1/web/register"
         payload_bytes = cloudpickle.dumps({
             "func": remote_fn.fn,
@@ -212,6 +224,7 @@ class App:
             "volumes": volumes_dict,
             "gpu": remote_fn.gpu,
             "timeout": remote_fn.timeout,
+            "auth": auth,
             "payload_b64": payload_b64
         }
         self.registered_endpoints[remote_fn.name] = body

@@ -20,6 +20,7 @@ class WebEndpointRegisterRequest(BaseModel):
     volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: bool = False
     timeout: int = 300
+    auth: bool = False
     payload_b64: str
 
 @router.post("/v1/web/register")
@@ -34,6 +35,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
         volumes=req.volumes,
         gpu=req.gpu,
         timeout=req.timeout,
+        auth=req.auth,
         payload_b64=req.payload_b64
     )
     state.web_endpoints[key] = record
@@ -59,6 +61,15 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         )
 
     endpoint = state.web_endpoints[key]
+    if endpoint.auth:
+        auth_hdr = request.headers.get("Authorization", "")
+        token = auth_hdr.split(" ")[1] if auth_hdr.startswith("Bearer ") else auth_hdr
+        if token != "dev-secret-key" and token != "cluster-secret-token":
+            raise HTTPException(
+                status_code=401,
+                detail=f"Unauthorized: Web endpoint '{key}' requires valid Bearer authentication token."
+            )
+
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)
 

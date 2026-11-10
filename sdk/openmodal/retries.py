@@ -20,3 +20,4 @@ class Retries:
             "backoff_coefficient": self.backoff_coefficient,
             "initial_delay": self.initial_delay
         }
+

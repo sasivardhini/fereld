@@ -170,11 +170,73 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         "status": "DISPATCHED"
     }
 
+@router.get("/api/ps")
+async def get_active_tasks():
+    active = []
+    now = time.time()
+    for t in state.tasks.values():
+        if t.status in ("RUNNING", "QUEUED"):
+            active.append({
+                "task_id": t.task_id,
+                "app_name": t.app_name,
+                "function_name": t.function_name,
+                "status": t.status,
+                "worker_id": t.worker_id or "queued",
+                "cpu": t.cpu,
+                "memory": t.memory,
+                "gpu": t.gpu,
+                "uptime_seconds": round(now - t.started_at, 1) if t.started_at else 0
+            })
+    return {"active_tasks": active}
+
+def _find_task(task_id: str) -> Optional[TaskRecord]:
+    if task_id in state.tasks:
+        return state.tasks[task_id]
+    for tid, t in state.tasks.items():
+        if tid.startswith(task_id):
+            return t
+
+    # Query SQLite database for prefix match
+    try:
+        from ..database import get_db
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM tasks WHERE task_id LIKE ? || '%' ORDER BY created_at DESC LIMIT 1", (task_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            import json
+            return TaskRecord(
+                task_id=row["task_id"],
+                app_name=row["app_name"] or "default",
+                function_name=row["function_name"] or "default",
+                image=row["image"] or "python:3.10-slim",
+                status=row["status"] or "UNKNOWN",
+                logs=json.loads(row["logs"]) if row["logs"] else [],
+                error=row["error"]
+            )
+    except Exception:
+        pass
+    return None
+
+@router.get("/v1/tasks/{task_id}/logs")
+async def get_task_logs(task_id: str):
+    task = _find_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {
+        "task_id": task.task_id,
+        "status": task.status,
+        "logs": task.logs,
+        "error": task.error
+    }
+
 @router.get("/v1/tasks/{task_id}")
 async def get_task(task_id: str):
-    if task_id not in state.tasks:
+    task = _find_task(task_id)
+    if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    return state.tasks[task_id]
+    return task
 
 @router.websocket("/v1/tasks/{task_id}/stream")
 async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
