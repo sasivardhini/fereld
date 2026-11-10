@@ -28,6 +28,8 @@ class TaskCreateRequest(BaseModel):
     ports: Optional[List[int]] = None
     secrets: Optional[List[Dict[str, Any]]] = None
     mounts: Optional[List[Dict[str, Any]]] = None
+    region: Optional[str] = None
+    sandbox: str = "docker"
     payload_b64: str
 
 @router.post("/v1/tasks")
@@ -80,6 +82,9 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
                 timeout=req.timeout,
                 keep_warm=req.keep_warm,
                 mounts=req.mounts or [],
+                env=resolved_env,
+                region=req.region,
+                sandbox=req.sandbox,
                 payload_b64=req.payload_b64,
                 status="QUEUED",
                 worker_id=None
@@ -95,12 +100,14 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             }
 
     # 1. Find suitable worker
-    worker = state.find_available_worker(require_gpu=req.gpu)
+    worker = state.find_available_worker(require_gpu=req.gpu, require_region=req.region)
 
     if not worker:
         # Check if there are ANY matching workers regardless of capacity
         has_any_match = False
         for w in state.workers.values():
+            if req.region and w.region.lower() != req.region.lower():
+                continue
             if req.gpu:
                 if isinstance(req.gpu, str) and req.gpu.lower() not in ("true", "1", "yes"):
                     if any(req.gpu.lower() in (g.get("name") or "").lower() for g in w.gpus):
@@ -114,6 +121,11 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
                 break
 
         if not has_any_match:
+            if req.region:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"No worker nodes available in region '{req.region}'. Connect a worker in this region first!"
+                )
             req_name = req.gpu if isinstance(req.gpu, str) else "any"
             if req.gpu:
                 raise HTTPException(
@@ -145,6 +157,9 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             timeout=req.timeout,
             keep_warm=req.keep_warm,
             mounts=req.mounts or [],
+            env=resolved_env,
+            region=req.region,
+            sandbox=req.sandbox,
             payload_b64=req.payload_b64,
             status="QUEUED",
             worker_id=None
@@ -179,6 +194,9 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         timeout=req.timeout,
         keep_warm=req.keep_warm,
         mounts=req.mounts or [],
+        env=resolved_env,
+        region=req.region,
+        sandbox=req.sandbox,
         payload_b64=req.payload_b64,
         status="RUNNING",
         worker_id=worker.worker_id,
@@ -208,6 +226,8 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "ports": req.ports or [],
             "env": resolved_env,
             "mounts": req.mounts or [],
+            "region": req.region,
+            "sandbox": req.sandbox,
             "payload_b64": req.payload_b64
         })
 

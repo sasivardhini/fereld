@@ -101,7 +101,7 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.1.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.2.0</span>
                 </h1>
                 <p class="text-xs text-slate-400">BYOC Serverless Python • Dynamic Micro-Batching • Distributed Multi-Worker • RBAC • Compute Telemetry</p>
             </div>
@@ -326,6 +326,7 @@ async def dashboard_ui():
                             <th class="px-5 py-3 font-medium">Hostname</th>
                             <th class="px-5 py-3 font-medium">Hardware (CPUs / RAM)</th>
                             <th class="px-5 py-3 font-medium">GPUs</th>
+                            <th class="px-5 py-3 font-medium">Region & Latency</th>
                             <th class="px-5 py-3 font-medium">Active Tasks</th>
                             <th class="px-5 py-3 font-medium">Total Completed</th>
                             <th class="px-5 py-3 font-medium">Status</th>
@@ -333,7 +334,7 @@ async def dashboard_ui():
                     </thead>
                     <tbody id="workers-tbody" class="divide-y divide-slate-800/40">
                         <tr>
-                            <td colspan="7" class="px-5 py-6 text-center text-slate-500">
+                            <td colspan="8" class="px-5 py-6 text-center text-slate-500">
                                 No worker nodes connected. Start a worker to begin processing!
                             </td>
                         </tr>
@@ -572,7 +573,7 @@ async def dashboard_ui():
           // Workers table
           const wBody = document.getElementById('workers-tbody');
           if (data.workers.length === 0) {
-            wBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=cluster-secret-token</code></td></tr>';
+            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=cluster-secret-token</code></td></tr>';
           } else {
             wBody.innerHTML = data.workers.map(w => `
               <tr class="hover:bg-slate-800/30">
@@ -583,6 +584,11 @@ async def dashboard_ui():
                   ${w.gpus && w.gpus.length > 0 
                     ? `<span class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 font-medium">${w.gpus.length}x ${w.gpus[0].name || 'GPU'}</span>` 
                     : '<span class="text-slate-500">None (CPU only)</span>'}
+                </td>
+                <td class="px-5 py-3 font-sans">
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-950/80 text-indigo-300 border border-indigo-800 text-[11px] font-mono">
+                    🌐 ${w.region || 'local'} <span class="text-slate-400 text-[10px]">(${w.ping_ms ? w.ping_ms.toFixed(1) : '1.0'}ms)</span>
+                  </span>
                 </td>
                 <td class="px-5 py-3 text-amber-400 font-semibold">${w.active_tasks}</td>
                 <td class="px-5 py-3 text-slate-400">${w.total_tasks_completed}</td>

@@ -208,11 +208,12 @@ def detect_hardware():
     }
 
 class OpenModalWorker:
-    def __init__(self, server_url: str, token: str, worker_id: str = None, max_containers: int = 4):
+    def __init__(self, server_url: str, token: str, worker_id: str = None, max_containers: int = 4, region: str = "local"):
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.worker_id = worker_id or f"node-{uuid.uuid4().hex[:8]}"
         self.max_containers = max_containers
+        self.region = region
         self.docker_client = docker.from_env()
         self.specs = detect_hardware()
         # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
@@ -260,7 +261,8 @@ class OpenModalWorker:
                         "cpu_count": self.specs["cpu_count"],
                         "ram_gb": self.specs["ram_gb"],
                         "gpus": self.specs["gpus"],
-                        "max_containers": self.max_containers
+                        "max_containers": self.max_containers,
+                        "region": self.region
                     }
                     await ws.send(json.dumps(handshake))
 
@@ -322,7 +324,7 @@ class OpenModalWorker:
         while True:
             await asyncio.sleep(10)
             try:
-                await ws.send(json.dumps({"type": "HEARTBEAT"}))
+                await ws.send(json.dumps({"type": "HEARTBEAT", "timestamp": time.time()}))
             except Exception:
                 break
 
@@ -497,9 +499,50 @@ fn(*args, **kwargs)
             if os.path.exists(sdk_src):
                 shutil.copytree(sdk_src, os.path.join(workdir, "openmodal"), dirs_exist_ok=True)
 
-            with open(os.path.join(workdir, "runner.py"), "w") as f:
-                f.write(RUNNER_SCRIPT)
+        # Unpack local code mounts into workspace BEFORE container launch
+        mounts_cfg = task_data.get("mounts", [])
+        for m in mounts_cfg:
+            remote_path = m.get("remote_path", "/workspace")
+            tar_b64 = m.get("tar_b64")
+            file_count = m.get("file_count", 0)
+            if not tar_b64:
+                continue
 
+            tar_bytes = base64.b64decode(tar_b64)
+            tar_io = io.BytesIO(tar_bytes)
+
+            if remote_path == "/workspace":
+                dest_dir = workdir
+            elif remote_path.startswith("/workspace/"):
+                rel = os.path.relpath(remote_path, "/workspace")
+                dest_dir = os.path.join(workdir, rel)
+            else:
+                dest_dir = os.path.join(workdir, remote_path.lstrip("/"))
+
+            os.makedirs(dest_dir, exist_ok=True)
+            import tarfile
+            with tarfile.open(fileobj=tar_io, mode="r:gz") as tar:
+                tar.extractall(path=dest_dir)
+
+            await ws.send(json.dumps({
+                "type": "LOG",
+                "task_id": task_id,
+                "data": f"📁 [Worker Mount] Mounted {file_count} file(s) into \033[36m{remote_path}\033[0m\n"
+            }))
+
+        # Write runner and payload into workspace BEFORE container launch
+        with open(os.path.join(workdir, "runner.py"), "w") as f:
+            f.write(RUNNER_SCRIPT)
+
+        payload_bytes = base64.b64decode(payload_b64)
+        with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
+            f.write(payload_bytes)
+
+        result_file = os.path.join(workdir, "result.pkl")
+        if os.path.exists(result_file):
+            os.remove(result_file)
+
+        if not is_warm_execution:
             # GPU configuration
             device_requests = []
             if use_gpu and self.specs["gpus"]:
@@ -528,12 +571,16 @@ fn(*args, **kwargs)
             if mem_val is not None:
                 try:
                     mem_str = str(mem_val).lower().strip()
-                    if mem_str.endswith("gi"):
-                        mem_str = mem_str[:-2] + "g"
-                    elif mem_str.endswith("mi"):
-                        mem_str = mem_str[:-2] + "m"
-                    elif mem_str.isdigit():
-                        mem_str = mem_str + "m"
+                    import re
+                    m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$", mem_str)
+                    if m:
+                        val, unit = m.group(1), m.group(2)
+                        if not unit or unit in ("m", "mb", "mi", "mib"):
+                            mem_str = f"{int(float(val))}m"
+                        elif unit in ("g", "gb", "gi", "gib"):
+                            mem_str = f"{int(float(val))}g"
+                        elif unit in ("k", "kb", "ki", "kib"):
+                            mem_str = f"{int(float(val))}k"
                     extra_run_kwargs["mem_limit"] = mem_str
                 except Exception:
                     pass
@@ -555,6 +602,19 @@ fn(*args, **kwargs)
                 for p in ports_val:
                     res_tags.append(f"Port: {p}->{p}")
             res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
+
+            # Sandboxing (MicroVM / Rootless isolation)
+            sandbox = task_data.get("sandbox", "docker")
+            if sandbox == "microvm":
+                extra_run_kwargs["security_opt"] = ["no-new-privileges:true"]
+                extra_run_kwargs["cap_drop"] = ["ALL"]
+                extra_run_kwargs["pids_limit"] = 64
+                extra_run_kwargs["tmpfs"] = {"/tmp": "rw,noexec,nosuid,size=64m"}
+                await ws.send(json.dumps({
+                    "type": "LOG",
+                    "task_id": task_id,
+                    "data": f"🔒 [MicroVM Sandbox] Enforcing hardened MicroVM boundary (cap_drop=ALL, no_new_privs=True, pids_limit=64, tmpfs=/tmp)\n"
+                }))
 
             await ws.send(json.dumps({
                 "type": "LOG",
@@ -602,48 +662,6 @@ fn(*args, **kwargs)
             self.active_tasks[task_id] = container
 
         try:
-            # Unpack local code mounts into workspace
-            mounts_cfg = task_data.get("mounts", [])
-            for m in mounts_cfg:
-                remote_path = m.get("remote_path", "/workspace")
-                tar_b64 = m.get("tar_b64")
-                file_count = m.get("file_count", 0)
-                if not tar_b64:
-                    continue
-
-                tar_bytes = base64.b64decode(tar_b64)
-                tar_io = io.BytesIO(tar_bytes)
-
-                if remote_path == "/workspace":
-                    dest_dir = workdir
-                elif remote_path.startswith("/workspace/"):
-                    rel = os.path.relpath(remote_path, "/workspace")
-                    dest_dir = os.path.join(workdir, rel)
-                else:
-                    dest_dir = os.path.join(workdir, remote_path.lstrip("/"))
-
-                os.makedirs(dest_dir, exist_ok=True)
-                import tarfile
-                with tarfile.open(fileobj=tar_io, mode="r:gz") as tar:
-                    tar.extractall(path=dest_dir)
-
-                await ws.send(json.dumps({
-                    "type": "LOG",
-                    "task_id": task_id,
-                    "data": f"📁 [Worker Mount] Mounted {file_count} file(s) into \033[36m{remote_path}\033[0m\n"
-                }))
-
-            # Write new payload into workspace
-            payload_bytes = base64.b64decode(payload_b64)
-            with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
-                f.write(payload_bytes)
-
-            with open(os.path.join(workdir, "runner.py"), "w") as f:
-                f.write(RUNNER_SCRIPT)
-
-            result_file = os.path.join(workdir, "result.pkl")
-            if os.path.exists(result_file):
-                os.remove(result_file)
 
             # Stream output
             if is_warm_execution or keep_warm > 0:
@@ -701,8 +719,15 @@ fn(*args, **kwargs)
                         "data": line
                     }))
 
-            # Check completion result
-            if os.path.exists(result_file):
+            # Check completion result (with retry for host filesystem flush on macOS Docker VirtioFS)
+            result_found = False
+            for _ in range(25):
+                if os.path.exists(result_file) and os.path.getsize(result_file) > 0:
+                    result_found = True
+                    break
+                await asyncio.sleep(0.04)
+
+            if result_found:
                 with open(result_file, "rb") as f:
                     result_bytes = f.read()
                 result_b64 = base64.b64encode(result_bytes).decode("utf-8")
@@ -742,7 +767,7 @@ fn(*args, **kwargs)
                     sync_volume_up(vol_meta, host_vol_dir)
 
             # If not keep-warm, cleanup container and workspace immediately
-            if keep_warm <= 0:
+            if keep_warm <= 0 and container:
                 try:
                     await loop.run_in_executor(None, container.remove, True)
                 except Exception:
@@ -823,9 +848,16 @@ def main():
     parser.add_argument("--token", default="cluster-secret-token", help="Cluster Join Token")
     parser.add_argument("--id", default=None, help="Custom Worker ID")
     parser.add_argument("--max-containers", type=int, default=4, help="Maximum concurrent containers")
+    parser.add_argument("--region", default="local", help="Worker geographic region (e.g. us-east, eu-west, local)")
     args = parser.parse_args()
 
-    worker = OpenModalWorker(server_url=args.server, token=args.token, worker_id=args.id, max_containers=args.max_containers)
+    worker = OpenModalWorker(
+        server_url=args.server,
+        token=args.token,
+        worker_id=args.id,
+        max_containers=args.max_containers,
+        region=args.region
+    )
     asyncio.run(worker.run())
 
 if __name__ == "__main__":

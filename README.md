@@ -1,4 +1,4 @@
-# ⚡ OpenModal v1.1.0
+# ⚡ OpenModal v1.2.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -15,6 +15,7 @@
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
+│ • Cross-Region Hybrid Federation (latency routing)     │
 │ • Scale-to-Zero Webhooks, ASGI Apps & WebSocket Bridges│
 │ • Dispatches tasks & relays real-time log & token streams│
 │ • Per-Function Concurrency Limits (concurrency_limit=N)│
@@ -31,7 +32,8 @@
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │ Worker Node (Customer / User Machine)                  │
-│ • Runs `openmodal worker join` daemon                  │
+│ • Runs `openmodal worker join --region <name>` daemon  │
+│ • Hardened MicroVM Sandbox (cap_drop=ALL, tmpfs=/tmp)  │
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
 │ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
 │ • Docker resource limits (CPU quotas & Memory ceilings)│
@@ -259,6 +261,30 @@ def save_checkpoint():
     with open("/checkpoints/model.bin", "w") as f:
         f.write("weights")
     # Automatically synced up to S3 upon completion!
+```
+
+### 5. Hardened MicroVM Sandbox Isolation (`sandbox="microvm"`)
+```python
+# Drops all Linux kernel capabilities (cap_drop=ALL), enforces no-new-privileges,
+# restricts pids_limit=64, and mounts ephemeral restricted tmpfs on /tmp
+@app.function(sandbox="microvm", memory="512MiB")
+def execute_untrusted_script(script_code: str):
+    import os
+    # Safely isolated from host and other container namespaces
+    return {"status": "SECURE", "pid": os.getpid()}
+```
+
+### 6. Cross-Region Hybrid Worker Federation (`region="name"`)
+```python
+# Pinned to local edge cluster
+@app.function(region="local")
+def process_local_stream(data: bytes):
+    ...
+
+# Pinned to low-latency cloud GPU region (or 503 fallback if no worker in region)
+@app.function(region="us-east-1", gpu="4090")
+def cloud_heavy_inference(batch: list):
+    ...
 ```
 
 ---

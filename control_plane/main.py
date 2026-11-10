@@ -8,7 +8,7 @@ from .database import init_db
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.1.0"
+    version="1.2.0"
 )
 
 # Enable CORS for dashboard and external clients

@@ -407,19 +407,20 @@ def task_cancel(task_id: str):
     else:
         print(f"Response: {res}")
 
-def run_worker_join(server: str, token: str, max_containers: int, gpus: str):
+def run_worker_join(server: str, token: str, max_containers: int, gpus: str, region: str = "local"):
     import subprocess
     worker_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "agent", "worker.py"))
     cmd = [
         sys.executable, worker_script,
         "--server", server,
         "--token", token,
-        "--max-containers", str(max_containers)
+        "--max-containers", str(max_containers),
+        "--region", region
     ]
     env = os.environ.copy()
     if gpus:
         env["OPENMODAL_GPUS"] = gpus
-    print(f"🔌 Joining OpenModal Cluster at \033[36m{server}\033[0m (max containers: {max_containers})...")
+    print(f"🔌 Joining OpenModal Cluster at \033[36m{server}\033[0m [Region: \033[32m{region}\033[0m] (max containers: {max_containers})...")
     try:
         subprocess.run(cmd, env=env)
     except KeyboardInterrupt:
@@ -640,6 +641,7 @@ def main():
     w_join.add_argument("--token", default="cluster-secret-token", help="Cluster authentication token")
     w_join.add_argument("--max-containers", type=int, default=4, help="Max concurrent container executions")
     w_join.add_argument("--gpus", default="", help="Override GPU names (e.g. 'NVIDIA RTX 4090:24576')")
+    w_join.add_argument("--region", default="local", help="Worker geographic region tag (e.g. 'local', 'us-east', 'eu-west')")
 
     # openmodal shell
     shell_parser = subparsers.add_parser("shell", help="Launch an interactive terminal shell inside a remote container")
@@ -787,7 +789,7 @@ def main():
 
     elif args.command == "worker":
         if args.worker_cmd == "join":
-            run_worker_join(args.server, args.token, args.max_containers, args.gpus)
+            run_worker_join(args.server, args.token, args.max_containers, args.gpus, args.region)
         else:
             worker_parser.print_help()
 
@@ -829,7 +831,9 @@ def main():
         for w in res.get("workers", []):
             gpus = [g.get("name") for g in w.get("gpus", [])]
             gpu_str = f" | GPUs: {gpus}" if gpus else " | Mode: CPU"
-            print(f"    - Worker: \033[33m{w['worker_id']}\033[0m ({w['hostname']}) [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{gpu_str}")
+            region_str = f" | Region: \033[32m{w.get('region', 'local')}\033[0m"
+            lat_str = f" | Latency: {w.get('ping_ms', 1.0):.1f}ms"
+            print(f"    - Worker: \033[33m{w['worker_id']}\033[0m ({w['hostname']}) [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{region_str}{lat_str}{gpu_str}")
         print()
     else:
         parser.print_help()

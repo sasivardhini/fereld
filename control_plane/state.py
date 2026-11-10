@@ -14,6 +14,8 @@ class WorkerInfo(BaseModel):
     max_containers: int = 4
     active_tasks: int = 0
     total_tasks_completed: int = 0
+    region: str = "local"
+    ping_ms: float = 1.0
     connected_at: float = Field(default_factory=time.time)
     last_heartbeat: float = Field(default_factory=time.time)
 
@@ -51,6 +53,9 @@ class TaskRecord(BaseModel):
     timeout: int = 300
     keep_warm: int = 0
     mounts: List[Dict[str, Any]] = Field(default_factory=list)
+    env: Dict[str, str] = Field(default_factory=dict)
+    region: Optional[str] = None
+    sandbox: str = "docker"  # 'docker' or 'microvm'
     payload_b64: Optional[str] = ""
     status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED
     worker_id: Optional[str] = None
@@ -103,15 +108,19 @@ class SystemState:
                 del self.worker_sockets[worker_id]
             print(f"🔴 [Worker Disconnected] {worker_id}")
 
-    def find_available_worker(self, require_gpu: Union[bool, str, None] = False) -> Optional[WorkerInfo]:
+    def find_available_worker(self, require_gpu: Union[bool, str, None] = False, require_region: Optional[str] = None) -> Optional[WorkerInfo]:
         """
-        Finds the most suitable active worker node based on GPU requirements:
-        - None or False: Any worker
-        - True: Any worker with at least 1 GPU
-        - str (e.g. '4090', 'A100', 'T4', 'Apple'): Worker with matching GPU model name
+        Finds the most suitable active worker node based on GPU and geographic region requirements:
+        - require_gpu: Model name match or boolean
+        - require_region: e.g. 'us-east', 'eu-west', 'local'
         """
         candidates = []
         for w in self.workers.values():
+            # Filter by region if requested
+            if require_region:
+                if w.region.lower() != require_region.lower():
+                    continue
+
             if require_gpu:
                 if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
                     target_model = require_gpu.lower()
@@ -130,14 +139,15 @@ class SystemState:
         # Filter workers that still have available concurrency capacity
         available = [w for w in candidates if w.active_tasks < w.max_containers]
         if available:
-            available.sort(key=lambda x: x.active_tasks)
+            available.sort(key=lambda x: (x.active_tasks, x.ping_ms))
             return available[0]
 
         return None
 
-    def update_heartbeat(self, worker_id: str):
+    def update_heartbeat(self, worker_id: str, ping_ms: float = 1.0):
         if worker_id in self.workers:
             self.workers[worker_id].last_heartbeat = time.time()
+            self.workers[worker_id].ping_ms = ping_ms
 
     async def check_evict_dead_workers(self, timeout_seconds: float = 35.0) -> List[str]:
         now = time.time()
@@ -194,7 +204,7 @@ class SystemState:
                     if running_cnt >= task.concurrency_limit:
                         continue  # Wait for an instance of this specific function to complete
 
-                worker = self.find_available_worker(require_gpu=task.gpu)
+                worker = self.find_available_worker(require_gpu=task.gpu, require_region=task.region)
                 if worker and worker.worker_id in self.worker_sockets:
                     self.pending_queue.remove(task_id)
                     task.status = "RUNNING"
@@ -218,6 +228,9 @@ class SystemState:
                         "timeout": task.timeout,
                         "keep_warm": task.keep_warm,
                         "mounts": task.mounts,
+                        "env": task.env,
+                        "region": task.region,
+                        "sandbox": task.sandbox,
                         "payload_b64": task.payload_b64
                     }))
                     print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {task_id[:8]} to worker {worker.worker_id}")

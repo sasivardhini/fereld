@@ -189,6 +189,8 @@ class RemoteFunction:
         workers: int = 1,
         distributed: bool = False,
         world_size: int = 1,
+        region: Optional[str] = None,
+        sandbox: str = "docker",
         name: Optional[str] = None
     ):
         self.app = app
@@ -218,6 +220,8 @@ class RemoteFunction:
         self.workers = workers
         self.distributed = distributed or (workers > 1)
         self.world_size = world_size if world_size > 1 else workers
+        self.region = region
+        self.sandbox = sandbox
         self.name = name or fn.__name__
 
         if self.batched:
@@ -335,6 +339,8 @@ class RemoteFunction:
             "ports": self.ports,
             "secrets": [s.to_dict() for s in all_secrets],
             "mounts": [m.to_dict() for m in self.mounts],
+            "region": self.region,
+            "sandbox": self.sandbox,
             "payload_b64": payload_b64
         }
 
@@ -355,7 +361,9 @@ class RemoteFunction:
                 mem_tag = f" [Mem: {self.memory}]" if self.memory else ""
                 retry_tag = f" [Retries: {self.retries}]" if self.retries > 0 else ""
                 conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
-                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                sandbox_tag = f" [Sandbox: {self.sandbox}]" if self.sandbox != "docker" else ""
+                region_tag = f" [Region: {self.region}]" if self.region else ""
+                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
                 return task_id
         except urllib.error.HTTPError as e:
             err_msg = e.read().decode()

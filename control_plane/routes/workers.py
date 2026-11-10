@@ -32,7 +32,8 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             gpus=handshake.get("gpus", []),
             cpu_count=handshake.get("cpu_count", 1),
             ram_gb=handshake.get("ram_gb", 1.0),
-            max_containers=handshake.get("max_containers", 4)
+            max_containers=handshake.get("max_containers", 4),
+            region=handshake.get("region", "local")
         )
         await state.register_worker(worker_info, websocket)
 
@@ -40,6 +41,7 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
         await websocket.send_json({
             "type": "REGISTERED",
             "worker_id": worker_id,
+            "region": worker_info.region,
             "status": "ready"
         })
 
@@ -51,7 +53,9 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             task_id = data.get("task_id")
 
             if msg_type == "HEARTBEAT":
-                state.update_heartbeat(worker_id)
+                sent_ts = data.get("timestamp")
+                ping_ms = round((time.time() - sent_ts) * 1000, 1) if sent_ts else 1.0
+                state.update_heartbeat(worker_id, ping_ms=ping_ms)
                 continue
 
             elif msg_type == "SHELL_OUTPUT":

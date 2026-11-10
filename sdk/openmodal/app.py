@@ -53,12 +53,15 @@ class App:
         workers: int = 1,
         distributed: bool = False,
         world_size: int = 1,
+        region: Optional[str] = None,
+        sandbox: str = "docker",
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
         dynamic micro-batching via batched=True, distributed multi-worker training via workers=N or distributed=True,
+        microvm isolation via sandbox="microvm", regional federation via region="us-east",
         container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, port forwarding, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
@@ -92,6 +95,8 @@ class App:
                 workers=workers,
                 distributed=distributed,
                 world_size=world_size,
+                region=region,
+                sandbox=sandbox,
                 name=name
             )
 
