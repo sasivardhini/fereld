@@ -3,7 +3,9 @@ import asyncio
 import io
 import json
 import os
+import subprocess
 import sys
+from typing import Optional
 import urllib.request
 import urllib.error
 import websockets
@@ -439,6 +441,81 @@ def run_tunnel(port: int, image: str = "python:3.10-slim", gpu: str = "false"):
     print(f"🔗 [OpenModal Tunnel] Forwarding container port \033[36m{port}\033[0m to \033[32mhttp://localhost:{port}\033[0m...")
     _tunnel_server.remote()
 
+def run_login(server: Optional[str] = None, token: Optional[str] = None):
+    from pathlib import Path
+    import json
+
+    config_dir = Path.home() / ".openmodal"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config_file = config_dir / "config.json"
+
+    if not server:
+        default_srv = config.control_plane_url or "http://localhost:8080"
+        server = input(f"Enter OpenModal Control Plane URL [{default_srv}]: ").strip() or default_srv
+
+    if not token:
+        default_tok = config.api_key or "dev-secret-key"
+        token = input(f"Enter OpenModal API Key [{default_tok}]: ").strip() or default_tok
+
+    data = {
+        "control_plane_url": server.rstrip("/"),
+        "api_key": token
+    }
+    config_file.write_text(json.dumps(data, indent=2))
+    os.chmod(config_file, 0o600)
+    print(f"\033[32m✔ Authenticated successfully!\033[0m Configuration saved to \033[1m{config_file}\033[0m")
+
+def launch_jupyter(port: int = 8888, gpu: str = "apple", image: str = "python:3.10-slim"):
+    import webbrowser
+    from .app import App
+    from .image import Image
+
+    print(f"🪐 Launching OpenModal Jupyter Lab (GPU: \033[33m{gpu}\033[0m, Port: \033[36m{port}\033[0m)...")
+    img = Image.debian_slim().pip_install("jupyterlab")
+    app = App("jupyter-service")
+
+    token = "openmodal"
+
+    @app.function(image=img, gpu=gpu, ports=[port], timeout=86400)
+    def _run_jupyter():
+        import subprocess
+        cmd = [
+            "jupyter", "lab",
+            "--ip=0.0.0.0",
+            f"--port={port}",
+            "--no-browser",
+            "--allow-root",
+            f"--ServerApp.token={token}",
+            f"--NotebookApp.token={token}"
+        ]
+        print(f"⚡ [Jupyter Lab] Running on 0.0.0.0:{port} inside container...", flush=True)
+        subprocess.run(cmd)
+
+    url = f"http://localhost:{port}/lab?token={token}"
+    print("=" * 72)
+    print("🪐 OpenModal GPU Jupyter Lab Server Active!")
+    print("=" * 72)
+    print(f"  • Forwarded URL: \033[32m{url}\033[0m")
+    print(f"  • Security Token:\033[33m{token}\033[0m")
+    print(f"  • Hardware GPU:  {gpu}")
+    print("=" * 72)
+    print("Press Ctrl+C to shutdown.")
+
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
+
+    _run_jupyter.remote()
+
+def run_tests(pattern: str = "*", stop_on_fail: bool = False):
+    test_runner = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tests", "run_all_examples.py"))
+    cmd = [sys.executable, test_runner, pattern]
+    if stop_on_fail:
+        cmd.append("--stop-on-fail")
+    res = subprocess.run(cmd)
+    sys.exit(res.returncode)
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -528,10 +605,53 @@ def main():
     # openmodal status
     subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
 
+    # openmodal test [pattern]
+    test_parser = subparsers.add_parser("test", help="Run OpenModal regression test suite across examples")
+    test_parser.add_argument("pattern", nargs="?", default="*", help="Pattern filter for examples (e.g. 01*, *gpu*)")
+    test_parser.add_argument("--stop-on-fail", action="store_true", help="Stop execution immediately on first failure")
+
+    # openmodal login [--server URL] [--token KEY]
+    login_parser = subparsers.add_parser("login", help="Authenticate with OpenModal Control Plane and save credentials")
+    login_parser.add_argument("--server", default=None, help="OpenModal control plane URL (default: http://localhost:8080)")
+    login_parser.add_argument("--token", default=None, help="API Key / Token for OpenModal")
+
+    # openmodal token set <token>
+    token_parser = subparsers.add_parser("token", help="Manage authentication token")
+    token_sub = token_parser.add_subparsers(dest="token_cmd")
+    token_set = token_sub.add_parser("set", help="Set authentication token")
+    token_set.add_argument("token", help="OpenModal API Key / Token")
+    token_set.add_argument("--server", default=None, help="OpenModal control plane URL")
+
+    # openmodal launch jupyter [--port 8888] [--gpu apple] [--image python:3.10-slim]
+    launch_parser = subparsers.add_parser("launch", help="Launch interactive developer services (e.g. jupyter)")
+    launch_sub = launch_parser.add_subparsers(dest="launch_target")
+    jupyter_parser = launch_sub.add_parser("jupyter", help="Launch one-click GPU Jupyter Lab notebook")
+    jupyter_parser.add_argument("--port", type=int, default=8888, help="Port to forward jupyter notebook to")
+    jupyter_parser.add_argument("--gpu", default="apple", help="GPU hardware device (apple, 4090, a100, true, false)")
+    jupyter_parser.add_argument("--image", default="python:3.10-slim", help="Container base image")
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
-    if args.command == "run":
+    if args.command == "test":
+        run_tests(args.pattern, args.stop_on_fail)
+
+    elif args.command == "login":
+        run_login(args.server, args.token)
+
+    elif args.command == "token":
+        if args.token_cmd == "set":
+            run_login(server=args.server, token=args.token)
+        else:
+            token_parser.print_help()
+
+    elif args.command == "launch":
+        if args.launch_target == "jupyter":
+            launch_jupyter(port=args.port, gpu=args.gpu, image=args.image)
+        else:
+            launch_parser.print_help()
+
+    elif args.command == "run":
         run_script(args.target, unknown)
 
     elif args.command == "deploy":

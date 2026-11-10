@@ -1,4 +1,4 @@
-# ⚡ OpenModal v0.9.0
+# ⚡ OpenModal v1.0.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -149,13 +149,36 @@ openmodal worker join --server http://<ip>:8080 --token cluster-secret-token
 openmodal secret set huggingface HF_TOKEN=hf_abc123
 openmodal secret list
 openmodal secret delete huggingface
+
+# 9. Interactive Authentication & Saved Credentials
+openmodal login --server http://localhost:8080 --token dev-secret-key
+openmodal token set dev-secret-key
+
+# 10. Automated Regression Test Suite Runner
+openmodal test                    # Run all 30 examples
+openmodal test "01*"              # Filter by pattern
+openmodal test --stop-on-fail     # Fast fail on errors
+
+# 11. One-Click GPU Jupyter Lab Launcher
+openmodal launch jupyter --port 8888 --gpu apple
 ```
 
 ---
 
 ## 💻 Developer Experience (SDK)
 
-### 1. LLM Token Streaming (`yield` generator)
+### 1. Interactive Real-Time Progress Bar for `.map()` & `.starmap()`
+```python
+@app.function()
+def process_data(val: int):
+    return val * 10
+
+# Live ASCII progress bar in your terminal during execution:
+# ⚡ [OpenModal Map] [====================] 100/100 tasks (1.82s) 100%
+results = list(process_data.map(range(100)))
+```
+
+### 2. LLM Token Streaming (`yield` generator)
 ```python
 import openmodal
 app = openmodal.App("streaming-app")

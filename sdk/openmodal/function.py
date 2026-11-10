@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import time
 import queue
 import sys
 import threading
@@ -293,22 +294,83 @@ class RemoteFunction:
 
     def map(self, inputs: Iterable[Any]) -> List[Any]:
         """
-        Executes this function remotely for each item in inputs in parallel.
+        Executes this function remotely for each item in inputs in parallel,
+        rendering a real-time ASCII progress bar in the terminal.
         """
+        input_list = list(inputs)
+        total = len(input_list)
+        if total == 0:
+            return []
+
+        completed = 0
+        start_time = time.time()
+
+        def _render_progress():
+            bar_width = 30
+            filled = int(bar_width * (completed / total)) if total > 0 else bar_width
+            bar = "=" * filled + (">" if filled < bar_width else "")
+            bar = bar.ljust(bar_width, " ")
+            elapsed = round(time.time() - start_time, 1)
+            pct = int((completed / total) * 100) if total > 0 else 100
+            sys.stdout.write(f"\r\033[36m⚡ [OpenModal Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.flush()
+
+        async def _wrap_task(item, idx):
+            nonlocal completed
+            res = await self._execute_remote_async(item)
+            completed += 1
+            _render_progress()
+            return (idx, res)
+
         async def _run_all():
-            tasks = [self._execute_remote_async(item) for item in inputs]
-            return await asyncio.gather(*tasks)
+            _render_progress()
+            tasks = [_wrap_task(item, i) for i, item in enumerate(input_list)]
+            results = await asyncio.gather(*tasks)
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            results.sort(key=lambda x: x[0])
+            return [r[1] for r in results]
 
         return asyncio.run(_run_all())
 
     def starmap(self, inputs: Iterable[Iterable[Any]]) -> List[Any]:
         """
-        Executes this function remotely for each tuple of arguments in inputs in parallel.
-        Similar to itertools.starmap or multiprocessing.Pool.starmap.
+        Executes this function remotely for each tuple of arguments in inputs in parallel,
+        rendering a real-time ASCII progress bar in the terminal.
         """
+        input_list = list(inputs)
+        total = len(input_list)
+        if total == 0:
+            return []
+
+        completed = 0
+        start_time = time.time()
+
+        def _render_progress():
+            bar_width = 30
+            filled = int(bar_width * (completed / total)) if total > 0 else bar_width
+            bar = "=" * filled + (">" if filled < bar_width else "")
+            bar = bar.ljust(bar_width, " ")
+            elapsed = round(time.time() - start_time, 1)
+            pct = int((completed / total) * 100) if total > 0 else 100
+            sys.stdout.write(f"\r\033[36m⚡ [OpenModal Starmap]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.flush()
+
+        async def _wrap_task(item, idx):
+            nonlocal completed
+            res = await self._execute_remote_async(*item)
+            completed += 1
+            _render_progress()
+            return (idx, res)
+
         async def _run_all():
-            tasks = [self._execute_remote_async(*item) for item in inputs]
-            return await asyncio.gather(*tasks)
+            _render_progress()
+            tasks = [_wrap_task(item, i) for i, item in enumerate(input_list)]
+            results = await asyncio.gather(*tasks)
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            results.sort(key=lambda x: x[0])
+            return [r[1] for r in results]
 
         return asyncio.run(_run_all())
 

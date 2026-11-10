@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="openmodal",
-    version="0.9.0",
+    version="1.0.0",
     description="Open-source serverless Python compute platform for any GPU or CPU node",
     author="OpenModal Contributors",
     packages=find_packages(),

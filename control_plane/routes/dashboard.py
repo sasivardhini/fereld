@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
+import os
 from ..state import state
 from ..database import Database
 
@@ -9,17 +10,46 @@ router = APIRouter()
 async def get_system_status():
     cron_jobs = Database.load_cron_jobs()
     secrets = Database.list_secrets()
+
+    apps_map = {}
+    for key, ep in state.web_endpoints.items():
+        name = ep.app_name
+        if name not in apps_map:
+            apps_map[name] = {"app_name": name, "endpoints": [], "crons": [], "total_invocations": 0}
+        apps_map[name]["endpoints"].append(f"{ep.method} /web/{name}/{ep.function_name}")
+        apps_map[name]["total_invocations"] += ep.total_invocations
+
+    for c in cron_jobs:
+        name = c["app_name"]
+        if name not in apps_map:
+            apps_map[name] = {"app_name": name, "endpoints": [], "crons": [], "total_invocations": 0}
+        desc = f"every {c['schedule_expr']}s" if c["schedule_type"] == "PERIOD" else f"cron({c['schedule_expr']})"
+        apps_map[name]["crons"].append(f"{c['function_name']} ({desc})")
+
+    vol_base = "/tmp/openmodal_volumes"
+    volumes_list = []
+    if os.path.exists(vol_base):
+        for vname in os.listdir(vol_base):
+            vpath = os.path.join(vol_base, vname)
+            if os.path.isdir(vpath):
+                file_count = sum(len(files) for _, _, files in os.walk(vpath))
+                volumes_list.append({"name": vname, "file_count": file_count, "path": vpath})
+
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
         "endpoints": [ep.dict() for ep in state.web_endpoints.values()],
         "cron_jobs": cron_jobs,
         "secrets": secrets,
+        "apps": list(apps_map.values()),
+        "volumes": volumes_list,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
         "total_endpoints": len(state.web_endpoints),
         "total_cron": len(cron_jobs),
-        "total_secrets": len(secrets)
+        "total_secrets": len(secrets),
+        "total_apps": len(apps_map),
+        "total_volumes": len(volumes_list)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -63,9 +93,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.9.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.0.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • Fast Token Streaming • 0.045s Keep-Warm • ASGI Web Apps • WebSockets • S3 Volumes • Tunnels</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • Fast Token Streaming • 0.045s Keep-Warm • Full ASGI Apps • WebSockets • S3 Volumes • Tunnels</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
@@ -95,31 +125,97 @@ async def dashboard_ui():
         </div>
 
         <!-- Metrics Overview -->
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+        <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Connected Workers</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Workers</div>
                 <div class="text-2xl font-bold text-white mt-1" id="stat-workers">0</div>
-                <div class="text-xs text-slate-500 mt-1">Active compute nodes</div>
+                <div class="text-xs text-slate-500 mt-1">Active nodes</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Webhooks & APIs</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Deployed Apps</div>
+                <div class="text-2xl font-bold text-blue-400 mt-1" id="stat-apps">0</div>
+                <div class="text-xs text-slate-500 mt-1">Production apps</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Webhooks & ASGI</div>
                 <div class="text-2xl font-bold text-cyan-400 mt-1" id="stat-endpoints">0</div>
-                <div class="text-xs text-slate-500 mt-1">Scale-to-zero routes</div>
+                <div class="text-xs text-slate-500 mt-1">Scale-to-zero</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Scheduled Cron</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Crons</div>
                 <div class="text-2xl font-bold text-purple-400 mt-1" id="stat-cron">0</div>
                 <div class="text-xs text-slate-500 mt-1">Background jobs</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Secrets</div>
-                <div class="text-2xl font-bold text-amber-400 mt-1" id="stat-secrets">0</div>
-                <div class="text-xs text-slate-500 mt-1">openmodal.Secret</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Volumes</div>
+                <div class="text-2xl font-bold text-amber-400 mt-1" id="stat-volumes">0</div>
+                <div class="text-xs text-slate-500 mt-1">S3 / local disks</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Tasks</div>
                 <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
-                <div class="text-xs text-slate-500 mt-1">Persisted in SQLite</div>
+                <div class="text-xs text-slate-500 mt-1">Persisted SQLite</div>
+            </div>
+        </div>
+
+        <!-- Deployed Applications Table with Stop Button -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    📦 Deployed Applications (`openmodal deploy`)
+                </h2>
+                <span id="apps-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 apps</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">App Name</th>
+                            <th class="px-5 py-3 font-medium">Endpoints</th>
+                            <th class="px-5 py-3 font-medium">Crons</th>
+                            <th class="px-5 py-3 font-medium">Invocations</th>
+                            <th class="px-5 py-3 font-medium text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="apps-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No production apps deployed yet. Run <code>openmodal deploy script.py</code> to launch one!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Webhooks / Endpoints Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🌐 Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @openmodal.asgi_app)
+                </h2>
+                <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 live</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Type / Method</th>
+                            <th class="px-5 py-3 font-medium">Endpoint URL</th>
+                            <th class="px-5 py-3 font-medium">Function</th>
+                            <th class="px-5 py-3 font-medium">Container Image</th>
+                            <th class="px-5 py-3 font-medium">GPU</th>
+                            <th class="px-5 py-3 font-medium">Invocations</th>
+                        </tr>
+                    </thead>
+                    <tbody id="endpoints-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="6" class="px-5 py-6 text-center text-slate-500">
+                                No web endpoints registered yet. Use <code>@app.web_endpoint()</code> or <code>@openmodal.asgi_app()</code>!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
@@ -155,30 +251,28 @@ async def dashboard_ui():
             </div>
         </div>
 
-        <!-- Webhooks / Endpoints Table -->
+        <!-- Persistent Volumes Browser Table -->
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🌐 Scale-to-Zero Webhooks & APIs (@app.web_endpoint)
+                    💾 Persistent Volumes & S3 Storage (`openmodal.Volume`)
                 </h2>
-                <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 live</span>
+                <span id="volumes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 volumes</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
                     <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
                         <tr>
-                            <th class="px-5 py-3 font-medium">Method</th>
-                            <th class="px-5 py-3 font-medium">Endpoint URL</th>
-                            <th class="px-5 py-3 font-medium">Function</th>
-                            <th class="px-5 py-3 font-medium">Container Image</th>
-                            <th class="px-5 py-3 font-medium">GPU</th>
-                            <th class="px-5 py-3 font-medium">Invocations</th>
+                            <th class="px-5 py-3 font-medium">Volume Name</th>
+                            <th class="px-5 py-3 font-medium">Files Stored</th>
+                            <th class="px-5 py-3 font-medium">Storage Location</th>
+                            <th class="px-5 py-3 font-medium text-right">CLI Access</th>
                         </tr>
                     </thead>
-                    <tbody id="endpoints-tbody" class="divide-y divide-slate-800/40">
+                    <tbody id="volumes-tbody" class="divide-y divide-slate-800/40">
                         <tr>
-                            <td colspan="6" class="px-5 py-6 text-center text-slate-500">
-                                No web endpoints registered yet. Use <code>@app.web_endpoint()</code> in your code!
+                            <td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No volumes found yet. Use <code>openmodal.Volume.persisted('name')</code> in your code!
                             </td>
                         </tr>
                     </tbody>
@@ -252,6 +346,21 @@ async def dashboard_ui():
     </main>
 
     <script>
+      async function stopApp(appName) {
+        if (!confirm(`Are you sure you want to stop and undeploy '${appName}'?`)) return;
+        try {
+          const res = await fetch(`/v1/apps/${appName}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': 'Bearer dev-secret-key' }
+          });
+          const data = await res.json();
+          alert(`App '${appName}' stopped successfully!`);
+          refresh();
+        } catch (e) {
+          alert('Failed to stop app: ' + e);
+        }
+      }
+
       async function refresh() {
         try {
           const res = await fetch('/api/status');
@@ -259,19 +368,58 @@ async def dashboard_ui():
           
           // Stats
           document.getElementById('stat-workers').innerText = data.workers.length;
-          let activeTasks = 0;
-          data.workers.forEach(w => {
-            activeTasks += (w.active_tasks || 0);
-          });
+          document.getElementById('stat-apps').innerText = (data.apps || []).length;
           document.getElementById('stat-endpoints').innerText = (data.endpoints || []).length;
           document.getElementById('stat-cron').innerText = (data.cron_jobs || []).length;
-          if (document.getElementById('stat-secrets')) document.getElementById('stat-secrets').innerText = (data.secrets || []).length;
-          document.getElementById('stat-active').innerText = activeTasks;
+          document.getElementById('stat-volumes').innerText = (data.volumes || []).length;
           document.getElementById('stat-total').innerText = data.tasks.length;
+          
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
+          document.getElementById('apps-count-badge').innerText = `${(data.apps || []).length} apps`;
           document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
           document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} live`;
           document.getElementById('cron-count-badge').innerText = `${(data.cron_jobs || []).length} jobs`;
+          document.getElementById('volumes-count-badge').innerText = `${(data.volumes || []).length} volumes`;
+
+          // Apps table
+          const appsBody = document.getElementById('apps-tbody');
+          if (!data.apps || data.apps.length === 0) {
+            appsBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No production apps deployed yet. Run <code>openmodal deploy script.py</code> to launch one!</td></tr>';
+          } else {
+            appsBody.innerHTML = data.apps.map(a => `
+              <tr class="hover:bg-slate-800/30">
+                <td class="px-5 py-3 font-bold text-white font-sans flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  ${a.app_name}
+                </td>
+                <td class="px-5 py-3 font-mono text-[11px] text-cyan-400">${(a.endpoints || []).join(', ') || 'None'}</td>
+                <td class="px-5 py-3 font-sans text-purple-400">${(a.crons || []).join(', ') || 'None'}</td>
+                <td class="px-5 py-3 text-amber-400 font-semibold font-mono">${a.total_invocations}</td>
+                <td class="px-5 py-3 text-right">
+                  <button onclick="stopApp('${a.app_name}')" class="px-2.5 py-1 text-[11px] font-sans font-medium rounded-md bg-rose-950 text-rose-400 border border-rose-800 hover:bg-rose-900 transition-colors">
+                    Stop App
+                  </button>
+                </td>
+              </tr>
+            `).join('');
+          }
+
+          // Volumes table
+          const volBody = document.getElementById('volumes-tbody');
+          if (!data.volumes || data.volumes.length === 0) {
+            volBody.innerHTML = '<tr><td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">No persistent volumes mounted yet. Use <code>openmodal.Volume.persisted("name")</code> in your code!</td></tr>';
+          } else {
+            volBody.innerHTML = data.volumes.map(v => `
+              <tr class="hover:bg-slate-800/30">
+                <td class="px-5 py-3 font-semibold font-sans text-amber-400">${v.name}</td>
+                <td class="px-5 py-3 font-mono text-slate-300">${v.file_count} file(s)</td>
+                <td class="px-5 py-3 font-mono text-slate-400 text-[11px]">${v.path}</td>
+                <td class="px-5 py-3 text-right font-mono text-[11px] text-slate-400">
+                  <code>openmodal volume ls ${v.name}</code>
+                </td>
+              </tr>
+            `).join('');
+          }
 
           // Cron table
           const cronBody = document.getElementById('cron-tbody');
@@ -384,14 +532,14 @@ async def dashboard_ui():
             }).join('');
           }
         } catch (e) {
-          console.error("Status refresh error:", e);
+          console.error("Dashboard refresh error:", e);
         }
       }
 
-      setInterval(refresh, 1000);
+      setInterval(refresh, 3000);
       refresh();
     </script>
 </body>
 </html>
-    """
+"""
     return HTMLResponse(content=html_content)
