@@ -58,6 +58,16 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
     print(f"Summary: {rate_color}{passed_count} / {total_count} Passed ({rate:.1f}% Success Rate)\033[0m in {total_duration}s")
     print("=" * 82)
 
+    failed = [r for r in results if not r[2]]
+    if failed:
+        print("\n\033[31m" + "=" * 82)
+        print("❌ FAILED TEST DETAILS:")
+        print("=" * 82 + "\033[0m")
+        for sname, dur, _, output in failed:
+            print(f"\n\033[1m[{sname}] (Duration: {dur}s):\033[0m")
+            print(output.strip() or "(No output captured)")
+            print("-" * 82)
+
     return passed_count == total_count
 
 if __name__ == "__main__":

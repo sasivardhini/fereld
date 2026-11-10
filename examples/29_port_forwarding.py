@@ -32,9 +32,9 @@ def run_internal_web_service():
     server.timeout = 1.0
 
     print("⚡ [Internal Service] Server running on 0.0.0.0:8999 inside container...", flush=True)
-    # Serve for 3 seconds then shutdown cleanly
+    # Serve for 6 seconds then shutdown cleanly
     start = time.time()
-    while time.time() - start < 3.0:
+    while time.time() - start < 6.0:
         server.handle_request()
 
     server.server_close()
@@ -47,21 +47,28 @@ if __name__ == "__main__":
     call = run_internal_web_service.spawn()
     print(f"⚡ Spawned server task: {call.task_id[:8]}")
 
-    # Wait 1.5 seconds for container to boot and port to bind
-    time.sleep(1.5)
-
-    # Query localhost:8999 directly through the Docker port mapping
+    # Retry querying localhost:8999 until container server is ready
     url = "http://localhost:8999/"
     print(f"📡 Querying forwarded port: {url}")
     req = urllib.request.Request(url)
-    with urllib.request.urlopen(req, timeout=5) as res:
-        data = res.read().decode()
-        print("✔ Port Forward Response from container:", data)
-        assert res.status == 200
-        assert "PORT_FORWARD_ACTIVE" in data
+    data = None
+    res_status = None
+    start_poll = time.time()
+    while time.time() - start_poll < 10.0:
+        try:
+            with urllib.request.urlopen(req, timeout=2) as res:
+                data = res.read().decode()
+                res_status = res.status
+                break
+        except Exception:
+            time.sleep(0.3)
+
+    print("✔ Port Forward Response from container:", data)
+    assert res_status == 200
+    assert data and "PORT_FORWARD_ACTIVE" in data
 
     # Wait for server task to finish
-    result = call.get(timeout=10)
+    result = call.get(timeout=12)
     print("✔ Server Task Finished:", result)
     assert result["status"] == "SERVER_COMPLETED"
 

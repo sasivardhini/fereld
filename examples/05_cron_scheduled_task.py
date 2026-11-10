@@ -3,8 +3,8 @@ import time
 
 app = openmodal.App("cron-pipeline")
 
-# Automatically runs every 10 seconds in the background
-@app.function(schedule=openmodal.Period(seconds=10))
+# Automatically runs every 1 hour in the background
+@app.function(schedule=openmodal.Period(hours=1))
 def background_cleanup():
     import time
     import platform
@@ -14,6 +14,6 @@ def background_cleanup():
 
 if __name__ == "__main__":
     print("👉 Background cron job registered with OpenModal Control Plane!")
-    print("The scheduler will trigger it automatically every 10 seconds.")
+    print("The scheduler will trigger it automatically every hour.")
     print("Check the dashboard at http://localhost:8080/dashboard to view live cron stats!")
 
