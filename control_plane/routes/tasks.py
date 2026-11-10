@@ -1,0 +1,123 @@
+import uuid
+import time
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
+from pydantic import BaseModel
+from typing import Optional
+from ..state import state, TaskRecord
+
+router = APIRouter()
+
+API_KEY = "dev-secret-key"
+
+class TaskCreateRequest(BaseModel):
+    app_name: str
+    function_name: str
+    image: str
+    gpu: bool = False
+    timeout: int = 300
+    payload_b64: str
+
+@router.post("/v1/tasks")
+async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Header(None)):
+    token = ""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.split(" ")[1]
+
+    if token != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid API Key")
+
+    # 1. Find suitable worker
+    worker = state.find_available_worker(require_gpu=req.gpu)
+    if not worker:
+        if req.gpu:
+            raise HTTPException(
+                status_code=503,
+                detail="No worker nodes with GPU available. Connect a GPU node first!"
+            )
+        else:
+            raise HTTPException(
+                status_code=503,
+                detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+            )
+
+    task_id = str(uuid.uuid4())
+    task = TaskRecord(
+        task_id=task_id,
+        app_name=req.app_name,
+        function_name=req.function_name,
+        image=req.image,
+        gpu=req.gpu,
+        timeout=req.timeout,
+        payload_b64=req.payload_b64,
+        status="RUNNING",
+        worker_id=worker.worker_id,
+        started_at=time.time()
+    )
+
+    state.tasks[task_id] = task
+    worker.active_tasks += 1
+
+    # 2. Forward execution order to the worker node over WebSocket
+    ws = state.worker_sockets.get(worker.worker_id)
+    if ws:
+        await ws.send_json({
+            "type": "RUN_TASK",
+            "task_id": task_id,
+            "app_name": req.app_name,
+            "function_name": req.function_name,
+            "image": req.image,
+            "gpu": req.gpu,
+            "timeout": req.timeout,
+            "payload_b64": req.payload_b64
+        })
+
+    return {
+        "task_id": task_id,
+        "worker_id": worker.worker_id,
+        "status": "DISPATCHED"
+    }
+
+@router.get("/v1/tasks/{task_id}")
+async def get_task(task_id: str):
+    if task_id not in state.tasks:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return state.tasks[task_id]
+
+@router.websocket("/v1/tasks/{task_id}/stream")
+async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
+    if token != API_KEY:
+        await websocket.close(code=4001, reason="Unauthorized")
+        return
+
+    await websocket.accept()
+
+    if task_id not in state.client_subscribers:
+        state.client_subscribers[task_id] = []
+    state.client_subscribers[task_id].append(websocket)
+
+    # Replay any logs already buffered
+    if task_id in state.tasks:
+        for past_log in state.tasks[task_id].logs:
+            await websocket.send_json({"type": "log", "data": past_log})
+
+        # Check if already finished
+        if state.tasks[task_id].status == "COMPLETED":
+            await websocket.send_json({
+                "type": "done",
+                "result_b64": state.tasks[task_id].result_b64
+            })
+            return
+        elif state.tasks[task_id].status == "FAILED":
+            await websocket.send_json({
+                "type": "error",
+                "error": state.tasks[task_id].error
+            })
+            return
+
+    try:
+        while True:
+            # Keep alive and wait for completion
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        if task_id in state.client_subscribers and websocket in state.client_subscribers[task_id]:
+            state.client_subscribers[task_id].remove(websocket)

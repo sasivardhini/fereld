@@ -1,0 +1,265 @@
+from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
+from ..state import state
+
+router = APIRouter()
+
+@router.get("/api/status")
+async def get_system_status():
+    return {
+        "workers": [w.dict() for w in state.workers.values()],
+        "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
+        "total_workers": len(state.workers),
+        "total_tasks": len(state.tasks)
+    }
+
+@router.get("/", response_class=HTMLResponse)
+@router.get("/dashboard", response_class=HTMLResponse)
+async def dashboard_ui():
+    html_content = """<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OpenModal - Serverless Compute Control Plane</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              brand: '#00f2fe',
+              brandDark: '#4facfe',
+              bgDark: '#0b0f19',
+              cardDark: '#131b2e',
+              borderDark: '#1e293b'
+            }
+          }
+        }
+      }
+    </script>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+      body { font-family: 'Plus Jakarta Sans', sans-serif; background-color: #080c14; }
+      pre, code { font-family: 'JetBrains Mono', monospace; }
+    </style>
+</head>
+<body class="text-slate-100 min-h-screen">
+    <!-- Header -->
+    <header class="border-b border-slate-800 bg-slate-900/60 backdrop-blur sticky top-0 z-50 px-6 py-4 flex items-center justify-between">
+        <div class="flex items-center space-x-3">
+            <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center font-bold text-white shadow-lg shadow-cyan-500/20">
+                ⚡
+            </div>
+            <div>
+                <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.1.0</span>
+                </h1>
+                <p class="text-xs text-slate-400">BYOC Serverless Python Orchestrator</p>
+            </div>
+        </div>
+        <div class="flex items-center space-x-4">
+            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-400 border border-emerald-800">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                Control Plane Online
+            </span>
+            <div class="text-xs text-slate-400 border-l border-slate-800 pl-4">
+                API Key: <code class="text-cyan-400 font-mono">dev-secret-key</code>
+            </div>
+        </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto p-6 space-y-6">
+        <!-- Quick connect banner -->
+        <div class="bg-gradient-to-r from-slate-900 to-slate-950 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+            <div>
+                <h3 class="font-semibold text-white text-sm flex items-center gap-2">
+                    <span>🔌 Connect a Worker Node (Your GPU or Server)</span>
+                </h3>
+                <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal execution node:</p>
+            </div>
+            <div class="bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs font-mono text-cyan-300 flex items-center gap-3">
+                <code>python agent/worker.py --token=cluster-secret-token</code>
+                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=cluster-secret-token'); alert('Copied!');" class="text-slate-400 hover:text-white">📋</button>
+            </div>
+        </div>
+
+        <!-- Metrics Overview -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Connected Workers</div>
+                <div class="text-2xl font-bold text-white mt-1" id="stat-workers">0</div>
+                <div class="text-xs text-slate-500 mt-1">Online compute nodes</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Available GPUs</div>
+                <div class="text-2xl font-bold text-cyan-400 mt-1" id="stat-gpus">0</div>
+                <div class="text-xs text-slate-500 mt-1">Hardware accelerators</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Active Tasks</div>
+                <div class="text-2xl font-bold text-amber-400 mt-1" id="stat-active">0</div>
+                <div class="text-xs text-slate-500 mt-1">Currently running</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Executions</div>
+                <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
+                <div class="text-xs text-slate-500 mt-1">Completed functions</div>
+            </div>
+        </div>
+
+        <!-- Active Worker Nodes Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🖥️ Connected Worker Nodes
+                </h2>
+                <span id="worker-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 nodes</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Worker ID</th>
+                            <th class="px-5 py-3 font-medium">Hostname</th>
+                            <th class="px-5 py-3 font-medium">Hardware (CPUs / RAM)</th>
+                            <th class="px-5 py-3 font-medium">GPUs</th>
+                            <th class="px-5 py-3 font-medium">Active Tasks</th>
+                            <th class="px-5 py-3 font-medium">Total Completed</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="workers-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="7" class="px-5 py-6 text-center text-slate-500">
+                                No worker nodes connected. Start a worker to begin processing!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Recent Task Executions Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    📋 Recent Function Invocations
+                </h2>
+                <span id="task-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 tasks</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Task ID</th>
+                            <th class="px-5 py-3 font-medium">App / Function</th>
+                            <th class="px-5 py-3 font-medium">Container Image</th>
+                            <th class="px-5 py-3 font-medium">GPU Req</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                            <th class="px-5 py-3 font-medium">Worker</th>
+                            <th class="px-5 py-3 font-medium">Duration</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tasks-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No functions executed yet. Run an example script from your SDK!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <script>
+      async function refresh() {
+        try {
+          const res = await fetch('/api/status');
+          const data = await res.json();
+          
+          // Stats
+          document.getElementById('stat-workers').innerText = data.workers.length;
+          let totalGpus = 0;
+          let activeTasks = 0;
+          data.workers.forEach(w => {
+            totalGpus += (w.gpus || []).length;
+            activeTasks += (w.active_tasks || 0);
+          });
+          document.getElementById('stat-gpus').innerText = totalGpus;
+          document.getElementById('stat-active').innerText = activeTasks;
+          document.getElementById('stat-total').innerText = data.tasks.length;
+          document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
+          document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
+
+          // Workers table
+          const wBody = document.getElementById('workers-tbody');
+          if (data.workers.length === 0) {
+            wBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=cluster-secret-token</code></td></tr>';
+          } else {
+            wBody.innerHTML = data.workers.map(w => `
+              <tr class="hover:bg-slate-800/30">
+                <td class="px-5 py-3 font-mono text-cyan-400 font-semibold">${w.worker_id.substring(0, 8)}</td>
+                <td class="px-5 py-3 text-slate-300 font-medium font-sans">${w.hostname}</td>
+                <td class="px-5 py-3 text-slate-400 font-sans">${w.cpu_count} vCPUs • ${w.ram_gb.toFixed(1)} GB RAM</td>
+                <td class="px-5 py-3 text-slate-300 font-sans">
+                  ${w.gpus && w.gpus.length > 0 
+                    ? `<span class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 font-medium">${w.gpus.length}x ${w.gpus[0].name || 'GPU'}</span>` 
+                    : '<span class="text-slate-500">None (CPU only)</span>'}
+                </td>
+                <td class="px-5 py-3 text-amber-400 font-semibold">${w.active_tasks}</td>
+                <td class="px-5 py-3 text-slate-400">${w.total_tasks_completed}</td>
+                <td class="px-5 py-3 font-sans">
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-950 text-emerald-400 border border-emerald-800">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Online
+                  </span>
+                </td>
+              </tr>
+            `).join('');
+          }
+
+          // Tasks table
+          const tBody = document.getElementById('tasks-tbody');
+          if (data.tasks.length === 0) {
+            tBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No functions executed yet. Run an example script from your SDK!</td></tr>';
+          } else {
+            tBody.innerHTML = data.tasks.slice().reverse().map(t => {
+              let statusBadge = '<span class="text-slate-400">QUEUED</span>';
+              if (t.status === 'RUNNING') statusBadge = '<span class="text-amber-400 animate-pulse font-semibold">RUNNING</span>';
+              if (t.status === 'COMPLETED') statusBadge = '<span class="text-emerald-400 font-semibold">COMPLETED</span>';
+              if (t.status === 'FAILED') statusBadge = '<span class="text-rose-400 font-semibold">FAILED</span>';
+              
+              let duration = '-';
+              if (t.started_at && t.completed_at) {
+                duration = (t.completed_at - t.started_at).toFixed(2) + 's';
+              } else if (t.started_at) {
+                duration = (Date.now()/1000 - t.started_at).toFixed(1) + 's';
+              }
+
+              return `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 text-slate-300">${t.task_id.substring(0, 8)}</td>
+                  <td class="px-5 py-3 font-sans font-medium text-white">${t.app_name} / <span class="text-cyan-400">${t.function_name}()</span></td>
+                  <td class="px-5 py-3 text-slate-400 text-[11px]">${t.image}</td>
+                  <td class="px-5 py-3 font-sans text-xs">${t.gpu ? '⚡ Yes' : 'No'}</td>
+                  <td class="px-5 py-3 font-sans">${statusBadge}</td>
+                  <td class="px-5 py-3 text-slate-400">${t.worker_id ? t.worker_id.substring(0, 8) : '-'}</td>
+                  <td class="px-5 py-3 text-slate-300 font-sans">${duration}</td>
+                </tr>
+              `;
+            }).join('');
+          }
+        } catch (e) {
+          console.error("Status refresh error:", e);
+        }
+      }
+
+      setInterval(refresh, 1000);
+      refresh();
+    </script>
+</body>
+</html>
+    """
+    return HTMLResponse(content=html_content)

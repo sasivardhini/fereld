@@ -1,0 +1,73 @@
+import json
+import time
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from ..state import state, WorkerInfo
+
+router = APIRouter()
+
+CLUSTER_TOKEN = "cluster-secret-token"  # In production, match with user account
+
+@router.websocket("/ws/worker")
+async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
+    if token != CLUSTER_TOKEN:
+        await websocket.close(code=4001, reason="Unauthorized cluster token")
+        return
+
+    await websocket.accept()
+    worker_id = None
+
+    try:
+        # First message must be registration handshake
+        handshake_raw = await websocket.receive_text()
+        handshake = json.loads(handshake_raw)
+
+        if handshake.get("type") != "REGISTER":
+            await websocket.close(code=4002, reason="Invalid handshake")
+            return
+
+        worker_id = handshake.get("worker_id")
+        worker_info = WorkerInfo(
+            worker_id=worker_id,
+            hostname=handshake.get("hostname", "unknown"),
+            gpus=handshake.get("gpus", []),
+            cpu_count=handshake.get("cpu_count", 1),
+            ram_gb=handshake.get("ram_gb", 1.0)
+        )
+        await state.register_worker(worker_info, websocket)
+
+        # Confirm registration to the agent
+        await websocket.send_json({
+            "type": "REGISTERED",
+            "worker_id": worker_id,
+            "status": "ready"
+        })
+
+        # Main message processing loop from worker
+        while True:
+            data_raw = await websocket.receive_text()
+            data = json.loads(data_raw)
+            msg_type = data.get("type")
+            task_id = data.get("task_id")
+
+            if msg_type == "HEARTBEAT":
+                continue
+
+            elif msg_type == "LOG":
+                log_chunk = data.get("data", "")
+                await state.broadcast_log(task_id, log_chunk)
+
+            elif msg_type == "TASK_COMPLETE":
+                result_b64 = data.get("result_b64", "")
+                await state.notify_task_complete(task_id, result_b64)
+
+            elif msg_type == "TASK_FAILED":
+                error_text = data.get("error", "Execution failed")
+                await state.notify_task_failed(task_id, error_text)
+
+    except WebSocketDisconnect:
+        if worker_id:
+            await state.unregister_worker(worker_id)
+    except Exception as e:
+        print(f"Worker socket exception: {e}")
+        if worker_id:
+            await state.unregister_worker(worker_id)

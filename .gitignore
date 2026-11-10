@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.pkl
+.DS_Store
+/tmp/openmodal_runs/
+dist/
+build/
+*.egg-info/
