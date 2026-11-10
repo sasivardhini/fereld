@@ -49,7 +49,7 @@ def forward(port: int):
         return fn
     return decorator
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __all__ = [
     "App",
     "RemoteFunction",

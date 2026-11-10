@@ -516,6 +516,69 @@ def run_tests(pattern: str = "*", stop_on_fail: bool = False):
     res = subprocess.run(cmd)
     sys.exit(res.returncode)
 
+def show_usage(app_name: Optional[str] = None):
+    res = api_request("/v1/telemetry/usage")
+    if not res:
+        print("❌ Could not fetch compute telemetry.")
+        return
+
+    print("\n" + "=" * 65)
+    print("⚡ \033[1mOpenModal Compute Telemetry & Cost Savings\033[0m")
+    print("=" * 65)
+    print(f"  • Total Tasks Executed:   \033[1m{res.get('total_tasks', 0)}\033[0m")
+    print(f"  • Total CPU Core-Seconds: \033[36m{res.get('total_cpu_seconds', 0.0):.2f}s\033[0m")
+    print(f"  • Total GPU Runtime:      \033[33m{res.get('total_gpu_seconds', 0.0):.2f}s\033[0m")
+    print(f"  • Total Duration:         {res.get('total_duration_seconds', 0.0):.2f}s")
+    print(f"  • Self-Hosted Compute:    \033[32m${res.get('total_estimated_cost_usd', 0.0):.4f}\033[0m")
+    print(f"  • Est. Cloud Savings:     \033[1;32m${res.get('estimated_cloud_savings_usd', 0.0):.2f}\033[0m (vs AWS / Modal)")
+    print("-" * 65)
+
+    apps = res.get("apps", [])
+    if apps:
+        print(f"{'APP NAME':<25} {'TASKS':<8} {'DURATION':<12} {'COST ($)'}")
+        print("-" * 65)
+        for a in apps:
+            if app_name and app_name != a["app_name"]:
+                continue
+            print(f"{a['app_name']:<25} {a['task_count']:<8} {a['duration']:>8.2f}s     ${a['cost']:>8.4f}")
+    print("=" * 65 + "\n")
+
+def org_list():
+    res = api_request("/v1/orgs")
+    orgs = res.get("organizations", []) if res else []
+    print(f"\n🏢 \033[1mOpenModal Organizations ({len(orgs)})\033[0m")
+    for o in orgs:
+        print(f"  • \033[36m{o['name']}\033[0m (ID: {o['org_id']})")
+    print()
+
+def org_create(name: str):
+    res = api_request("/v1/orgs", method="POST", data={"name": name})
+    if res and res.get("org_id"):
+        print(f"\033[32m✔ Organization created successfully!\033[0m ID: \033[1m{res['org_id']}\033[0m, Name: {res['name']}")
+
+def token_list():
+    res = api_request("/v1/keys")
+    keys = res.get("keys", []) if res else []
+    print(f"\n🔑 \033[1mOpenModal API Keys ({len(keys)})\033[0m")
+    for k in keys:
+        role_color = "\033[32m" if k['role'] == 'admin' else ("\033[33m" if k['role'] == 'member' else "\033[34m")
+        print(f"  • \033[1m{k['name']:<18}\033[0m [{role_color}{k['role']}\033[0m] Org: {k['org_id']:<14} Token: {k['token_masked']} (ID: {k['key_id']})")
+    print()
+
+def token_create(name: str, role: str = "member", org_id: str = "default-org"):
+    res = api_request("/v1/keys", method="POST", data={"name": name, "role": role, "org_id": org_id})
+    if res and res.get("token"):
+        print(f"\033[32m✔ API Key created successfully!\033[0m")
+        print(f"  • Name:  {res['name']}")
+        print(f"  • Role:  \033[33m{res['role']}\033[0m")
+        print(f"  • Org:   {res['org_id']}")
+        print(f"  • Token: \033[32m{res['token']}\033[0m (Save this token now; it will not be shown again in full)")
+
+def token_revoke(key_id: str):
+    res = api_request(f"/v1/keys/{key_id}", method="DELETE")
+    if res and res.get("status") == "revoked":
+        print(f"\033[33m✔ API Key '{key_id}' revoked.\033[0m")
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -616,11 +679,30 @@ def main():
     login_parser.add_argument("--token", default=None, help="API Key / Token for OpenModal")
 
     # openmodal token set <token>
-    token_parser = subparsers.add_parser("token", help="Manage authentication token")
+    token_parser = subparsers.add_parser("token", help="Manage authentication token and RBAC API keys")
     token_sub = token_parser.add_subparsers(dest="token_cmd")
-    token_set = token_sub.add_parser("set", help="Set authentication token")
+    token_set = token_sub.add_parser("set", help="Set active authentication token in local config")
     token_set.add_argument("token", help="OpenModal API Key / Token")
     token_set.add_argument("--server", default=None, help="OpenModal control plane URL")
+
+    token_sub.add_parser("list", help="List all active API keys and RBAC roles")
+    token_create_parser = token_sub.add_parser("create", help="Create a new scoped API key")
+    token_create_parser.add_argument("name", help="Name/description for key")
+    token_create_parser.add_argument("--role", default="member", choices=["admin", "member", "read_only"], help="Role permission")
+    token_create_parser.add_argument("--org", default="default-org", help="Organization ID")
+    token_revoke_parser = token_sub.add_parser("revoke", help="Revoke an API key")
+    token_revoke_parser.add_argument("key_id", help="API Key ID to revoke")
+
+    # openmodal org
+    org_parser = subparsers.add_parser("org", help="Manage multi-tenant organizations")
+    org_sub = org_parser.add_subparsers(dest="org_cmd")
+    org_sub.add_parser("list", help="List all organizations")
+    org_create_p = org_sub.add_parser("create", help="Create a new organization")
+    org_create_p.add_argument("name", help="Organization name")
+
+    # openmodal usage
+    usage_parser = subparsers.add_parser("usage", help="View compute telemetry and cost savings breakdown")
+    usage_parser.add_argument("--app", default=None, help="Filter usage by application name")
 
     # openmodal launch jupyter [--port 8888] [--gpu apple] [--image python:3.10-slim]
     launch_parser = subparsers.add_parser("launch", help="Launch interactive developer services (e.g. jupyter)")
@@ -642,8 +724,25 @@ def main():
     elif args.command == "token":
         if args.token_cmd == "set":
             run_login(server=args.server, token=args.token)
+        elif args.token_cmd == "list":
+            token_list()
+        elif args.token_cmd == "create":
+            token_create(args.name, role=args.role, org_id=args.org)
+        elif args.token_cmd == "revoke":
+            token_revoke(args.key_id)
         else:
             token_parser.print_help()
+
+    elif args.command == "org":
+        if args.org_cmd == "list":
+            org_list()
+        elif args.org_cmd == "create":
+            org_create(args.name)
+        else:
+            org_parser.print_help()
+
+    elif args.command == "usage":
+        show_usage(args.app)
 
     elif args.command == "launch":
         if args.launch_target == "jupyter":

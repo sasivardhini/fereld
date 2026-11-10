@@ -105,6 +105,64 @@ class FunctionCall:
         return result_payload
 
 
+class _BatchQueue:
+    def __init__(self, remote_fn: "RemoteFunction", max_batch_size: int = 16, wait_ms: int = 50):
+        self.remote_fn = remote_fn
+        self.max_batch_size = max_batch_size
+        self.wait_ms = wait_ms
+        self._lock = threading.Lock()
+        self._queue = []
+        self._timer: Optional[threading.Timer] = None
+
+    def submit(self, arg: Any) -> Any:
+        event = threading.Event()
+        item = {"arg": arg, "event": event, "result": None, "error": None}
+        with self._lock:
+            self._queue.append(item)
+            if len(self._queue) >= self.max_batch_size:
+                if self._timer:
+                    self._timer.cancel()
+                    self._timer = None
+                batch = list(self._queue)
+                self._queue.clear()
+                threading.Thread(target=self._dispatch_batch, args=(batch,), daemon=True).start()
+            elif len(self._queue) == 1:
+                self._timer = threading.Timer(self.wait_ms / 1000.0, self._flush)
+                self._timer.daemon = True
+                self._timer.start()
+
+        event.wait()
+        if item["error"] is not None:
+            raise item["error"]
+        return item["result"]
+
+    def _flush(self):
+        with self._lock:
+            self._timer = None
+            if not self._queue:
+                return
+            batch = list(self._queue)
+            self._queue.clear()
+        threading.Thread(target=self._dispatch_batch, args=(batch,), daemon=True).start()
+
+    def _dispatch_batch(self, batch: list):
+        args = [item["arg"] for item in batch]
+        try:
+            batch_result = self.remote_fn._execute_remote_unbatched(args)
+            if isinstance(batch_result, (list, tuple)) and len(batch_result) == len(batch):
+                for item, res in zip(batch, batch_result):
+                    item["result"] = res
+                    item["event"].set()
+            else:
+                for item in batch:
+                    item["result"] = batch_result
+                    item["event"].set()
+        except Exception as e:
+            for item in batch:
+                item["error"] = e
+                item["event"].set()
+
+
 class RemoteFunction:
     def __init__(
         self,
@@ -125,6 +183,12 @@ class RemoteFunction:
         is_web_endpoint: bool = False,
         is_asgi: bool = False,
         ports: Optional[List[int]] = None,
+        batched: bool = False,
+        max_batch_size: int = 16,
+        wait_ms: int = 50,
+        workers: int = 1,
+        distributed: bool = False,
+        world_size: int = 1,
         name: Optional[str] = None
     ):
         self.app = app
@@ -148,14 +212,57 @@ class RemoteFunction:
         self.is_web_endpoint = is_web_endpoint
         self.is_asgi = is_asgi
         self.ports = list(ports) if ports else []
+        self.batched = batched
+        self.max_batch_size = max_batch_size
+        self.wait_ms = wait_ms
+        self.workers = workers
+        self.distributed = distributed or (workers > 1)
+        self.world_size = world_size if world_size > 1 else workers
         self.name = name or fn.__name__
+
+        if self.batched:
+            self._batcher = _BatchQueue(self, max_batch_size=self.max_batch_size, wait_ms=self.wait_ms)
+        else:
+            self._batcher = None
 
     def remote(self, *args, **kwargs) -> Any:
         """
         Executes this function remotely on an OpenModal worker node.
         Streams logs directly to stdout/stderr and returns the computed result.
         """
+        if self.batched:
+            item = args[0] if len(args) == 1 else args
+            return self._batcher.submit(item)
+        if self.distributed:
+            return asyncio.run(self._execute_distributed_async(*args, **kwargs))
         return asyncio.run(self._execute_remote_async(*args, **kwargs))
+
+    def _execute_remote_unbatched(self, *args, **kwargs) -> Any:
+        call = self.spawn(*args, **kwargs)
+        return call.get()
+
+    async def _execute_distributed_async(self, *args, **kwargs) -> Any:
+        world_size = self.world_size
+        master_addr = "127.0.0.1"
+        master_port = 29500
+
+        print(f"\033[35m🌐 [OpenModal Distributed]\033[0m Launching {world_size} coordinated workers (Master: {master_addr}:{master_port})...")
+
+        async def _run_rank(r: int):
+            rank_secret = Secret.from_dict({
+                "RANK": str(r),
+                "LOCAL_RANK": str(r),
+                "WORLD_SIZE": str(world_size),
+                "MASTER_ADDR": master_addr,
+                "MASTER_PORT": str(master_port)
+            })
+            rank_kwargs = dict(kwargs)
+            rank_kwargs["_extra_secrets"] = [rank_secret]
+            call = self.spawn(*args, **rank_kwargs)
+            return await call.get_async()
+
+        tasks = [_run_rank(r) for r in range(world_size)]
+        return await asyncio.gather(*tasks)
 
     def spawn(self, *args, **kwargs) -> FunctionCall:
         """
@@ -191,6 +298,7 @@ class RemoteFunction:
                 raise val
 
     def _submit_task(self, *args, **kwargs) -> str:
+        extra_secrets = kwargs.pop("_extra_secrets", None) or []
         payload_bytes = cloudpickle.dumps({
             "func": self.fn,
             "args": args,
@@ -202,6 +310,7 @@ class RemoteFunction:
         image_name = self.image if isinstance(self.image, str) else self.image.tag
         image_recipe = self.image.to_dict() if isinstance(self.image, Image) else None
         volumes_dict = {mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()}
+        all_secrets = list(self.secrets) + list(extra_secrets)
 
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
@@ -224,7 +333,7 @@ class RemoteFunction:
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
             "ports": self.ports,
-            "secrets": [s.to_dict() for s in self.secrets],
+            "secrets": [s.to_dict() for s in all_secrets],
             "mounts": [m.to_dict() for m in self.mounts],
             "payload_b64": payload_b64
         }
@@ -301,6 +410,29 @@ class RemoteFunction:
         total = len(input_list)
         if total == 0:
             return []
+
+        if self.batched:
+            chunks = [input_list[i:i + self.max_batch_size] for i in range(0, total, self.max_batch_size)]
+            completed = 0
+            start_time = time.time()
+            all_results = []
+            for chunk in chunks:
+                chunk_res = self._execute_remote_unbatched(chunk)
+                if isinstance(chunk_res, (list, tuple)):
+                    all_results.extend(chunk_res)
+                else:
+                    all_results.append(chunk_res)
+                completed += len(chunk)
+                bar_width = 30
+                filled = int(bar_width * (completed / total)) if total > 0 else bar_width
+                bar = ("=" * filled + (">" if filled < bar_width else "")).ljust(bar_width, " ")
+                elapsed = round(time.time() - start_time, 1)
+                pct = int((completed / total) * 100) if total > 0 else 100
+                sys.stdout.write(f"\r\033[36m⚡ [OpenModal Batch Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} items ({elapsed}s) \033[1m{pct}%\033[0m")
+                sys.stdout.flush()
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            return all_results
 
         completed = 0
         start_time = time.time()

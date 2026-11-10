@@ -261,6 +261,7 @@ class SystemState:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
                 Database.save_task(task.dict())
+                Database.record_compute_telemetry(task.dict())
 
         # Trigger event for web endpoint waiter if any
         if task_id in self.task_wait_events:
@@ -311,6 +312,7 @@ class SystemState:
             task.completed_at = time.time()
             task.error = error
             Database.save_task(task.dict())
+            Database.record_compute_telemetry(task.dict())
 
         # Trigger event for web endpoint waiter
         if task_id in self.task_wait_events:

@@ -148,6 +148,53 @@ def init_db():
     )
     """)
 
+    # Organizations Table (Multi-Tenancy)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS organizations (
+        org_id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        created_at REAL
+    )
+    """)
+
+    # API Keys & RBAC Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS api_keys (
+        key_id TEXT PRIMARY KEY,
+        org_id TEXT,
+        name TEXT,
+        token TEXT UNIQUE,
+        role TEXT DEFAULT 'member', -- 'admin', 'member', 'read_only'
+        created_at REAL,
+        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+    )
+    """)
+
+    # Compute Telemetry & Cost Metering Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS compute_telemetry (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT UNIQUE,
+        app_name TEXT,
+        function_name TEXT,
+        worker_id TEXT,
+        duration_seconds REAL,
+        cpu_cores REAL,
+        gpu_device TEXT,
+        estimated_cost_usd REAL,
+        created_at REAL
+    )
+    """)
+
+    # Seed Default Organization & Root Admin Key if not present
+    cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
+    if cursor.fetchone()["cnt"] == 0:
+        cursor.execute("INSERT OR IGNORE INTO organizations VALUES (?, ?, ?)", ("default-org", "Default Organization", time.time()))
+
+    cursor.execute("SELECT COUNT(*) as cnt FROM api_keys")
+    if cursor.fetchone()["cnt"] == 0:
+        cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", "dev-secret-key", "admin", time.time()))
+
     conn.commit()
     conn.close()
 
@@ -484,4 +531,193 @@ class Database:
         cursor.execute("DELETE FROM cron_jobs WHERE app_name = ?", (app_name,))
         conn.commit()
         conn.close()
+
+    # Multi-Tenant Organizations & RBAC
+    @staticmethod
+    def create_organization(name: str) -> dict:
+        import uuid
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT org_id, name, created_at FROM organizations WHERE name = ?", (name,))
+        row = cursor.fetchone()
+        if row:
+            res = {"org_id": row["org_id"], "name": row["name"], "created_at": row["created_at"]}
+            conn.close()
+            return res
+
+        org_id = f"org-{uuid.uuid4().hex[:8]}"
+        now = time.time()
+        cursor.execute("INSERT INTO organizations (org_id, name, created_at) VALUES (?, ?, ?)", (org_id, name, now))
+        conn.commit()
+        conn.close()
+        return {"org_id": org_id, "name": name, "created_at": now}
+
+    @staticmethod
+    def list_organizations() -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT org_id, name, created_at FROM organizations ORDER BY created_at ASC")
+        rows = [{"org_id": r["org_id"], "name": r["name"], "created_at": r["created_at"]} for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def create_api_key(name: str, org_id: str = "default-org", role: str = "member") -> dict:
+        import uuid
+        import secrets
+        conn = get_db()
+        cursor = conn.cursor()
+        key_id = f"key-{uuid.uuid4().hex[:8]}"
+        token = f"om-{secrets.token_hex(16)}"
+        now = time.time()
+        cursor.execute("""
+        INSERT INTO api_keys (key_id, org_id, name, token, role, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (key_id, org_id, name, token, role, now))
+        conn.commit()
+        conn.close()
+        return {
+            "key_id": key_id,
+            "org_id": org_id,
+            "name": name,
+            "token": token,
+            "role": role,
+            "created_at": now
+        }
+
+    @staticmethod
+    def list_api_keys(org_id: Optional[str] = None) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        if org_id:
+            cursor.execute("SELECT key_id, org_id, name, token, role, created_at FROM api_keys WHERE org_id = ? ORDER BY created_at ASC", (org_id,))
+        else:
+            cursor.execute("SELECT key_id, org_id, name, token, role, created_at FROM api_keys ORDER BY created_at ASC")
+        rows = []
+        for r in cursor.fetchall():
+            tok = r["token"]
+            masked = tok[:7] + "..." + tok[-4:] if len(tok) > 12 else "***"
+            rows.append({
+                "key_id": r["key_id"],
+                "org_id": r["org_id"],
+                "name": r["name"],
+                "token_masked": masked,
+                "role": r["role"],
+                "created_at": r["created_at"]
+            })
+        conn.close()
+        return rows
+
+    @staticmethod
+    def revoke_api_key(key_id: str) -> bool:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM api_keys WHERE key_id = ? OR token = ?", (key_id, key_id))
+        affected = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return affected
+
+    @staticmethod
+    def validate_token(token: str) -> Optional[dict]:
+        if not token:
+            return None
+        if token == "dev-secret-key":
+            return {"key_id": "key-root", "org_id": "default-org", "name": "root-admin", "role": "admin"}
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT key_id, org_id, name, role FROM api_keys WHERE token = ?", (token,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return {"key_id": row["key_id"], "org_id": row["org_id"], "name": row["name"], "role": row["role"]}
+        return None
+
+    # Compute Telemetry & Cost Metering
+    @staticmethod
+    def record_compute_telemetry(task: dict):
+        conn = get_db()
+        cursor = conn.cursor()
+        created_at = task.get("created_at") or time.time()
+        completed_at = task.get("completed_at") or time.time()
+        started_at = task.get("started_at") or created_at
+        duration = max(0.01, round(completed_at - started_at, 3))
+
+        cpu = float(task.get("cpu") or 1.0)
+        gpu = task.get("gpu")
+        gpu_str = str(gpu) if gpu and gpu != "0" and gpu != "false" else ""
+
+        # Rates: CPU $0.00004/core-sec, GPU $0.0008/gpu-sec
+        cpu_cost = duration * cpu * 0.00004
+        gpu_cost = duration * (0.0008 if gpu_str else 0.0)
+        total_cost = round(cpu_cost + gpu_cost, 6)
+
+        try:
+            cursor.execute("""
+            INSERT OR REPLACE INTO compute_telemetry (
+                task_id, app_name, function_name, worker_id,
+                duration_seconds, cpu_cores, gpu_device, estimated_cost_usd, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                task["task_id"], task.get("app_name", "default"), task.get("function_name", "fn"),
+                task.get("worker_id", "local"), duration, cpu, gpu_str, total_cost, completed_at
+            ))
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            conn.close()
+
+    @staticmethod
+    def get_compute_summary() -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT
+            COUNT(*) as total_tasks,
+            SUM(duration_seconds) as total_duration,
+            SUM(duration_seconds * cpu_cores) as total_cpu_seconds,
+            SUM(CASE WHEN gpu_device != '' THEN duration_seconds ELSE 0 END) as total_gpu_seconds,
+            SUM(estimated_cost_usd) as total_estimated_cost
+        FROM compute_telemetry
+        """)
+        row = cursor.fetchone()
+        tot_tasks = row["total_tasks"] or 0
+        tot_duration = round(row["total_duration"] or 0, 2)
+        tot_cpu_sec = round(row["total_cpu_seconds"] or 0, 2)
+        tot_gpu_sec = round(row["total_gpu_seconds"] or 0, 2)
+        tot_cost = round(row["total_estimated_cost"] or 0, 4)
+        saved_usd = round(tot_cost * 2.5, 4)
+
+        cursor.execute("""
+        SELECT
+            app_name,
+            COUNT(*) as task_count,
+            SUM(duration_seconds) as duration,
+            SUM(estimated_cost_usd) as cost
+        FROM compute_telemetry
+        GROUP BY app_name
+        ORDER BY cost DESC
+        LIMIT 10
+        """)
+        apps_breakdown = [
+            {
+                "app_name": r["app_name"],
+                "task_count": r["task_count"],
+                "duration": round(r["duration"] or 0, 2),
+                "cost": round(r["cost"] or 0, 4)
+            }
+            for r in cursor.fetchall()
+        ]
+
+        conn.close()
+        return {
+            "total_tasks": tot_tasks,
+            "total_duration_seconds": tot_duration,
+            "total_cpu_seconds": tot_cpu_sec,
+            "total_gpu_seconds": tot_gpu_sec,
+            "total_estimated_cost_usd": tot_cost,
+            "estimated_cloud_savings_usd": saved_usd,
+            "apps": apps_breakdown
+        }
 

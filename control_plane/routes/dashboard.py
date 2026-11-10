@@ -35,6 +35,10 @@ async def get_system_status():
                 file_count = sum(len(files) for _, _, files in os.walk(vpath))
                 volumes_list.append({"name": vname, "file_count": file_count, "path": vpath})
 
+    orgs = Database.list_organizations()
+    api_keys = Database.list_api_keys()
+    compute_summary = Database.get_compute_summary()
+
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
@@ -43,13 +47,17 @@ async def get_system_status():
         "secrets": secrets,
         "apps": list(apps_map.values()),
         "volumes": volumes_list,
+        "organizations": orgs,
+        "api_keys": api_keys,
+        "telemetry": compute_summary,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
         "total_endpoints": len(state.web_endpoints),
         "total_cron": len(cron_jobs),
         "total_secrets": len(secrets),
         "total_apps": len(apps_map),
-        "total_volumes": len(volumes_list)
+        "total_volumes": len(volumes_list),
+        "total_keys": len(api_keys)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -93,9 +101,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.0.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.1.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • Fast Token Streaming • 0.045s Keep-Warm • Full ASGI Apps • WebSockets • S3 Volumes • Tunnels</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • Dynamic Micro-Batching • Distributed Multi-Worker • RBAC • Compute Telemetry</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
@@ -155,6 +163,28 @@ async def dashboard_ui():
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Tasks</div>
                 <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
                 <div class="text-xs text-slate-500 mt-1">Persisted SQLite</div>
+            </div>
+        </div>
+
+        <!-- Compute Telemetry & Cost Savings Meter -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="bg-gradient-to-br from-emerald-950/40 to-slate-900 border border-emerald-900/60 rounded-xl p-5 shadow-sm">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs uppercase font-medium text-emerald-400">💵 Estimated Cloud Savings</span>
+                    <span class="text-xs bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded-full font-mono">BYOC Savings</span>
+                </div>
+                <div class="text-3xl font-extrabold text-white mt-2" id="stat-savings">$0.00</div>
+                <div class="text-xs text-slate-400 mt-1">Saved vs commercial cloud compute (AWS / Modal)</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 shadow-sm">
+                <div class="text-xs uppercase font-medium text-slate-400">⚡ CPU Compute Consumed</div>
+                <div class="text-3xl font-extrabold text-cyan-400 mt-2" id="stat-cpu-time">0.0s</div>
+                <div class="text-xs text-slate-500 mt-1">Cumulative CPU core-seconds tracked</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 shadow-sm">
+                <div class="text-xs uppercase font-medium text-slate-400">🔥 GPU Hardware Runtime</div>
+                <div class="text-3xl font-extrabold text-amber-400 mt-2" id="stat-gpu-time">0.0s</div>
+                <div class="text-xs text-slate-500 mt-1">Apple Metal MPS / NVIDIA tensor core runtime</div>
             </div>
         </div>
 
@@ -312,6 +342,32 @@ async def dashboard_ui():
             </div>
         </div>
 
+        <!-- Organizations & API Keys RBAC Section -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🔐 Organizations & RBAC API Keys
+                </h2>
+                <span id="keys-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 keys</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Key Name</th>
+                            <th class="px-5 py-3 font-medium">Organization</th>
+                            <th class="px-5 py-3 font-medium">Role</th>
+                            <th class="px-5 py-3 font-medium">Token</th>
+                            <th class="px-5 py-3 font-medium text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="keys-tbody" class="divide-y divide-slate-800/40">
+                        <tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No keys found.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
         <!-- Recent Task Executions Table -->
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
@@ -361,6 +417,20 @@ async def dashboard_ui():
         }
       }
 
+      async function revokeKey(keyId) {
+        if (!confirm(`Revoke API key '${keyId}'?`)) return;
+        try {
+          const res = await fetch(`/v1/keys/${keyId}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': 'Bearer dev-secret-key' }
+          });
+          alert('API key revoked.');
+          refresh();
+        } catch (e) {
+          alert('Failed to revoke key: ' + e);
+        }
+      }
+
       async function refresh() {
         try {
           const res = await fetch('/api/status');
@@ -380,6 +450,37 @@ async def dashboard_ui():
           document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} live`;
           document.getElementById('cron-count-badge').innerText = `${(data.cron_jobs || []).length} jobs`;
           document.getElementById('volumes-count-badge').innerText = `${(data.volumes || []).length} volumes`;
+
+          // Telemetry
+          if (data.telemetry) {
+            document.getElementById('stat-savings').innerText = `$${(data.telemetry.estimated_cloud_savings_usd || 0).toFixed(2)}`;
+            document.getElementById('stat-cpu-time').innerText = `${(data.telemetry.total_cpu_seconds || 0).toFixed(1)}s`;
+            document.getElementById('stat-gpu-time').innerText = `${(data.telemetry.total_gpu_seconds || 0).toFixed(1)}s`;
+          }
+
+          // Keys Table
+          document.getElementById('keys-count-badge').innerText = `${(data.api_keys || []).length} keys`;
+          const keysBody = document.getElementById('keys-tbody');
+          if (!data.api_keys || data.api_keys.length === 0) {
+            keysBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No API keys registered.</td></tr>';
+          } else {
+            keysBody.innerHTML = data.api_keys.map(k => {
+              let roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">member</span>';
+              if (k.role === 'admin') roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800">admin</span>';
+              if (k.role === 'read_only') roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-amber-950 text-amber-400 border border-amber-800">read_only</span>';
+              return `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 font-semibold text-white font-sans">${k.name}</td>
+                  <td class="px-5 py-3 font-mono text-cyan-400">${k.org_id}</td>
+                  <td class="px-5 py-3 font-sans">${roleBadge}</td>
+                  <td class="px-5 py-3 font-mono text-slate-400">${k.token_masked}</td>
+                  <td class="px-5 py-3 text-right">
+                    ${k.key_id === 'key-root' ? '<span class="text-slate-600 text-[11px]">Protected</span>' : `<button onclick="revokeKey('${k.key_id}')" class="px-2 py-0.5 text-[11px] rounded bg-rose-950 text-rose-400 border border-rose-800 hover:bg-rose-900">Revoke</button>`}
+                  </td>
+                </tr>
+              `;
+            }).join('');
+          }
 
           // Apps table
           const appsBody = document.getElementById('apps-tbody');

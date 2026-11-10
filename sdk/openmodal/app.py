@@ -47,11 +47,18 @@ class App:
         volumes: Optional[Dict[str, Volume]] = None,
         mounts: Optional[List[Mount]] = None,
         schedule: Optional[Union[Cron, Period]] = None,
+        batched: bool = False,
+        max_batch_size: int = 16,
+        wait_ms: int = 50,
+        workers: int = 1,
+        distributed: bool = False,
+        world_size: int = 1,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
+        dynamic micro-batching via batched=True, distributed multi-worker training via workers=N or distributed=True,
         container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, port forwarding, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
@@ -79,6 +86,12 @@ class App:
                 mounts=mounts,
                 is_web_endpoint=is_asgi,
                 is_asgi=is_asgi,
+                batched=batched,
+                max_batch_size=max_batch_size,
+                wait_ms=wait_ms,
+                workers=workers,
+                distributed=distributed,
+                world_size=world_size,
                 name=name
             )
 

@@ -35,9 +35,14 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
     token = ""
     if authorization and authorization.startswith("Bearer "):
         token = authorization.split(" ")[1]
+    elif authorization:
+        token = authorization
 
-    if token != API_KEY:
+    key_info = Database.validate_token(token)
+    if not key_info and token != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid API Key")
+    if key_info and key_info.get("role") == "read_only":
+        raise HTTPException(status_code=403, detail="Forbidden: Read-only tokens cannot execute tasks")
 
     # Resolve Secrets
     resolved_env = {}

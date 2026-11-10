@@ -1,4 +1,4 @@
-# ⚡ OpenModal v1.0.0
+# ⚡ OpenModal v1.1.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -161,13 +161,51 @@ openmodal test --stop-on-fail     # Fast fail on errors
 
 # 11. One-Click GPU Jupyter Lab Launcher
 openmodal launch jupyter --port 8888 --gpu apple
+
+# 12. Multi-Tenant Organizations & Scoped RBAC API Keys
+openmodal org list
+openmodal org create "AI Research Labs"
+openmodal token list
+openmodal token create "ci-pipeline" --role member
+openmodal token create "auditor" --role read_only
+openmodal token revoke <key_id>
+
+# 13. Compute Telemetry & Cost Savings Metering
+openmodal usage
+openmodal usage --app telemetry-demo-app
 ```
 
 ---
 
 ## 💻 Developer Experience (SDK)
 
-### 1. Interactive Real-Time Progress Bar for `.map()` & `.starmap()`
+### 1. Dynamic Micro-Batching (`batched=True`, `max_batch_size=16`, `wait_ms=50`)
+```python
+# Automatically groups concurrent single-item callers into batched tensor evaluations
+@app.function(batched=True, max_batch_size=4, wait_ms=100)
+def embed_batch(texts: list) -> list:
+    return [model.encode(t) for t in texts]
+
+# Dispatched across multiple threads:
+# Callers call embed_batch.remote("sentence") individually,
+# but OpenModal executes them in batches of size 4 on the GPU!
+```
+
+### 2. Multi-Worker Distributed Training (`workers=N` / `distributed=True`)
+```python
+# Auto-injected RANK, WORLD_SIZE, and MASTER rendezvous coordinates
+@app.function(workers=4, gpu="apple")
+def distributed_trainer(epoch: int):
+    import os
+    rank = int(os.environ["RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+    # Run distributed training / DDP across 4 nodes
+    ...
+
+results = distributed_trainer.remote(epoch=1)
+```
+
+### 3. Interactive Real-Time Progress Bar for `.map()` & `.starmap()`
 ```python
 @app.function()
 def process_data(val: int):

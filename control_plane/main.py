@@ -1,14 +1,14 @@
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry
 from .scheduler import scheduler
 from .database import init_db
 
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="0.4.0"
+    version="1.1.0"
 )
 
 # Enable CORS for dashboard and external clients
@@ -31,6 +31,8 @@ app.include_router(secrets.router)
 app.include_router(shell.router)
 app.include_router(volumes.router)
 app.include_router(apps.router)
+app.include_router(rbac.router)
+app.include_router(telemetry.router)
 
 @app.on_event("startup")
 async def startup_services():
