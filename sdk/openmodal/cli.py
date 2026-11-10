@@ -281,13 +281,34 @@ def run_script(target: str, raw_args: list):
     target_fn = None
 
     if fn_name:
-        if hasattr(mod, fn_name):
-            target_fn = getattr(mod, fn_name)
-        else:
-            for v in mod.__dict__.values():
-                if isinstance(v, App) and fn_name in v.registered_functions:
-                    target_fn = v.registered_functions[fn_name]
-                    break
+        clean_fn = fn_name.replace("::", ".")
+        if "." in clean_fn:
+            cls_name, method_name = clean_fn.split(".", 1)
+            target_cls = None
+            if hasattr(mod, cls_name):
+                target_cls = getattr(mod, cls_name)
+            else:
+                for v in mod.__dict__.values():
+                    if hasattr(v, "__name__") and v.__name__ == cls_name:
+                        target_cls = v
+                        break
+            if target_cls:
+                from .cls import RemoteClassWrapper
+                if isinstance(target_cls, RemoteClassWrapper):
+                    instance = target_cls()
+                    target_fn = getattr(instance, method_name)
+                elif inspect.isclass(target_cls):
+                    instance = target_cls()
+                    target_fn = getattr(instance, method_name)
+
+        if not target_fn:
+            if hasattr(mod, fn_name):
+                target_fn = getattr(mod, fn_name)
+            else:
+                for v in mod.__dict__.values():
+                    if isinstance(v, App) and fn_name in v.registered_functions:
+                        target_fn = v.registered_functions[fn_name]
+                        break
     else:
         for v in mod.__dict__.values():
             if isinstance(v, App) and getattr(v, "_local_entrypoint_fn", None):
@@ -402,6 +423,22 @@ def run_worker_join(server: str, token: str, max_containers: int, gpus: str):
     except KeyboardInterrupt:
         print("\n[Worker Stopped]")
 
+def run_tunnel(port: int, image: str = "python:3.10-slim", gpu: str = "false"):
+    from .app import App
+    app = App("cli-tunnel")
+
+    @app.function(image=image, gpu=gpu, ports=[port], timeout=3600)
+    def _tunnel_server():
+        import http.server
+        import socketserver
+        print(f"⚡ [OpenModal Tunnel] Serving on port {port} inside container...", flush=True)
+        Handler = http.server.SimpleHTTPRequestHandler
+        with socketserver.TCPServer(("", port), Handler) as httpd:
+            httpd.serve_forever()
+
+    print(f"🔗 [OpenModal Tunnel] Forwarding container port \033[36m{port}\033[0m to \033[32mhttp://localhost:{port}\033[0m...")
+    _tunnel_server.remote()
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -469,6 +506,12 @@ def main():
     shell_parser.add_argument("--image", default="python:3.10-slim", help="Container base image")
     shell_parser.add_argument("--gpu", default="false", help="Request GPU hardware (e.g. apple, 4090, a100, true)")
 
+    # openmodal tunnel
+    tunnel_parser = subparsers.add_parser("tunnel", help="Forward a remote container port to localhost")
+    tunnel_parser.add_argument("port", type=int, help="Port to expose/forward (e.g. 8000)")
+    tunnel_parser.add_argument("--image", default="python:3.10-slim", help="Container base image")
+    tunnel_parser.add_argument("--gpu", default="false", help="Request GPU hardware")
+
     # openmodal secret
     secret_parser = subparsers.add_parser("secret", help="Manage encrypted environment secrets")
     secret_sub = secret_parser.add_subparsers(dest="secret_cmd")
@@ -531,6 +574,9 @@ def main():
 
     elif args.command == "shell":
         asyncio.run(run_interactive_shell(image=args.image, gpu=args.gpu))
+
+    elif args.command == "tunnel":
+        run_tunnel(args.port, image=args.image, gpu=args.gpu)
 
     elif args.command == "secret":
         if args.secret_cmd == "set":

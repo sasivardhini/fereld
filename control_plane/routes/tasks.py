@@ -25,6 +25,7 @@ class TaskCreateRequest(BaseModel):
     concurrency_limit: Optional[int] = None
     timeout: int = 300
     keep_warm: int = 0
+    ports: Optional[List[int]] = None
     secrets: Optional[List[Dict[str, Any]]] = None
     mounts: Optional[List[Dict[str, Any]]] = None
     payload_b64: str
@@ -199,6 +200,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "memory": req.memory,
             "timeout": req.timeout,
             "keep_warm": req.keep_warm,
+            "ports": req.ports or [],
             "env": resolved_env,
             "mounts": req.mounts or [],
             "payload_b64": req.payload_b64

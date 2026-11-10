@@ -44,3 +44,4 @@ if __name__ == "__main__":
     assert gathered_results == [256, 64, 60], f"Unexpected gather results: {gathered_results}"
 
     print("🎉 Example 25 (Starmap & Gather) PASSED perfectly!")
+

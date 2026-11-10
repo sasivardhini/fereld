@@ -35,13 +35,28 @@ def asgi_app(label_or_fn: Optional[Union[Callable, str]] = None):
         return fn
     return decorator
 
-__version__ = "0.8.0"
+def forward(port: int):
+    """
+    Decorator to expose/forward a container port to localhost.
+    Usage:
+        @app.function()
+        @openmodal.forward(8000)
+        def run_server():
+            ...
+    """
+    def decorator(fn: Callable):
+        fn.__openmodal_port__ = port
+        return fn
+    return decorator
+
+__version__ = "0.9.0"
 __all__ = [
     "App",
     "RemoteFunction",
     "FunctionCall",
     "gather",
     "asgi_app",
+    "forward",
     "Image",
     "Volume",
     "Secret",

@@ -42,6 +42,7 @@ class App:
         concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
+        ports: Optional[List[int]] = None,
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         mounts: Optional[List[Mount]] = None,
@@ -51,10 +52,15 @@ class App:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
-        container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, resource limits, and secrets.
+        container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, port forwarding, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
             is_asgi = getattr(fn, "__openmodal_asgi__", False)
+            fn_port = getattr(fn, "__openmodal_port__", None)
+            all_ports = list(ports) if ports else []
+            if fn_port and fn_port not in all_ports:
+                all_ports.append(fn_port)
+
             remote_fn = RemoteFunction(
                 app=self,
                 fn=fn,
@@ -67,6 +73,7 @@ class App:
                 concurrency_limit=concurrency_limit,
                 timeout=timeout,
                 keep_warm=keep_warm,
+                ports=all_ports,
                 secrets=secrets,
                 volumes=volumes,
                 mounts=mounts,

@@ -1,4 +1,4 @@
-# ⚡ OpenModal v0.8.0
+# ⚡ OpenModal v0.9.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -15,7 +15,7 @@
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
-│ • Scale-to-Zero Webhooks & Full FastAPI ASGI Web Apps  │
+│ • Scale-to-Zero Webhooks, ASGI Apps & WebSocket Bridges│
 │ • Dispatches tasks & relays real-time log & token streams│
 │ • Per-Function Concurrency Limits (concurrency_limit=N)│
 │ • Automated Task Retries with exponential backoff      │
@@ -35,6 +35,8 @@
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
 │ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
 │ • Docker resource limits (CPU quotas & Memory ceilings)│
+│ • Build-time Python Asset Baking (Image.run_function)  │
+│ • Interactive Port Forwarding & Tunnels (ports=[...])  │
 │ • Raw shell build commands (Image.run_commands)        │
 │ • Local directory code mounting (openmodal.Mount)      │
 │ • Interactive PTY container shell (openmodal shell)    │
@@ -69,7 +71,7 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 26)
+## 🌟 Feature Tour & Verified Examples (01 to 30)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -99,6 +101,10 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Concurrency Throttling** | `examples/24_concurrency_limit.py` | Per-function concurrency limits (`concurrency_limit=N`) |
 | **Starmap & Gather** | `examples/25_starmap_and_gather.py` | `fn.starmap(...)` and `openmodal.gather(*calls)` |
 | **ASGI FastAPI Apps** | `examples/26_asgi_fastapi_app.py` | `@openmodal.asgi_app()` hosting full FastAPI apps with scale-to-zero |
+| **Bake Build Assets** | `examples/27_image_run_function.py` | `Image.run_function(fn)` baking model weights into image layer |
+| **Class Method CLI Runner**| `examples/28_cli_class_method.py` | `openmodal run app.py::Class.method` with flags and lifecycles |
+| **Port Forwarding Tunnels** | `examples/29_port_forwarding.py` | `ports=[...]` / `@openmodal.forward()` exposing container ports |
+| **ASGI WebSockets** | `examples/30_asgi_websockets.py` | Full bidirectional WebSocket streaming through ASGI app proxies |
 
 ---
 
@@ -132,10 +138,14 @@ openmodal volume rm my-weights /checkpoints/llama3.bin
 openmodal shell --image python:3.10-slim
 openmodal shell --gpu apple
 
-# 6. Worker Node Joiner (Run on any machine with Docker)
+# 6. Interactive Port Forwarding & Tunnels
+openmodal tunnel 8000
+openmodal tunnel 8080 --image python:3.10-slim
+
+# 7. Worker Node Joiner (Run on any machine with Docker)
 openmodal worker join --server http://<ip>:8080 --token cluster-secret-token
 
-# 7. Secrets Management
+# 8. Secrets Management
 openmodal secret set huggingface HF_TOKEN=hf_abc123
 openmodal secret list
 openmodal secret delete huggingface

@@ -123,6 +123,7 @@ class RemoteFunction:
         mounts: Optional[List[Mount]] = None,
         is_web_endpoint: bool = False,
         is_asgi: bool = False,
+        ports: Optional[List[int]] = None,
         name: Optional[str] = None
     ):
         self.app = app
@@ -145,6 +146,7 @@ class RemoteFunction:
         self.mounts = mounts or []
         self.is_web_endpoint = is_web_endpoint
         self.is_asgi = is_asgi
+        self.ports = list(ports) if ports else []
         self.name = name or fn.__name__
 
     def remote(self, *args, **kwargs) -> Any:
@@ -220,6 +222,7 @@ class RemoteFunction:
             "concurrency_limit": self.concurrency_limit,
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
+            "ports": self.ports,
             "secrets": [s.to_dict() for s in self.secrets],
             "mounts": [m.to_dict() for m in self.mounts],
             "payload_b64": payload_b64

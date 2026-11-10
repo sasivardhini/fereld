@@ -43,3 +43,4 @@ if __name__ == "__main__":
     assert res["marker"] == "OpenModal Build Layer Active", f"Expected marker file, got: {res}"
     assert res["version"] == "v1.0", f"Expected version v1.0, got: {res}"
     print("🎉 Example 23 (Image.run_commands) PASSED perfectly!")
+

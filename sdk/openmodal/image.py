@@ -1,6 +1,8 @@
 import hashlib
 import json
-from typing import List, Dict, Optional
+import base64
+import cloudpickle
+from typing import List, Dict, Optional, Callable, Any
 
 class Image:
     def __init__(
@@ -9,13 +11,15 @@ class Image:
         pip_packages: Optional[List[str]] = None,
         apt_packages: Optional[List[str]] = None,
         commands: Optional[List[str]] = None,
-        env_vars: Optional[Dict[str, str]] = None
+        env_vars: Optional[Dict[str, str]] = None,
+        build_functions: Optional[List[Dict[str, Any]]] = None
     ):
         self.base_image = base_image
         self.pip_packages = list(pip_packages) if pip_packages else []
         self.apt_packages = list(apt_packages) if apt_packages else []
         self.commands = list(commands) if commands else []
         self.env_vars = dict(env_vars) if env_vars else {}
+        self.build_functions = list(build_functions) if build_functions else []
 
     @classmethod
     def debian_slim(cls, python_version: str = "3.10") -> "Image":
@@ -40,7 +44,8 @@ class Image:
             pip_packages=new_pkgs,
             apt_packages=self.apt_packages,
             commands=self.commands,
-            env_vars=self.env_vars
+            env_vars=self.env_vars,
+            build_functions=self.build_functions
         )
 
     def apt_install(self, *packages: str) -> "Image":
@@ -51,7 +56,8 @@ class Image:
             pip_packages=self.pip_packages,
             apt_packages=new_apts,
             commands=self.commands,
-            env_vars=self.env_vars
+            env_vars=self.env_vars,
+            build_functions=self.build_functions
         )
 
     def run_commands(self, *commands: str) -> "Image":
@@ -62,7 +68,39 @@ class Image:
             pip_packages=self.pip_packages,
             apt_packages=self.apt_packages,
             commands=new_cmds,
-            env_vars=self.env_vars
+            env_vars=self.env_vars,
+            build_functions=self.build_functions
+        )
+
+    def run_function(self, fn: Callable, *args, **kwargs) -> "Image":
+        """
+        Executes a Python function during container image build to bake assets, model weights,
+        or datasets directly into the container image layer.
+        """
+        pickled_b64 = base64.b64encode(cloudpickle.dumps({
+            "func": fn,
+            "args": args,
+            "kwargs": kwargs,
+            "name": getattr(fn, "__name__", "build_fn")
+        })).decode("utf-8")
+
+        new_bf = self.build_functions + [{
+            "name": getattr(fn, "__name__", "build_fn"),
+            "payload_b64": pickled_b64
+        }]
+
+        # Ensure cloudpickle is present in pip_packages so execution inside container succeeds
+        new_pkgs = list(self.pip_packages)
+        if "cloudpickle" not in new_pkgs:
+            new_pkgs.append("cloudpickle")
+
+        return Image(
+            base_image=self.base_image,
+            pip_packages=new_pkgs,
+            apt_packages=self.apt_packages,
+            commands=self.commands,
+            env_vars=self.env_vars,
+            build_functions=new_bf
         )
 
     def env(self, vars_dict: Dict[str, str]) -> "Image":
@@ -73,7 +111,8 @@ class Image:
             pip_packages=self.pip_packages,
             apt_packages=self.apt_packages,
             commands=self.commands,
-            env_vars=new_env
+            env_vars=new_env,
+            build_functions=self.build_functions
         )
 
     @property
@@ -82,7 +121,7 @@ class Image:
         if hasattr(self, "_custom_tag") and self._custom_tag:
             return self._custom_tag
 
-        if not self.pip_packages and not self.apt_packages and not self.commands and not self.env_vars:
+        if not self.pip_packages and not self.apt_packages and not self.commands and not self.env_vars and not self.build_functions:
             return self.base_image
 
         recipe = {
@@ -90,7 +129,8 @@ class Image:
             "pip": sorted(self.pip_packages),
             "apt": sorted(self.apt_packages),
             "commands": self.commands,
-            "env": self.env_vars
+            "env": self.env_vars,
+            "bf": [f"{bf['name']}_{bf['payload_b64'][:24]}" for bf in self.build_functions]
         }
         digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()[:12]
         return f"openmodal-cache:{digest}"
@@ -123,5 +163,6 @@ class Image:
         return {
             "base_image": self.base_image,
             "tag": self.tag,
-            "dockerfile": self.to_dockerfile()
+            "dockerfile": self.to_dockerfile(),
+            "build_functions": self.build_functions
         }

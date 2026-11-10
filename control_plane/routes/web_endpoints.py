@@ -3,7 +3,8 @@ import time
 import base64
 import asyncio
 import cloudpickle
-from fastapi import APIRouter, HTTPException, Request, Response
+import inspect
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
@@ -233,3 +234,95 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         return {"result": repr(output)}
 
     return {"status": "COMPLETED"}
+
+@router.websocket("/web/{app_name}/{function_name}/ws")
+@router.websocket("/web/{app_name}/{function_name}/{subpath:path}")
+async def handle_asgi_websocket(
+    websocket: WebSocket,
+    app_name: str,
+    function_name: str,
+    subpath: str = ""
+):
+    key = f"{app_name}/{function_name}"
+    if key not in state.web_endpoints:
+        await websocket.close(code=4004, reason=f"Endpoint {key} not found")
+        return
+
+    endpoint = state.web_endpoints[key]
+    if not endpoint.is_asgi:
+        await websocket.close(code=4000, reason="Endpoint is not an ASGI app")
+        return
+
+    endpoint.total_invocations += 1
+    Database.increment_endpoint_invocations(app_name, function_name)
+
+    try:
+        template_bytes = base64.b64decode(endpoint.payload_b64)
+        template_data = cloudpickle.loads(template_bytes)
+        target_fn = template_data["func"]
+
+        asgi_app = target_fn
+        if inspect.isfunction(target_fn) or inspect.ismethod(target_fn):
+            try:
+                sig = inspect.signature(target_fn)
+                if len(sig.parameters) == 0:
+                    asgi_app = target_fn()
+                    if inspect.iscoroutine(asgi_app):
+                        asgi_app = await asgi_app
+            except Exception:
+                pass
+
+        headers_list = [(k.lower().encode("latin1"), v.encode("latin1")) for k, v in websocket.headers.items()]
+        path_val = "/" + subpath.lstrip("/")
+
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "scheme": "ws",
+            "path": path_val,
+            "raw_path": path_val.encode("latin1"),
+            "query_string": websocket.url.query.encode("utf-8"),
+            "headers": headers_list,
+            "client": (websocket.client.host, websocket.client.port) if websocket.client else ("127.0.0.1", 12345),
+            "server": (websocket.url.hostname or "127.0.0.1", websocket.url.port or 8080),
+            "subprotocols": []
+        }
+
+        has_connected = False
+
+        async def receive():
+            nonlocal has_connected
+            if not has_connected:
+                has_connected = True
+                return {"type": "websocket.connect"}
+            try:
+                msg = await websocket.receive()
+                return msg
+            except WebSocketDisconnect as e:
+                return {"type": "websocket.disconnect", "code": e.code}
+
+        async def send(message):
+            mtype = message["type"]
+            if mtype == "websocket.accept":
+                await websocket.accept(subprotocol=message.get("subprotocol"))
+            elif mtype == "websocket.send":
+                if "text" in message:
+                    await websocket.send_text(message["text"])
+                elif "bytes" in message:
+                    await websocket.send_bytes(message["bytes"])
+            elif mtype == "websocket.close":
+                await websocket.close(code=message.get("code", 1000))
+
+        res = asgi_app(scope, receive, send)
+        if inspect.iscoroutine(res):
+            await res
+
+    except WebSocketDisconnect:
+        pass
+    except Exception as e:
+        try:
+            await websocket.close(code=1011, reason=str(e))
+        except Exception:
+            pass
+

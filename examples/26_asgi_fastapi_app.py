@@ -87,3 +87,4 @@ if __name__ == "__main__":
         assert data3["payload"]["platform"] == "OpenModal"
 
     print("\n🎉 Example 26 (Full FastAPI ASGI Web App) PASSED perfectly!")
+

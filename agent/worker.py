@@ -380,15 +380,60 @@ class OpenModalWorker:
                     "data": f"🔨 [Worker] Building custom container layer (\033[36m{target_tag}\033[0m)...\n"
                 }))
                 dockerfile_content = image_recipe["dockerfile"]
+                build_functions = image_recipe.get("build_functions", [])
 
                 def _build_image_sync():
                     dockerfile_io = io.BytesIO(dockerfile_content.encode("utf-8"))
-                    img, _ = self.docker_client.images.build(
+                    base_build_tag = f"{target_tag}-stage1" if build_functions else target_tag
+                    self.docker_client.images.build(
                         fileobj=dockerfile_io,
-                        tag=target_tag,
+                        tag=base_build_tag,
                         rm=True
                     )
-                    return img
+
+                    if build_functions:
+                        current_tag = base_build_tag
+                        for idx, bf in enumerate(build_functions):
+                            bf_name = bf.get("name", "build_fn")
+                            payload_b64 = bf.get("payload_b64", "")
+                            stage_workdir = f"/tmp/openmodal_bf_{uuid.uuid4().hex[:8]}"
+                            os.makedirs(stage_workdir, exist_ok=True)
+                            try:
+                                payload_bytes = base64.b64decode(payload_b64)
+                                with open(os.path.join(stage_workdir, "bf_payload.pkl"), "wb") as f:
+                                    f.write(payload_bytes)
+
+                                bf_script = """import cloudpickle, base64, sys
+with open('/tmp_bf/bf_payload.pkl', 'rb') as f:
+    d = cloudpickle.load(f)
+fn = d['func']
+args = d.get('args', ())
+kwargs = d.get('kwargs', {})
+fn(*args, **kwargs)
+"""
+                                with open(os.path.join(stage_workdir, "run_bf.py"), "w") as f:
+                                    f.write(bf_script)
+
+                                temp_c = self.docker_client.containers.run(
+                                    image=current_tag,
+                                    command=["python", "/tmp_bf/run_bf.py"],
+                                    volumes={stage_workdir: {"bind": "/tmp_bf", "mode": "rw"}},
+                                    detach=True
+                                )
+                                res = temp_c.wait()
+                                if res.get("StatusCode", 0) != 0:
+                                    logs = temp_c.logs().decode(errors="replace")
+                                    temp_c.remove(force=True)
+                                    raise RuntimeError(f"Build function '{bf_name}' failed: {logs}")
+
+                                next_tag = target_tag if idx == len(build_functions) - 1 else f"{target_tag}-stage{idx+2}"
+                                temp_c.commit(repository=next_tag)
+                                temp_c.remove(force=True)
+                                current_tag = next_tag
+                            finally:
+                                shutil.rmtree(stage_workdir, ignore_errors=True)
+
+                    return self.docker_client.images.get(target_tag)
 
                 await loop.run_in_executor(None, _build_image_sync)
                 await ws.send(json.dumps({
@@ -493,11 +538,22 @@ class OpenModalWorker:
                 except Exception:
                     pass
 
+            # Port forward mappings
+            ports_val = task_data.get("ports", [])
+            if ports_val:
+                port_bindings = {}
+                for p in ports_val:
+                    port_bindings[f"{p}/tcp"] = int(p)
+                extra_run_kwargs["ports"] = port_bindings
+
             res_tags = []
             if cpu_val:
                 res_tags.append(f"CPU: {cpu_val}")
             if mem_val:
                 res_tags.append(f"RAM: {mem_val}")
+            if ports_val:
+                for p in ports_val:
+                    res_tags.append(f"Port: {p}->{p}")
             res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
 
             await ws.send(json.dumps({
@@ -505,6 +561,13 @@ class OpenModalWorker:
                 "task_id": task_id,
                 "data": f"📦 [Worker] Booting container with image \033[1m{image}\033[0m{res_str}...\n"
             }))
+            if ports_val:
+                for p in ports_val:
+                    await ws.send(json.dumps({
+                        "type": "LOG",
+                        "task_id": task_id,
+                        "data": f"🔗 [Port Forwarded] Container port \033[36m{p}\033[0m forwarded to \033[32mhttp://localhost:{p}\033[0m\n"
+                    }))
 
             # Start container: keep alive if keep_warm > 0, else execute runner directly
             def _create_container():
