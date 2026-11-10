@@ -1,6 +1,6 @@
 import asyncio
 import time
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Union
 from fastapi import WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
@@ -22,8 +22,9 @@ class WebEndpointRecord(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool = False
+    gpu: Union[bool, str] = False
     timeout: int = 300
+    keep_warm: int = 0
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0
@@ -35,8 +36,9 @@ class TaskRecord(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool
-    timeout: int
+    gpu: Union[bool, str] = False
+    timeout: int = 300
+    keep_warm: int = 0
     payload_b64: str
     status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED
     worker_id: Optional[str] = None
@@ -50,17 +52,11 @@ class TaskRecord(BaseModel):
 class SystemState:
     def __init__(self):
         init_db()
-        # worker_id -> WorkerInfo
         self.workers: Dict[str, WorkerInfo] = {}
-        # worker_id -> WebSocket
         self.worker_sockets: Dict[str, WebSocket] = {}
-        # task_id -> TaskRecord
         self.tasks: Dict[str, TaskRecord] = {}
-        # endpoint_key -> WebEndpointRecord
         self.web_endpoints: Dict[str, WebEndpointRecord] = {}
-        # task_id -> list of client WebSockets listening to logs
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
-        # task_id -> asyncio.Event (for synchronous HTTP web endpoint waiting)
         self.task_wait_events: Dict[str, asyncio.Event] = {}
         self.lock = asyncio.Lock()
         self._load_from_db()
@@ -83,7 +79,8 @@ class SystemState:
         async with self.lock:
             self.workers[info.worker_id] = info
             self.worker_sockets[info.worker_id] = ws
-            print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: {len(info.gpus)}")
+            gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
+            print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
 
     async def unregister_worker(self, worker_id: str):
         async with self.lock:
@@ -93,13 +90,24 @@ class SystemState:
                 del self.worker_sockets[worker_id]
             print(f"🔴 [Worker Disconnected] {worker_id}")
 
-    def find_available_worker(self, require_gpu: bool = False) -> Optional[WorkerInfo]:
-        """Finds the most suitable active worker node."""
+    def find_available_worker(self, require_gpu: Union[bool, str, None] = False) -> Optional[WorkerInfo]:
+        """
+        Finds the most suitable active worker node based on GPU requirements:
+        - None or False: Any worker
+        - True: Any worker with at least 1 GPU
+        - str (e.g. '4090', 'A100', 'T4', 'Apple'): Worker with matching GPU model name
+        """
         candidates = []
         for w in self.workers.values():
             if require_gpu:
-                if len(w.gpus) > 0:
-                    candidates.append(w)
+                if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
+                    target_model = require_gpu.lower()
+                    has_match = any(target_model in (g.get("name") or "").lower() for g in w.gpus)
+                    if has_match:
+                        candidates.append(w)
+                else:
+                    if len(w.gpus) > 0:
+                        candidates.append(w)
             else:
                 candidates.append(w)
 
@@ -119,6 +127,19 @@ class SystemState:
         for ws in subscribers:
             try:
                 await ws.send_json({"type": "log", "data": log_chunk})
+            except Exception:
+                dead_subs.append(ws)
+
+        for ws in dead_subs:
+            subscribers.remove(ws)
+
+    async def broadcast_yield(self, task_id: str, data_b64: str):
+        """Broadcasts yielded generator token directly to subscribers."""
+        subscribers = self.client_subscribers.get(task_id, [])
+        dead_subs = []
+        for ws in subscribers:
+            try:
+                await ws.send_json({"type": "yield", "data_b64": data_b64})
             except Exception:
                 dead_subs.append(ws)
 

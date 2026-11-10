@@ -18,15 +18,17 @@ class App:
     def function(
         self,
         image: Union[str, Image] = "python:3.10-slim",
-        gpu: bool = False,
+        gpu: Union[bool, str] = False,
         timeout: int = 300,
+        keep_warm: int = 0,
         volumes: Optional[Dict[str, Volume]] = None,
         schedule: Optional[Union[Cron, Period]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
-        Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...).
+        Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
+        and container keep-warm via keep_warm=300 (seconds).
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = RemoteFunction(
@@ -35,6 +37,7 @@ class App:
                 image=image,
                 gpu=gpu,
                 timeout=timeout,
+                keep_warm=keep_warm,
                 volumes=volumes,
                 name=name
             )
@@ -49,8 +52,9 @@ class App:
     def cls(
         self,
         image: Union[str, Image] = "python:3.10-slim",
-        gpu: bool = False,
+        gpu: Union[bool, str] = False,
         timeout: int = 300,
+        keep_warm: int = 0,
         volumes: Optional[Dict[str, Volume]] = None
     ) -> Callable[[type], RemoteClassWrapper]:
         """
@@ -71,8 +75,9 @@ class App:
         self,
         method: str = "POST",
         image: Union[str, Image] = "python:3.10-slim",
-        gpu: bool = False,
+        gpu: Union[bool, str] = False,
         timeout: int = 300,
+        keep_warm: int = 0,
         volumes: Optional[Dict[str, Volume]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
@@ -86,6 +91,7 @@ class App:
                 image=image,
                 gpu=gpu,
                 timeout=timeout,
+                keep_warm=keep_warm,
                 volumes=volumes,
                 is_web_endpoint=True,
                 name=name

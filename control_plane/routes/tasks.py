@@ -2,7 +2,7 @@ import uuid
 import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Union
 from ..state import state, TaskRecord
 from ..database import Database
 
@@ -16,8 +16,9 @@ class TaskCreateRequest(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool = False
+    gpu: Union[bool, str] = False
     timeout: int = 300
+    keep_warm: int = 0
     payload_b64: str
 
 @router.post("/v1/tasks")
@@ -29,13 +30,14 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
     if token != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid API Key")
 
-    # 1. Find suitable worker
+    # 1. Find suitable worker (supports string GPU names like '4090', 'A100')
     worker = state.find_available_worker(require_gpu=req.gpu)
     if not worker:
         if req.gpu:
+            req_name = req.gpu if isinstance(req.gpu, str) else "any"
             raise HTTPException(
                 status_code=503,
-                detail="No worker nodes with GPU available. Connect a GPU node first!"
+                detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
             )
         else:
             raise HTTPException(
@@ -53,6 +55,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         volumes=req.volumes,
         gpu=req.gpu,
         timeout=req.timeout,
+        keep_warm=req.keep_warm,
         payload_b64=req.payload_b64,
         status="RUNNING",
         worker_id=worker.worker_id,
@@ -76,6 +79,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "volumes": req.volumes,
             "gpu": req.gpu,
             "timeout": req.timeout,
+            "keep_warm": req.keep_warm,
             "payload_b64": req.payload_b64
         })
 
@@ -124,7 +128,6 @@ async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Quer
 
     try:
         while True:
-            # Keep alive and wait for completion
             await websocket.receive_text()
     except WebSocketDisconnect:
         if task_id in state.client_subscribers and websocket in state.client_subscribers[task_id]:

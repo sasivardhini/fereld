@@ -26,8 +26,9 @@ def init_db():
         image TEXT,
         image_recipe TEXT,
         volumes TEXT,
-        gpu INTEGER,
+        gpu TEXT,
         timeout INTEGER,
+        keep_warm INTEGER DEFAULT 0,
         status TEXT,
         worker_id TEXT,
         created_at REAL,
@@ -38,6 +39,16 @@ def init_db():
         error TEXT
     )
     """)
+
+    # Ensure columns exist if table was already created in earlier versions
+    try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN keep_warm INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN keep_warm INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
 
     # Web Endpoints Table
     cursor.execute("""
@@ -108,15 +119,23 @@ class Database:
     def save_task(task: dict):
         conn = get_db()
         cursor = conn.cursor()
+        gpu_val = task.get("gpu")
+        if isinstance(gpu_val, bool):
+            gpu_str = "1" if gpu_val else "0"
+        elif gpu_val:
+            gpu_str = str(gpu_val)
+        else:
+            gpu_str = "0"
+
         cursor.execute("""
         INSERT OR REPLACE INTO tasks (
-            task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout,
+            task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout, keep_warm,
             status, worker_id, created_at, started_at, completed_at, logs, result_b64, error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task["task_id"], task.get("app_name"), task.get("function_name"), task.get("image"),
             json.dumps(task.get("image_recipe")), json.dumps(task.get("volumes")),
-            1 if task.get("gpu") else 0, task.get("timeout", 300), task.get("status", "QUEUED"),
+            gpu_str, task.get("timeout", 300), task.get("keep_warm", 0), task.get("status", "QUEUED"),
             task.get("worker_id"), task.get("created_at"), task.get("started_at"),
             task.get("completed_at"), json.dumps(task.get("logs", [])),
             task.get("result_b64"), task.get("error")
@@ -139,8 +158,9 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": r["gpu"],
                 "timeout": r["timeout"],
+                "keep_warm": r["keep_warm"] if "keep_warm" in r.keys() else 0,
                 "status": r["status"],
                 "worker_id": r["worker_id"],
                 "created_at": r["created_at"],

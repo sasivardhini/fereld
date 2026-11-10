@@ -8,13 +8,21 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import uuid
+from typing import Dict, Any, Optional
 import docker
 import websockets
+try:
+    from .s3_sync import sync_volume_down, sync_volume_up
+except ImportError:
+    from s3_sync import sync_volume_down, sync_volume_up
 
 RUNNER_SCRIPT = """# OpenModal Container Runner
 import sys
 import os
+import inspect
+import base64
 sys.path.insert(0, "/workspace")
 
 import cloudpickle
@@ -32,8 +40,22 @@ def main():
         # Execute target function
         result = func(*args, **kwargs)
 
-        with open("/workspace/result.pkl", "wb") as f:
-            cloudpickle.dump(result, f)
+        # Check if function is a generator (LLM Token Streaming / yield)
+        is_gen = inspect.isgenerator(result) or (
+            hasattr(result, "__iter__") and hasattr(result, "__next__") and not isinstance(result, (list, tuple, dict, set, str, bytes))
+        )
+
+        if is_gen:
+            for item in result:
+                item_bytes = cloudpickle.dumps(item)
+                b64 = base64.b64encode(item_bytes).decode("utf-8")
+                print(f"__OM_YIELD__{b64}__OM_END__", flush=True)
+
+            with open("/workspace/result.pkl", "wb") as f:
+                cloudpickle.dump("__OM_GEN_COMPLETE__", f)
+        else:
+            with open("/workspace/result.pkl", "wb") as f:
+                cloudpickle.dump(result, f)
 
         sys.exit(0)
     except Exception as e:
@@ -59,22 +81,50 @@ def detect_hardware():
         pass
 
     gpus = []
-    # Check for NVIDIA GPUs via nvidia-smi
-    try:
-        smi = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True,
-            text=True
-        )
-        if smi.returncode == 0:
-            for line in smi.stdout.strip().split("\n"):
-                if line.strip():
-                    parts = line.split(",")
-                    name = parts[0].strip()
-                    mem = parts[1].strip() if len(parts) > 1 else "Unknown"
-                    gpus.append({"name": name, "memory_mb": mem})
-    except Exception:
-        pass
+
+    # 1. Explicit override via OPENMODAL_GPUS env var (e.g. "NVIDIA RTX 4090:24576,NVIDIA A100:81920")
+    env_gpus = os.getenv("OPENMODAL_GPUS")
+    if env_gpus:
+        for entry in env_gpus.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                name, mem = entry.split(":", 1)
+                gpus.append({"name": name.strip(), "memory_mb": int(mem.strip())})
+            else:
+                gpus.append({"name": entry, "memory_mb": 16384})
+
+    # 2. Check for NVIDIA GPUs via nvidia-smi
+    if not gpus:
+        try:
+            smi = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True
+            )
+            if smi.returncode == 0:
+                for line in smi.stdout.strip().split("\n"):
+                    if line.strip():
+                        parts = line.split(",")
+                        name = parts[0].strip()
+                        mem = parts[1].strip() if len(parts) > 1 else "Unknown"
+                        gpus.append({"name": name, "memory_mb": mem})
+        except Exception:
+            pass
+
+    # 3. Check for Apple Silicon GPU (Metal / MPS)
+    if not gpus and sys.platform == "darwin":
+        try:
+            proc = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True)
+            cpu_brand = proc.stdout.strip()
+            if any(k in cpu_brand for k in ["Apple", "M1", "M2", "M3", "M4"]):
+                gpus.append({
+                    "name": f"{cpu_brand} (Apple Metal/MPS)",
+                    "memory_mb": int(ram_gb * 1024)
+                })
+        except Exception:
+            pass
 
     return {
         "hostname": hostname,
@@ -90,6 +140,8 @@ class OpenModalWorker:
         self.worker_id = worker_id or f"node-{uuid.uuid4().hex[:8]}"
         self.docker_client = docker.from_env()
         self.specs = detect_hardware()
+        # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
+        self.warm_pool: Dict[str, Dict[str, Any]] = {}
 
     @property
     def ws_url(self) -> str:
@@ -105,10 +157,14 @@ class OpenModalWorker:
         print(f"\033[36m⚡ [OpenModal Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
         print(f"🖥️  Host: {self.specs['hostname']} | CPUs: {self.specs['cpu_count']} | RAM: {self.specs['ram_gb']}GB")
         if self.specs["gpus"]:
-            print(f"🎮 GPUs Detected: {len(self.specs['gpus'])}x {self.specs['gpus'][0]['name']}")
+            gpu_names = ", ".join(g["name"] for g in self.specs["gpus"])
+            print(f"🎮 GPUs Detected: {len(self.specs['gpus'])}x [{gpu_names}]")
         else:
             print("🎮 GPUs Detected: None (CPU Mode)")
         print(f"🔗 Connecting to Control Plane: {self.server_url} ...")
+
+        # Start background warm container reaper
+        asyncio.create_task(self._reap_warm_containers())
 
         retry_delay = 2
         while True:
@@ -134,7 +190,6 @@ class OpenModalWorker:
                         async for msg_raw in ws:
                             msg = json.loads(msg_raw)
                             if msg.get("type") == "RUN_TASK":
-                                # Handle execution in background task
                                 asyncio.create_task(self._execute_task(ws, msg))
                     finally:
                         heartbeat_task.cancel()
@@ -155,22 +210,46 @@ class OpenModalWorker:
             except Exception:
                 break
 
+    async def _reap_warm_containers(self):
+        """Periodically checks and shuts down idle keep-warm containers."""
+        while True:
+            await asyncio.sleep(3)
+            now = time.time()
+            for pool_key, item in list(self.warm_pool.items()):
+                idle_seconds = now - item["last_used"]
+                if idle_seconds > item["keep_warm"]:
+                    print(f"💤 [Keep-Warm Expired] Container for \033[33m{pool_key}\033[0m idle {int(idle_seconds)}s > {item['keep_warm']}s. Releasing...")
+                    try:
+                        container = item["container"]
+                        container.stop(timeout=2)
+                        container.remove(force=True)
+                    except Exception as e:
+                        print(f"⚠️  [Keep-Warm Cleanup Error]: {e}")
+                    shutil.rmtree(item["workdir"], ignore_errors=True)
+                    del self.warm_pool[pool_key]
+
     async def _execute_task(self, ws, task_data: dict):
         task_id = task_data["task_id"]
+        app_name = task_data.get("app_name", "default")
+        function_name = task_data.get("function_name", "default")
         image = task_data.get("image", "python:3.10-slim")
         image_recipe = task_data.get("image_recipe")
         volumes_cfg = task_data.get("volumes", {})
         use_gpu = task_data.get("gpu", False)
+        keep_warm = task_data.get("keep_warm", 0)
         payload_b64 = task_data["payload_b64"]
 
-        print(f"\n⚡ [Task Received] {task_id[:8]} ({task_data.get('app_name')}/{task_data.get('function_name')})")
+        print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
 
         loop = asyncio.get_running_loop()
+
+        c_server_url = self.server_url
+        if "localhost" in c_server_url or "127.0.0.1" in c_server_url:
+            c_server_url = c_server_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
 
         # 1. Custom Image Build / Cache Check
         if image_recipe and "dockerfile" in image_recipe:
             target_tag = image_recipe.get("tag", image)
-            # Check if image already exists locally
             image_exists = False
             try:
                 self.docker_client.images.get(target_tag)
@@ -185,7 +264,7 @@ class OpenModalWorker:
                     "data": f"🔨 [Worker] Building custom container layer (\033[36m{target_tag}\033[0m)...\n"
                 }))
                 dockerfile_content = image_recipe["dockerfile"]
-                
+
                 def _build_image_sync():
                     dockerfile_io = io.BytesIO(dockerfile_content.encode("utf-8"))
                     img, _ = self.docker_client.images.build(
@@ -203,21 +282,51 @@ class OpenModalWorker:
                 }))
             image = target_tag
 
-        # 2. Setup Persistent Volumes
+        # 2. Setup Persistent Volumes with S3 Sync Down
         volume_mounts = {}
         for container_path, vol_meta in volumes_cfg.items():
             vol_name = vol_meta.get("name", "default")
             host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
             os.makedirs(host_vol_dir, exist_ok=True)
+            # Sync cloud files down before running
+            sync_volume_down(vol_meta, host_vol_dir)
             volume_mounts[host_vol_dir] = {"bind": container_path, "mode": "rw"}
 
-        # 3. Prepare temporary directory on host
-        workdir = os.path.abspath(f"/tmp/openmodal_runs/{task_id}")
-        os.makedirs(workdir, exist_ok=True)
-        volume_mounts[workdir] = {"bind": "/workspace", "mode": "rw"}
+        # 3. Check for warm container reuse
+        pool_key = f"{app_name}:{function_name}"
+        is_warm_execution = False
+        workdir = None
+        container = None
 
-        try:
-            # Inject cloudpickle runtime into the container workspace
+        if keep_warm > 0 and pool_key in self.warm_pool:
+            warm_entry = self.warm_pool[pool_key]
+            container = warm_entry["container"]
+            workdir = warm_entry["workdir"]
+            # Check container health
+            try:
+                container.reload()
+                if container.status == "running":
+                    is_warm_execution = True
+                    await ws.send(json.dumps({
+                        "type": "LOG",
+                        "task_id": task_id,
+                        "data": f"🔥 [Worker] Reusing warm container for \033[33m{pool_key}\033[0m (0ms Cold Start)!\n"
+                    }))
+            except Exception:
+                is_warm_execution = False
+
+        if not is_warm_execution:
+            # Cold container boot
+            if keep_warm > 0:
+                safe_pool_name = pool_key.replace("/", "_").replace(":", "_")
+                workdir = os.path.abspath(f"/tmp/openmodal_warm/{safe_pool_name}")
+            else:
+                workdir = os.path.abspath(f"/tmp/openmodal_runs/{task_id}")
+
+            os.makedirs(workdir, exist_ok=True)
+            volume_mounts[workdir] = {"bind": "/workspace", "mode": "rw"}
+
+            # Inject cloudpickle runtime into container workspace
             import cloudpickle
             cp_src = os.path.dirname(cloudpickle.__file__)
             shutil.copytree(cp_src, os.path.join(workdir, "cloudpickle"), dirs_exist_ok=True)
@@ -227,41 +336,38 @@ class OpenModalWorker:
             if os.path.exists(sdk_src):
                 shutil.copytree(sdk_src, os.path.join(workdir, "openmodal"), dirs_exist_ok=True)
 
-            # Write payload & runner script
-            payload_bytes = base64.b64decode(payload_b64)
-            with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
-                f.write(payload_bytes)
-
             with open(os.path.join(workdir, "runner.py"), "w") as f:
                 f.write(RUNNER_SCRIPT)
 
-            # Send initialization log to user
             await ws.send(json.dumps({
                 "type": "LOG",
                 "task_id": task_id,
                 "data": f"📦 [Worker] Booting container with image \033[1m{image}\033[0m...\n"
             }))
 
-            # GPU configuration if requested and available
+            # GPU configuration
             device_requests = []
             if use_gpu and self.specs["gpus"]:
-                device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
-
-            # Container Control Plane URL resolution
-            c_server_url = self.server_url
-            if "localhost" in c_server_url or "127.0.0.1" in c_server_url:
-                c_server_url = c_server_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+                # Check if NVIDIA GPU available for Docker passthrough
+                has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
+                if has_nvidia:
+                    device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
 
             container_env = {
                 "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
                 "PYTHONPATH": "/workspace"
             }
 
-            # 4. Run Container via Docker SDK
-            def _run_docker_sync():
-                container = self.docker_client.containers.run(
+            # Start container: keep alive if keep_warm > 0, else execute runner directly
+            def _create_container():
+                if keep_warm > 0:
+                    cmd = ["tail", "-f", "/dev/null"]
+                else:
+                    cmd = ["python", "-u", "/workspace/runner.py"]
+
+                return self.docker_client.containers.run(
                     image=image,
-                    command=["python", "-u", "/workspace/runner.py"],
+                    command=cmd,
                     volumes=volume_mounts,
                     environment=container_env,
                     extra_hosts={"host.docker.internal": "host-gateway"},
@@ -269,37 +375,80 @@ class OpenModalWorker:
                     detach=True,
                     remove=False
                 )
-                return container
 
-            container = await loop.run_in_executor(None, _run_docker_sync)
+            container = await loop.run_in_executor(None, _create_container)
 
-            # 3. Stream container output line-by-line
-            def _stream_logs_sync():
-                for chunk in container.logs(stream=True, follow=True):
-                    yield chunk.decode("utf-8", errors="replace")
+            if keep_warm > 0:
+                self.warm_pool[pool_key] = {
+                    "container": container,
+                    "workdir": workdir,
+                    "keep_warm": keep_warm,
+                    "last_used": time.time()
+                }
 
-            log_generator = _stream_logs_sync()
-            
+        try:
+            # Write new payload into workspace
+            payload_bytes = base64.b64decode(payload_b64)
+            with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
+                f.write(payload_bytes)
+
+            result_file = os.path.join(workdir, "result.pkl")
+            if os.path.exists(result_file):
+                os.remove(result_file)
+
+            # Stream output
+            if is_warm_execution or keep_warm > 0:
+                # Exec inside running warm container
+                def _exec_stream():
+                    exec_inst = container.client.api.exec_create(
+                        container.id,
+                        cmd=["python", "-u", "/workspace/runner.py"],
+                        environment=["PYTHONPATH=/workspace", f"OPENMODAL_CONTROL_PLANE_URL={c_server_url}"]
+                    )
+                    exec_id = exec_inst["Id"]
+                    stream = container.client.api.exec_start(exec_id, stream=True)
+                    buf = ""
+                    for chunk in stream:
+                        buf += chunk.decode("utf-8", errors="replace")
+                        while "\n" in buf:
+                            line, buf = buf.split("\n", 1)
+                            yield line + "\n"
+                    if buf:
+                        yield buf
+
+                stream_gen = _exec_stream()
+            else:
+                # Standard container logs
+                def _stream_logs():
+                    for chunk in container.logs(stream=True, follow=True):
+                        yield chunk.decode("utf-8", errors="replace")
+
+                stream_gen = _stream_logs()
+
+            # Iterate stream lines and detect LLM Token Streaming yields
             while True:
-                line = await loop.run_in_executor(None, lambda: next(log_generator, None))
+                line = await loop.run_in_executor(None, lambda: next(stream_gen, None))
                 if line is None:
                     break
-                await ws.send(json.dumps({
-                    "type": "LOG",
-                    "task_id": task_id,
-                    "data": line
-                }))
 
-            # 4. Wait for exit status
-            wait_res = await loop.run_in_executor(None, container.wait)
-            exit_code = wait_res.get("StatusCode", 1)
+                if "__OM_YIELD__" in line and "__OM_END__" in line:
+                    start_idx = line.find("__OM_YIELD__") + len("__OM_YIELD__")
+                    end_idx = line.find("__OM_END__")
+                    yield_b64 = line[start_idx:end_idx]
+                    await ws.send(json.dumps({
+                        "type": "YIELD",
+                        "task_id": task_id,
+                        "data_b64": yield_b64
+                    }))
+                else:
+                    await ws.send(json.dumps({
+                        "type": "LOG",
+                        "task_id": task_id,
+                        "data": line
+                    }))
 
-            # Cleanup container
-            await loop.run_in_executor(None, container.remove)
-
-            # 5. Report completion or failure
-            result_file = os.path.join(workdir, "result.pkl")
-            if exit_code == 0 and os.path.exists(result_file):
+            # Check completion result
+            if os.path.exists(result_file):
                 with open(result_file, "rb") as f:
                     result_bytes = f.read()
                 result_b64 = base64.b64encode(result_bytes).decode("utf-8")
@@ -310,13 +459,16 @@ class OpenModalWorker:
                     "result_b64": result_b64
                 }))
                 print(f"✔ [Task Completed] {task_id[:8]}")
+
+                if keep_warm > 0 and pool_key in self.warm_pool:
+                    self.warm_pool[pool_key]["last_used"] = time.time()
             else:
                 await ws.send(json.dumps({
                     "type": "TASK_FAILED",
                     "task_id": task_id,
-                    "error": f"Function execution exited with non-zero status code: {exit_code}"
+                    "error": "Execution exited without writing result.pkl"
                 }))
-                print(f"❌ [Task Failed] {task_id[:8]} (Exit Code {exit_code})")
+                print(f"❌ [Task Failed] {task_id[:8]} (No result output)")
 
         except Exception as e:
             await ws.send(json.dumps({
@@ -327,9 +479,21 @@ class OpenModalWorker:
             print(f"❌ [Task Error] {task_id[:8]}: {e}")
 
         finally:
-            # Cleanup temporary run directory
-            if os.path.exists(workdir):
-                shutil.rmtree(workdir, ignore_errors=True)
+            # Sync volumes up to S3
+            for container_path, vol_meta in volumes_cfg.items():
+                vol_name = vol_meta.get("name", "default")
+                host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
+                if os.path.exists(host_vol_dir):
+                    sync_volume_up(vol_meta, host_vol_dir)
+
+            # If not keep-warm, cleanup container and workspace immediately
+            if keep_warm <= 0:
+                try:
+                    await loop.run_in_executor(None, container.remove, True)
+                except Exception:
+                    pass
+                if workdir and os.path.exists(workdir):
+                    shutil.rmtree(workdir, ignore_errors=True)
 
 def main():
     parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")

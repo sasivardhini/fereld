@@ -60,9 +60,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.3.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.4.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • SQLite Persistence • Cron • Queues & Dicts • @app.cls</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • Streaming Tokens • Keep-Warm • Specific GPU Routing • S3 Volumes</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">

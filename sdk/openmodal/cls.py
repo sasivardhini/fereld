@@ -25,8 +25,9 @@ class RemoteClassWrapper:
         app: "App",
         user_cls: type,
         image: Union[str, Image] = "python:3.10-slim",
-        gpu: bool = False,
+        gpu: Union[bool, str] = False,
         timeout: int = 300,
+        keep_warm: int = 0,
         volumes: Optional[Dict[str, Volume]] = None
     ):
         self.app = app
@@ -34,6 +35,7 @@ class RemoteClassWrapper:
         self.image = image
         self.gpu = gpu
         self.timeout = timeout
+        self.keep_warm = keep_warm
         self.volumes = volumes or {}
 
     def __call__(self, *init_args, **init_kwargs):
@@ -74,6 +76,7 @@ class RemoteClassInstance:
             image=self.wrapper.image,
             gpu=self.wrapper.gpu,
             timeout=self.wrapper.timeout,
+            keep_warm=self.wrapper.keep_warm,
             volumes=self.wrapper.volumes,
             name=f"{user_cls.__name__}.{name}"
         )

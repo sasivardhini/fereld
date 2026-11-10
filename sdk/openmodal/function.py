@@ -1,11 +1,13 @@
 import asyncio
 import base64
 import json
+import queue
 import sys
+import threading
 import cloudpickle
 import urllib.request
 import urllib.error
-from typing import Any, Callable, Iterable, List, Optional, Union, Dict
+from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generator
 from .config import config
 from .image import Image
 from .volume import Volume
@@ -16,8 +18,9 @@ class RemoteFunction:
         app: "App",
         fn: Callable,
         image: Union[str, Image] = "python:3.10-slim",
-        gpu: bool = False,
+        gpu: Union[bool, str] = False,
         timeout: int = 300,
+        keep_warm: int = 0,
         volumes: Optional[Dict[str, Volume]] = None,
         is_web_endpoint: bool = False,
         name: Optional[str] = None
@@ -27,6 +30,7 @@ class RemoteFunction:
         self.image = image
         self.gpu = gpu
         self.timeout = timeout
+        self.keep_warm = keep_warm
         self.volumes = volumes or {}
         self.is_web_endpoint = is_web_endpoint
         self.name = name or fn.__name__
@@ -38,8 +42,32 @@ class RemoteFunction:
         """
         return asyncio.run(self._execute_remote_async(*args, **kwargs))
 
-    async def _execute_remote_async(self, *args, **kwargs) -> Any:
-        # 1. Serialize function and inputs using cloudpickle
+    def remote_gen(self, *args, **kwargs) -> Generator[Any, None, None]:
+        """
+        Executes a generator function remotely, streaming yielded values (LLM tokens, batches)
+        in real time over WebSockets directly to the caller.
+        """
+        q = queue.Queue()
+
+        def _worker_thread():
+            try:
+                asyncio.run(self._execute_remote_gen_async(q, *args, **kwargs))
+            except Exception as e:
+                q.put(("ERROR", e))
+
+        t = threading.Thread(target=_worker_thread, daemon=True)
+        t.start()
+
+        while True:
+            kind, val = q.get()
+            if kind == "YIELD":
+                yield val
+            elif kind == "DONE":
+                break
+            elif kind == "ERROR":
+                raise val
+
+    def _submit_task(self, *args, **kwargs) -> str:
         payload_bytes = cloudpickle.dumps({
             "func": self.fn,
             "args": args,
@@ -48,16 +76,10 @@ class RemoteFunction:
         })
         payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
 
-        # Format image recipe
         image_name = self.image if isinstance(self.image, str) else self.image.tag
         image_recipe = self.image.to_dict() if isinstance(self.image, Image) else None
+        volumes_dict = {mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()}
 
-        # Format volumes
-        volumes_dict = {
-            mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()
-        }
-
-        # 2. Dispatch task to Control Plane
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
             "Authorization": f"Bearer {config.api_key}",
@@ -72,6 +94,7 @@ class RemoteFunction:
             "volumes": volumes_dict,
             "gpu": self.gpu,
             "timeout": self.timeout,
+            "keep_warm": self.keep_warm,
             "payload_b64": payload_b64
         }
 
@@ -86,6 +109,10 @@ class RemoteFunction:
                 res_data = json.loads(res.read().decode())
                 task_id = res_data["task_id"]
                 worker_id = res_data.get("worker_id", "queued")
+                gpu_tag = f" [GPU: {self.gpu}]" if self.gpu else ""
+                warm_tag = f" [Keep-Warm: {self.keep_warm}s]" if self.keep_warm > 0 else ""
+                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                return task_id
         except urllib.error.HTTPError as e:
             err_msg = e.read().decode()
             raise RuntimeError(f"[OpenModal] Task submission failed ({e.code}): {err_msg}")
@@ -95,9 +122,8 @@ class RemoteFunction:
                 "Make sure your OpenModal control plane is running!"
             )
 
-        print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m dispatched to worker (\033[33m{worker_id}\033[0m)...")
-
-        # 3. Stream real-time logs via WebSocket
+    async def _execute_remote_async(self, *args, **kwargs) -> Any:
+        task_id = self._submit_task(*args, **kwargs)
         import websockets
         ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
         result_payload = None
@@ -129,6 +155,37 @@ class RemoteFunction:
             raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
 
         return result_payload
+
+    async def _execute_remote_gen_async(self, q: queue.Queue, *args, **kwargs):
+        task_id = self._submit_task(*args, **kwargs)
+        import websockets
+        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
+
+        async with websockets.connect(ws_url) as ws:
+            while True:
+                msg_raw = await ws.recv()
+                msg = json.loads(msg_raw)
+                event_type = msg.get("type")
+
+                if event_type == "yield":
+                    data_b64 = msg.get("data_b64", "")
+                    if data_b64:
+                        item = cloudpickle.loads(base64.b64decode(data_b64))
+                        q.put(("YIELD", item))
+
+                elif event_type == "log":
+                    text = msg.get("data", "")
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+
+                elif event_type == "done":
+                    q.put(("DONE", None))
+                    break
+
+                elif event_type == "error":
+                    err = msg.get("error", "Unknown remote error")
+                    q.put(("ERROR", RuntimeError(f"\033[31m[OpenModal Generator Error]\033[0m {err}")))
+                    break
 
     def map(self, inputs: Iterable[Any]) -> List[Any]:
         """

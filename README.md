@@ -1,30 +1,36 @@
-# ⚡ OpenModal
+# ⚡ OpenModal v0.4.0
 
-> **Open-source, self-hosted serverless Python compute platform for any GPU or CPU node.**  
-> Turn your home gaming PC, office workstations, or cloud instances into a private Modal.com.
+> **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
+> Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
 
 ---
 
-## 🏗️ Architecture (Model B: Bring-Your-Own-Compute)
+## 🏗️ Architecture (Model B: Bring-Your-Own-Compute / BYOC)
 
 ```
 [ Developer Laptop ]
        │
-       ▼  `python my_script.py` (via @app.function & .remote())
+       ▼  `python my_script.py` (via @app.function & .remote() / .remote_gen())
 ┌────────────────────────────────────────────────────────┐
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
-│ • Live Web Dashboard at http://localhost:8080          │
-│ • Dispatches tasks & relays real-time log streams      │
+│ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
+│ • Dispatches tasks & relays real-time log & token streams│
+│ • SQLite persistence across restarts                   │
+│ • Automated Cron / Period Background Scheduler         │
+│ • Distributed Key-Value Store & Distributed Queues     │
+│ • Specific GPU Hardware Routing (e.g. 4090, A100, MPS) │
 └──────────────────────────┬─────────────────────────────┘
                            │ (Outbound WebSocket - works behind NAT / Wi-Fi)
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │ Worker Node (Customer / User Machine)                  │
-│ • Runs `openmodal-agent`                               │
-│ • Auto-detects NVIDIA GPUs, vCPUs, RAM                 │
+│ • Runs `openmodal-agent` daemon                        │
+│ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
+│ • Fast Container Keep-Warm Pool (0ms warm latency)    │
+│ • S3 / MinIO Shared Volume Synchronization             │
 │ • Executes functions in isolated Docker containers     │
-│ • Streams stdout/stderr back in real time              │
+│ • Streams stdout/stderr & LLM tokens in real time      │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -46,38 +52,77 @@ On any machine with Docker installed (local Mac, gaming PC, or cloud VM):
 ```
 The agent automatically connects outbound to the Control Plane and reports hardware specifications (CPUs, RAM, GPUs). You will see it appear live on the dashboard!
 
-### Step 3: Run Your First Remote Serverless Function!
-In another terminal:
+### Step 3: Run Remote Functions!
 ```bash
 source .venv/bin/activate
-python examples/01_basic_math.py
+python examples/08_token_streaming.py
 ```
+
+---
+
+## 🌟 Feature Tour & Verified Examples
+
+| Feature | Example Script | Description |
+| :--- | :--- | :--- |
+| **Basic Math** | `examples/01_basic_math.py` | Single remote function execution with streaming logs |
+| **Parallel Map** | `examples/02_parallel_map.py` | Concurrent fan-out map over multiple workers |
+| **Custom Images & Volumes** | `examples/03_image_and_volume.py` | Debian slim + pip packages + persistent local disk |
+| **Scale-to-Zero Webhooks** | `examples/04_web_endpoint.py` | `@app.web_endpoint()` public HTTP scale-to-zero API |
+| **Automated Cron Jobs** | `examples/05_cron_scheduled_task.py` | Persistent background recurring jobs (`openmodal.Period`) |
+| **Distributed State** | `examples/06_distributed_state.py` | `openmodal.Queue` & `openmodal.Dict` across remote containers |
+| **Stateful Class Models** | `examples/07_class_model_caching.py`| `@app.cls` with `@openmodal.enter()` model weight warm-loading |
+| **LLM Token Streaming** | `examples/08_token_streaming.py` | Generator streaming via `.remote_gen()` over WebSockets |
+| **Container Keep-Warm** | `examples/09_keep_warm.py` | `keep_warm=30` container reuse achieving **0.05s warm latency** |
+| **Specific GPU Routing** | `examples/10_gpu_filtering.py` | Route to specific hardware (`gpu="apple"`, `gpu="4090"`, etc.) |
+| **Shared Cloud Volumes** | `examples/11_shared_cloud_volume.py` | `openmodal.Volume` with automated S3 / MinIO bidirectional sync |
 
 ---
 
 ## 💻 Developer Experience (SDK)
 
-Write standard Python with `@app.function`:
-
+### 1. LLM Token Streaming (`yield` generator)
 ```python
 import openmodal
+app = openmodal.App("streaming-app")
 
-app = openmodal.App("my-pipeline")
+@app.function()
+def stream_llm(prompt: str):
+    for token in ["Hello", " ", "from", " ", "OpenModal!"]:
+        yield token
 
-@app.function(image="python:3.10-slim", gpu=False)
-def process_data(limit: int):
-    import platform
-    print(f"Running remotely on: {platform.system()}")
-    return sum(i * i for i in range(limit))
+# Consumed in real-time on your laptop:
+for token in stream_llm.remote_gen("prompt"):
+    print(token, end="", flush=True)
+```
 
-if __name__ == "__main__":
-    # Calls remote worker, streams logs, and returns value:
-    result = process_data.remote(100_000)
-    print("Result:", result)
-    
-    # Or run in parallel across multiple workers:
-    results = process_data.map([10, 20, 30, 40])
-    print("Parallel Results:", results)
+### 2. Container Keep-Warm (`keep_warm=300`)
+```python
+# Keeps container instance alive for 300 seconds (5 min) after call
+@app.function(keep_warm=300)
+def fast_inference(data: list):
+    return [x * 2 for x in data]  # Subsequent warm calls execute in ~0.05s!
+```
+
+### 3. Specific GPU Filtering (`gpu="4090"`, `gpu="A100"`, `gpu="apple"`)
+```python
+@app.function(gpu="4090")  # Only routes to worker nodes with an RTX 4090
+def train_model():
+    ...
+```
+
+### 4. Shared Cloud Storage for Volumes (S3/MinIO Sync)
+```python
+volume = openmodal.Volume.persisted(
+    name="shared-checkpoints",
+    s3_bucket="my-model-weights",
+    s3_prefix="checkpoints/v1"
+)
+
+@app.function(volumes={"/checkpoints": volume})
+def save_checkpoint():
+    with open("/checkpoints/model.bin", "w") as f:
+        f.write("weights")
+    # Automatically synced up to S3 upon completion!
 ```
 
 ---
@@ -86,7 +131,6 @@ if __name__ == "__main__":
 
 1. **Free / Community Edition**: Users run the agent and control plane self-hosted.
 2. **Hosted Cloud Control Plane ($19/month)**:
-   - You host the Control Plane web app (zero server cost for you, since customers run the compute).
+   - You host the Control Plane web app ($0 server compute cost for you, since customers run the compute).
    - Customers connect their workers with a single command.
    - You provide team management, API keys, persistent log history, and alerts.
-

@@ -56,6 +56,10 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
                 log_chunk = data.get("data", "")
                 await state.broadcast_log(task_id, log_chunk)
 
+            elif msg_type == "YIELD":
+                yield_b64 = data.get("data_b64", "")
+                await state.broadcast_yield(task_id, yield_b64)
+
             elif msg_type == "TASK_COMPLETE":
                 result_b64 = data.get("result_b64", "")
                 await state.notify_task_complete(task_id, result_b64)
