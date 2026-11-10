@@ -8,15 +8,18 @@ router = APIRouter()
 @router.get("/api/status")
 async def get_system_status():
     cron_jobs = Database.load_cron_jobs()
+    secrets = Database.list_secrets()
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
         "endpoints": [ep.dict() for ep in state.web_endpoints.values()],
         "cron_jobs": cron_jobs,
+        "secrets": secrets,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
         "total_endpoints": len(state.web_endpoints),
-        "total_cron": len(cron_jobs)
+        "total_cron": len(cron_jobs),
+        "total_secrets": len(secrets)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -92,7 +95,7 @@ async def dashboard_ui():
         </div>
 
         <!-- Metrics Overview -->
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Connected Workers</div>
                 <div class="text-2xl font-bold text-white mt-1" id="stat-workers">0</div>
@@ -104,12 +107,17 @@ async def dashboard_ui():
                 <div class="text-xs text-slate-500 mt-1">Scale-to-zero routes</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Scheduled Cron Jobs</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Scheduled Cron</div>
                 <div class="text-2xl font-bold text-purple-400 mt-1" id="stat-cron">0</div>
-                <div class="text-xs text-slate-500 mt-1">Automated background tasks</div>
+                <div class="text-xs text-slate-500 mt-1">Background jobs</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Executions</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Secrets</div>
+                <div class="text-2xl font-bold text-amber-400 mt-1" id="stat-secrets">0</div>
+                <div class="text-xs text-slate-500 mt-1">openmodal.Secret</div>
+            </div>
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Tasks</div>
                 <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
                 <div class="text-xs text-slate-500 mt-1">Persisted in SQLite</div>
             </div>
@@ -257,6 +265,7 @@ async def dashboard_ui():
           });
           document.getElementById('stat-endpoints').innerText = (data.endpoints || []).length;
           document.getElementById('stat-cron').innerText = (data.cron_jobs || []).length;
+          if (document.getElementById('stat-secrets')) document.getElementById('stat-secrets').innerText = (data.secrets || []).length;
           document.getElementById('stat-active').innerText = activeTasks;
           document.getElementById('stat-total').innerText = data.tasks.length;
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;

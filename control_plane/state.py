@@ -11,9 +11,11 @@ class WorkerInfo(BaseModel):
     gpus: List[Dict[str, Any]] = Field(default_factory=list)
     cpu_count: int = 1
     ram_gb: float = 1.0
-    connected_at: float = Field(default_factory=time.time)
+    max_containers: int = 4
     active_tasks: int = 0
     total_tasks_completed: int = 0
+    connected_at: float = Field(default_factory=time.time)
+    last_heartbeat: float = Field(default_factory=time.time)
 
 class WebEndpointRecord(BaseModel):
     app_name: str
@@ -39,7 +41,7 @@ class TaskRecord(BaseModel):
     gpu: Union[bool, str] = False
     timeout: int = 300
     keep_warm: int = 0
-    payload_b64: str
+    payload_b64: Optional[str] = ""
     status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED
     worker_id: Optional[str] = None
     created_at: float = Field(default_factory=time.time)
@@ -58,6 +60,7 @@ class SystemState:
         self.web_endpoints: Dict[str, WebEndpointRecord] = {}
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
         self.task_wait_events: Dict[str, asyncio.Event] = {}
+        self.pending_queue: List[str] = []
         self.lock = asyncio.Lock()
         self._load_from_db()
 
@@ -114,9 +117,84 @@ class SystemState:
         if not candidates:
             return None
 
-        # Pick worker with least active tasks
-        candidates.sort(key=lambda x: x.active_tasks)
-        return candidates[0]
+        # Filter workers that still have available concurrency capacity
+        available = [w for w in candidates if w.active_tasks < w.max_containers]
+        if available:
+            available.sort(key=lambda x: x.active_tasks)
+            return available[0]
+
+        return None
+
+    def update_heartbeat(self, worker_id: str):
+        if worker_id in self.workers:
+            self.workers[worker_id].last_heartbeat = time.time()
+
+    async def check_evict_dead_workers(self, timeout_seconds: float = 35.0) -> List[str]:
+        now = time.time()
+        evicted = []
+        async with self.lock:
+            for wid, w in list(self.workers.items()):
+                if now - w.last_heartbeat > timeout_seconds:
+                    print(f"💀 [Worker Heartbeat Timeout] Evicting dead worker {wid} (last seen {int(now - w.last_heartbeat)}s ago)")
+                    evicted.append(wid)
+                    if wid in self.worker_sockets:
+                        try:
+                            await self.worker_sockets[wid].close()
+                        except Exception:
+                            pass
+                        del self.worker_sockets[wid]
+                    del self.workers[wid]
+
+        # Reschedule any tasks that were running on the evicted workers
+        if evicted:
+            for task in self.tasks.values():
+                if task.status == "RUNNING" and task.worker_id in evicted:
+                    task.status = "QUEUED"
+                    task.worker_id = None
+                    Database.save_task(task.dict())
+                    print(f"🔄 [Task Re-routed] Task {task.task_id[:8]} re-queued due to worker eviction.")
+                    self.pending_queue.append(task.task_id)
+
+            asyncio.create_task(self.dispatch_next_pending())
+
+        return evicted
+
+    async def dispatch_next_pending(self):
+        """Attempts to dispatch buffered queued tasks when worker capacity frees up."""
+        if not self.pending_queue:
+            return
+
+        async with self.lock:
+            for task_id in list(self.pending_queue):
+                task = self.tasks.get(task_id)
+                if not task or task.status != "QUEUED":
+                    self.pending_queue.remove(task_id)
+                    continue
+
+                worker = self.find_available_worker(require_gpu=task.gpu)
+                if worker and worker.worker_id in self.worker_sockets:
+                    self.pending_queue.remove(task_id)
+                    task.status = "RUNNING"
+                    task.worker_id = worker.worker_id
+                    task.started_at = time.time()
+                    worker.active_tasks += 1
+                    Database.save_task(task.dict())
+
+                    ws = self.worker_sockets[worker.worker_id]
+                    asyncio.create_task(ws.send_json({
+                        "type": "RUN_TASK",
+                        "task_id": task.task_id,
+                        "app_name": task.app_name,
+                        "function_name": task.function_name,
+                        "image": task.image,
+                        "image_recipe": task.image_recipe,
+                        "volumes": task.volumes,
+                        "gpu": task.gpu,
+                        "timeout": task.timeout,
+                        "keep_warm": task.keep_warm,
+                        "payload_b64": task.payload_b64
+                    }))
+                    print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {task_id[:8]} to worker {worker.worker_id}")
 
     async def broadcast_log(self, task_id: str, log_chunk: str):
         if task_id in self.tasks:
@@ -169,6 +247,8 @@ class SystemState:
             except Exception:
                 pass
 
+        asyncio.create_task(self.dispatch_next_pending())
+
     async def notify_task_failed(self, task_id: str, error: str):
         async with self.lock:
             if task_id in self.tasks:
@@ -190,5 +270,7 @@ class SystemState:
                 await ws.send_json({"type": "error", "error": error})
             except Exception:
                 pass
+
+        asyncio.create_task(self.dispatch_next_pending())
 
 state = SystemState()

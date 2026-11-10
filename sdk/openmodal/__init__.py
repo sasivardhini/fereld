@@ -6,6 +6,7 @@ from .app import App
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
+from .secret import Secret
 from .dict import Dict
 from .queue import Queue
 from .cron import Cron, Period
@@ -18,6 +19,7 @@ __all__ = [
     "RemoteFunction",
     "Image",
     "Volume",
+    "Secret",
     "Dict",
     "Queue",
     "Cron",

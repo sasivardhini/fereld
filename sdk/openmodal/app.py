@@ -3,10 +3,11 @@ import base64
 import json
 import urllib.request
 import urllib.error
-from typing import Callable, Optional, Union, Dict, Any
+from typing import Callable, Optional, Union, Dict, Any, List
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
+from .secret import Secret
 from .cron import Cron, Period
 from .cls import RemoteClassWrapper
 from .config import config
@@ -21,6 +22,7 @@ class App:
         gpu: Union[bool, str] = False,
         timeout: int = 300,
         keep_warm: int = 0,
+        secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         schedule: Optional[Union[Cron, Period]] = None,
         name: Optional[str] = None
@@ -28,7 +30,7 @@ class App:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
-        and container keep-warm via keep_warm=300 (seconds).
+        container keep-warm via keep_warm=300 (seconds), and secrets via secrets=[openmodal.Secret...].
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = RemoteFunction(
@@ -38,6 +40,7 @@ class App:
                 gpu=gpu,
                 timeout=timeout,
                 keep_warm=keep_warm,
+                secrets=secrets,
                 volumes=volumes,
                 name=name
             )
@@ -55,6 +58,7 @@ class App:
         gpu: Union[bool, str] = False,
         timeout: int = 300,
         keep_warm: int = 0,
+        secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None
     ) -> Callable[[type], RemoteClassWrapper]:
         """
@@ -67,6 +71,8 @@ class App:
                 image=image,
                 gpu=gpu,
                 timeout=timeout,
+                keep_warm=keep_warm,
+                secrets=secrets,
                 volumes=volumes
             )
         return decorator
@@ -78,6 +84,7 @@ class App:
         gpu: Union[bool, str] = False,
         timeout: int = 300,
         keep_warm: int = 0,
+        secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
@@ -92,6 +99,7 @@ class App:
                 gpu=gpu,
                 timeout=timeout,
                 keep_warm=keep_warm,
+                secrets=secrets,
                 volumes=volumes,
                 is_web_endpoint=True,
                 name=name

@@ -134,14 +134,17 @@ def detect_hardware():
     }
 
 class OpenModalWorker:
-    def __init__(self, server_url: str, token: str, worker_id: str = None):
+    def __init__(self, server_url: str, token: str, worker_id: str = None, max_containers: int = 4):
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.worker_id = worker_id or f"node-{uuid.uuid4().hex[:8]}"
+        self.max_containers = max_containers
         self.docker_client = docker.from_env()
         self.specs = detect_hardware()
         # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
         self.warm_pool: Dict[str, Dict[str, Any]] = {}
+        # Interactive shell sessions
+        self.active_shells: Dict[str, Dict[str, Any]] = {}
 
     @property
     def ws_url(self) -> str:
@@ -180,7 +183,8 @@ class OpenModalWorker:
                         "hostname": self.specs["hostname"],
                         "cpu_count": self.specs["cpu_count"],
                         "ram_gb": self.specs["ram_gb"],
-                        "gpus": self.specs["gpus"]
+                        "gpus": self.specs["gpus"],
+                        "max_containers": self.max_containers
                     }
                     await ws.send(json.dumps(handshake))
 
@@ -189,8 +193,32 @@ class OpenModalWorker:
                     try:
                         async for msg_raw in ws:
                             msg = json.loads(msg_raw)
-                            if msg.get("type") == "RUN_TASK":
+                            msg_type = msg.get("type")
+                            if msg_type == "RUN_TASK":
                                 asyncio.create_task(self._execute_task(ws, msg))
+                            elif msg_type == "START_SHELL":
+                                asyncio.create_task(self._start_shell(ws, msg))
+                            elif msg_type == "SHELL_INPUT":
+                                session_id = msg.get("session_id")
+                                for _ in range(20):
+                                    if session_id in self.active_shells:
+                                        break
+                                    await asyncio.sleep(0.05)
+
+                                if session_id in self.active_shells:
+                                    try:
+                                        self.active_shells[session_id]["sock"]._sock.send(msg.get("data", "").encode())
+                                    except Exception:
+                                        pass
+                            elif msg_type == "STOP_SHELL":
+                                session_id = msg.get("session_id")
+                                item = self.active_shells.pop(session_id, None)
+                                if item:
+                                    try:
+                                        item["container"].stop(timeout=1)
+                                        item["container"].remove(force=True)
+                                    except Exception:
+                                        pass
                     finally:
                         heartbeat_task.cancel()
 
@@ -199,7 +227,9 @@ class OpenModalWorker:
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
             except Exception as e:
+                import traceback
                 print(f"\033[31m[Worker Error]\033[0m {e}")
+                traceback.print_exc()
                 await asyncio.sleep(retry_delay)
 
     async def _heartbeat_loop(self, ws):
@@ -357,6 +387,8 @@ class OpenModalWorker:
                 "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
                 "PYTHONPATH": "/workspace"
             }
+            if task_data.get("env"):
+                container_env.update(task_data["env"])
 
             # Start container: keep alive if keep_warm > 0, else execute runner directly
             def _create_container():
@@ -400,10 +432,15 @@ class OpenModalWorker:
             if is_warm_execution or keep_warm > 0:
                 # Exec inside running warm container
                 def _exec_stream():
+                    exec_env = ["PYTHONPATH=/workspace", f"OPENMODAL_CONTROL_PLANE_URL={c_server_url}"]
+                    if task_data.get("env"):
+                        for k, v in task_data["env"].items():
+                            exec_env.append(f"{k}={v}")
+
                     exec_inst = container.client.api.exec_create(
                         container.id,
                         cmd=["python", "-u", "/workspace/runner.py"],
-                        environment=["PYTHONPATH=/workspace", f"OPENMODAL_CONTROL_PLANE_URL={c_server_url}"]
+                        environment=exec_env
                     )
                     exec_id = exec_inst["Id"]
                     stream = container.client.api.exec_start(exec_id, stream=True)
@@ -495,14 +532,82 @@ class OpenModalWorker:
                 if workdir and os.path.exists(workdir):
                     shutil.rmtree(workdir, ignore_errors=True)
 
+    async def _start_shell(self, ws, msg: dict):
+        """Starts an interactive shell inside a container and pipes I/O directly to the control plane."""
+        session_id = msg["session_id"]
+        image = msg.get("image", "python:3.10-slim")
+        use_gpu = msg.get("gpu", False)
+        loop = asyncio.get_running_loop()
+
+        device_requests = []
+        if use_gpu and self.specs["gpus"]:
+            has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
+            if has_nvidia:
+                device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
+
+        def _spawn_shell():
+            c = self.docker_client.containers.run(
+                image=image,
+                command=["/bin/sh"],
+                stdin_open=True,
+                tty=True,
+                detach=True,
+                device_requests=device_requests
+            )
+            sock = c.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
+            return c, sock
+
+        container, sock = await loop.run_in_executor(None, _spawn_shell)
+        self.active_shells[session_id] = {"container": container, "sock": sock}
+        print(f"🖥️  [Interactive Shell] Spawned session {session_id} on container {container.short_id}")
+
+        await ws.send(json.dumps({
+            "type": "SHELL_OUTPUT",
+            "session_id": session_id,
+            "data": f"\r\n\033[32m✔ [Container {container.short_id} Online]\033[0m\r\n# "
+        }))
+
+        def _read_pty():
+            import threading
+            while session_id in self.active_shells:
+                try:
+                    raw_data = sock._sock.recv(1024)
+                    if not raw_data:
+                        break
+                    fut = asyncio.run_coroutine_threadsafe(
+                        ws.send(json.dumps({
+                            "type": "SHELL_OUTPUT",
+                            "session_id": session_id,
+                            "data": raw_data.decode("utf-8", errors="replace")
+                        })),
+                        loop
+                    )
+                    fut.result(timeout=5)
+                except Exception as e:
+                    print(f"⚠️ [Shell PTY Read Error]: {e}")
+                    break
+
+            # Shell closed
+            try:
+                container.stop(timeout=1)
+                container.remove(force=True)
+            except Exception:
+                pass
+            self.active_shells.pop(session_id, None)
+
+        import threading
+        t = threading.Thread(target=_read_pty, daemon=True)
+        t.start()
+
 def main():
     parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")
     parser.add_argument("--server", default="http://localhost:8080", help="Control Plane URL")
     parser.add_argument("--token", default="cluster-secret-token", help="Cluster Join Token")
     parser.add_argument("--id", default=None, help="Custom Worker ID")
+    parser.add_argument("--max-containers", type=int, default=4, help="Maximum concurrent containers")
     args = parser.parse_args()
 
-    worker = OpenModalWorker(server_url=args.server, token=args.token, worker_id=args.id)
+    worker = OpenModalWorker(server_url=args.server, token=args.token, worker_id=args.id, max_containers=args.max_containers)
     asyncio.run(worker.run())
 
 if __name__ == "__main__":

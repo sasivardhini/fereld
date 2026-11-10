@@ -19,6 +19,17 @@ class Image:
     def debian_slim(cls, python_version: str = "3.10") -> "Image":
         return cls(base_image=f"python:{python_version}-slim")
 
+    @classmethod
+    def from_dockerfile(cls, path: str) -> "Image":
+        """Builds an OpenModal container image directly from an existing Dockerfile on disk."""
+        with open(path, "r") as f:
+            content = f.read()
+        digest = hashlib.sha256(content.encode()).hexdigest()[:12]
+        img = cls()
+        img._custom_dockerfile = content
+        img._custom_tag = f"openmodal-cache:{digest}"
+        return img
+
     def pip_install(self, *packages: str) -> "Image":
         """Add pip packages to install inside the container image."""
         new_pkgs = self.pip_packages + list(packages)
@@ -52,6 +63,9 @@ class Image:
     @property
     def tag(self) -> str:
         """Deterministic image tag computed from recipe hash."""
+        if hasattr(self, "_custom_tag") and self._custom_tag:
+            return self._custom_tag
+
         if not self.pip_packages and not self.apt_packages and not self.env_vars:
             return self.base_image
 
@@ -66,6 +80,9 @@ class Image:
 
     def to_dockerfile(self) -> str:
         """Generates the Dockerfile instructions to build this layer."""
+        if hasattr(self, "_custom_dockerfile") and self._custom_dockerfile:
+            return self._custom_dockerfile
+
         lines = [f"FROM {self.base_image}"]
 
         if self.apt_packages:

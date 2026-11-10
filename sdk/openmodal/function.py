@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generat
 from .config import config
 from .image import Image
 from .volume import Volume
+from .secret import Secret
 
 class RemoteFunction:
     def __init__(
@@ -21,6 +22,7 @@ class RemoteFunction:
         gpu: Union[bool, str] = False,
         timeout: int = 300,
         keep_warm: int = 0,
+        secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         is_web_endpoint: bool = False,
         name: Optional[str] = None
@@ -31,6 +33,7 @@ class RemoteFunction:
         self.gpu = gpu
         self.timeout = timeout
         self.keep_warm = keep_warm
+        self.secrets = secrets or []
         self.volumes = volumes or {}
         self.is_web_endpoint = is_web_endpoint
         self.name = name or fn.__name__
@@ -95,6 +98,7 @@ class RemoteFunction:
             "gpu": self.gpu,
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
+            "secrets": [s.to_dict() for s in self.secrets],
             "payload_b64": payload_b64
         }
 

@@ -1,6 +1,6 @@
 import functools
 import inspect
-from typing import Callable, Any, Optional, Union, Dict
+from typing import Callable, Any, Optional, Union, Dict, List
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
@@ -28,6 +28,7 @@ class RemoteClassWrapper:
         gpu: Union[bool, str] = False,
         timeout: int = 300,
         keep_warm: int = 0,
+        secrets: Optional[List[Any]] = None,
         volumes: Optional[Dict[str, Volume]] = None
     ):
         self.app = app
@@ -36,6 +37,7 @@ class RemoteClassWrapper:
         self.gpu = gpu
         self.timeout = timeout
         self.keep_warm = keep_warm
+        self.secrets = secrets or []
         self.volumes = volumes or {}
 
     def __call__(self, *init_args, **init_kwargs):
@@ -77,6 +79,7 @@ class RemoteClassInstance:
             gpu=self.wrapper.gpu,
             timeout=self.wrapper.timeout,
             keep_warm=self.wrapper.keep_warm,
+            secrets=self.wrapper.secrets,
             volumes=self.wrapper.volumes,
             name=f"{user_cls.__name__}.{name}"
         )

@@ -24,6 +24,10 @@ class CronScheduler:
         while self.is_running:
             try:
                 now = time.time()
+                # 1. Evict any dead workers with heartbeat timeouts
+                await state.check_evict_dead_workers(timeout_seconds=30.0)
+
+                # 2. Check and trigger scheduled cron jobs
                 jobs = Database.load_cron_jobs()
                 for job in jobs:
                     if not job.get("is_active", True):

@@ -31,7 +31,8 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             hostname=handshake.get("hostname", "unknown"),
             gpus=handshake.get("gpus", []),
             cpu_count=handshake.get("cpu_count", 1),
-            ram_gb=handshake.get("ram_gb", 1.0)
+            ram_gb=handshake.get("ram_gb", 1.0),
+            max_containers=handshake.get("max_containers", 4)
         )
         await state.register_worker(worker_info, websocket)
 
@@ -50,7 +51,18 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             task_id = data.get("task_id")
 
             if msg_type == "HEARTBEAT":
+                state.update_heartbeat(worker_id)
                 continue
+
+            elif msg_type == "SHELL_OUTPUT":
+                session_id = data.get("session_id")
+                out_chunk = data.get("data", "")
+                subscribers = state.client_subscribers.get(session_id, [])
+                for sub in subscribers:
+                    try:
+                        await sub.send_text(out_chunk)
+                    except Exception:
+                        pass
 
             elif msg_type == "LOG":
                 log_chunk = data.get("data", "")

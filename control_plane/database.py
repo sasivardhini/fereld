@@ -110,6 +110,16 @@ def init_db():
     )
     """)
 
+    # Secrets Table (openmodal.Secret)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS secrets (
+        secret_name TEXT PRIMARY KEY,
+        env_vars_json TEXT,
+        created_at REAL,
+        updated_at REAL
+    )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -371,4 +381,56 @@ class Database:
         """, (last_run, next_run, job_key))
         conn.commit()
         conn.close()
+
+    # Secrets Management (openmodal.Secret)
+    @staticmethod
+    def save_secret(name: str, env_vars: Dict[str, str]):
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("""
+        INSERT OR REPLACE INTO secrets (secret_name, env_vars_json, created_at, updated_at)
+        VALUES (?, ?, COALESCE((SELECT created_at FROM secrets WHERE secret_name = ?), ?), ?)
+        """, (name, json.dumps(env_vars), name, now, now))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_secret(name: str) -> Optional[Dict[str, str]]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT env_vars_json FROM secrets WHERE secret_name = ?", (name,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return json.loads(row["env_vars_json"])
+        return None
+
+    @staticmethod
+    def list_secrets() -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT secret_name, env_vars_json, created_at, updated_at FROM secrets ORDER BY secret_name ASC")
+        rows = cursor.fetchall()
+        res = []
+        for r in rows:
+            env_vars = json.loads(r["env_vars_json"])
+            res.append({
+                "secret_name": r["secret_name"],
+                "keys": list(env_vars.keys()),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"]
+            })
+        conn.close()
+        return res
+
+    @staticmethod
+    def delete_secret(name: str) -> bool:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM secrets WHERE secret_name = ?", (name,))
+        affected = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return affected
 

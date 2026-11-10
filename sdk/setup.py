@@ -12,6 +12,11 @@ setup(
         "websockets>=12.0",
         "pydantic>=2.0.0",
     ],
+    entry_points={
+        "console_scripts": [
+            "openmodal=openmodal.cli:main",
+        ],
+    },
     python_requires=">=3.9",
 )
 

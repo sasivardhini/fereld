@@ -2,7 +2,7 @@ import uuid
 import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, Union
+from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
 
@@ -19,6 +19,7 @@ class TaskCreateRequest(BaseModel):
     gpu: Union[bool, str] = False
     timeout: int = 300
     keep_warm: int = 0
+    secrets: Optional[List[Dict[str, Any]]] = None
     payload_b64: str
 
 @router.post("/v1/tasks")
@@ -30,22 +31,79 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
     if token != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid API Key")
 
-    # 1. Find suitable worker (supports string GPU names like '4090', 'A100')
-    worker = state.find_available_worker(require_gpu=req.gpu)
-    if not worker:
-        if req.gpu:
-            req_name = req.gpu if isinstance(req.gpu, str) else "any"
-            raise HTTPException(
-                status_code=503,
-                detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
-            )
-        else:
-            raise HTTPException(
-                status_code=503,
-                detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
-            )
+    # Resolve Secrets
+    resolved_env = {}
+    if req.secrets:
+        for s in req.secrets:
+            if isinstance(s, dict):
+                if s.get("name"):
+                    sec_vars = Database.get_secret(s["name"])
+                    if sec_vars:
+                        resolved_env.update(sec_vars)
+                if s.get("env_vars") and isinstance(s["env_vars"], dict):
+                    resolved_env.update(s["env_vars"])
 
     task_id = str(uuid.uuid4())
+
+    # 1. Find suitable worker
+    worker = state.find_available_worker(require_gpu=req.gpu)
+
+    if not worker:
+        # Check if there are ANY matching workers regardless of capacity
+        has_any_match = False
+        for w in state.workers.values():
+            if req.gpu:
+                if isinstance(req.gpu, str) and req.gpu.lower() not in ("true", "1", "yes"):
+                    if any(req.gpu.lower() in (g.get("name") or "").lower() for g in w.gpus):
+                        has_any_match = True
+                        break
+                elif len(w.gpus) > 0:
+                    has_any_match = True
+                    break
+            else:
+                has_any_match = True
+                break
+
+        if not has_any_match:
+            req_name = req.gpu if isinstance(req.gpu, str) else "any"
+            if req.gpu:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
+                )
+            else:
+                raise HTTPException(
+                    status_code=503,
+                    detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+                )
+
+        # Worker exists but is currently at max capacity -> Buffer into queue!
+        task = TaskRecord(
+            task_id=task_id,
+            app_name=req.app_name,
+            function_name=req.function_name,
+            image=req.image,
+            image_recipe=req.image_recipe,
+            volumes=req.volumes,
+            gpu=req.gpu,
+            timeout=req.timeout,
+            keep_warm=req.keep_warm,
+            payload_b64=req.payload_b64,
+            status="QUEUED",
+            worker_id=None
+        )
+        state.tasks[task_id] = task
+        Database.save_task(task.dict())
+        state.pending_queue.append(task_id)
+        print(f"⏳ [Queue Buffered] All workers at capacity. Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
+
+        return {
+            "task_id": task_id,
+            "worker_id": "queued",
+            "status": "QUEUED"
+        }
+
+    # Worker is immediately available
     task = TaskRecord(
         task_id=task_id,
         app_name=req.app_name,
@@ -80,6 +138,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "gpu": req.gpu,
             "timeout": req.timeout,
             "keep_warm": req.keep_warm,
+            "env": resolved_env,
             "payload_b64": req.payload_b64
         })
 
