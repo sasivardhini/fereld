@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
@@ -230,6 +231,52 @@ async def get_task_logs(task_id: str):
         "logs": task.logs,
         "error": task.error
     }
+
+@router.post("/v1/tasks/{task_id}/cancel")
+async def cancel_task(task_id: str, authorization: Optional[str] = Header(None)):
+    task = _find_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    if task.status in ("COMPLETED", "FAILED", "CANCELED"):
+        return {"status": "already_finished", "task_id": task.task_id, "current_status": task.status}
+
+    async with state.lock:
+        if task.status == "QUEUED":
+            if task.task_id in state.pending_queue:
+                state.pending_queue.remove(task.task_id)
+            task.status = "CANCELED"
+            task.completed_at = time.time()
+            task.error = "Canceled by user"
+            Database.save_task(task.dict())
+        elif task.status == "RUNNING":
+            task.status = "CANCELED"
+            task.completed_at = time.time()
+            task.error = "Canceled by user"
+            if task.worker_id and task.worker_id in state.workers:
+                state.workers[task.worker_id].active_tasks = max(0, state.workers[task.worker_id].active_tasks - 1)
+                ws = state.worker_sockets.get(task.worker_id)
+                if ws:
+                    try:
+                        await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
+                    except Exception:
+                        pass
+            Database.save_task(task.dict())
+
+    # Trigger wait event if any
+    if task.task_id in state.task_wait_events:
+        state.task_wait_events[task.task_id].set()
+
+    # Notify any websocket stream subscribers
+    subscribers = state.client_subscribers.get(task.task_id, [])
+    for sub in subscribers:
+        try:
+            await sub.send_json({"type": "error", "error": "Task was canceled by user"})
+        except Exception:
+            pass
+
+    asyncio.create_task(state.dispatch_next_pending())
+    return {"status": "canceled", "task_id": task.task_id}
 
 @router.get("/v1/tasks/{task_id}")
 async def get_task(task_id: str):

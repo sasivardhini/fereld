@@ -1,7 +1,7 @@
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps
 from .scheduler import scheduler
 from .database import init_db
 
@@ -30,6 +30,7 @@ app.include_router(state_stores.router)
 app.include_router(secrets.router)
 app.include_router(shell.router)
 app.include_router(volumes.router)
+app.include_router(apps.router)
 
 @app.on_event("startup")
 async def startup_services():

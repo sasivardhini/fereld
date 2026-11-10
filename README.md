@@ -43,28 +43,25 @@
 
 ---
 
-## 🚀 Quick Start (Running in 3 Steps)
+## 🚀 Quick Start (One Command)
 
-### Step 1: Start the Control Plane
+### Step 1: Start the Entire OpenModal Cluster
 ```bash
-./run_control_plane.sh
+./openmodal_up.sh
 ```
 * **Web Dashboard**: [http://localhost:8080/dashboard](http://localhost:8080/dashboard)
 * **API Documentation**: [http://localhost:8080/docs](http://localhost:8080/docs)
+* Both the Control Plane and Worker Node boot into the background with PID tracking!
 
-### Step 2: Start a Worker Agent Node
-On any machine with Docker installed (local Mac, gaming PC, or cloud VM):
+To stop the entire cluster gracefully at any time:
 ```bash
-./run_agent.sh
-# or via CLI:
-openmodal worker join --server http://localhost:8080 --token cluster-secret-token
+./openmodal_down.sh
 ```
-The agent automatically connects outbound to the Control Plane and reports hardware specifications (CPUs, RAM, GPUs). You will see it appear live on the dashboard!
 
-### Step 3: Run Remote Functions!
+### Step 2: Run Remote Functions!
 ```bash
 source .venv/bin/activate
-# Ephemeral execution with automatic CLI flag casting:
+# Run directly with CLI flag casting:
 openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 ```
 
@@ -108,11 +105,14 @@ The `openmodal` CLI provides complete developer controls:
 openmodal run examples/22_cli_entrypoint.py --count 10 --tag "Batch-1"
 openmodal run examples/22_cli_entrypoint.py::square_compute --num 12
 
-# 2. Permanent App Deployment (24/7 webhooks + crons)
+# 2. Permanent App Deployment & Lifecycle
 openmodal deploy examples/20_production_deploy_app.py
+openmodal app list
+openmodal app stop ai-service-prod
 
 # 3. Live Cluster & Process Telemetry
 openmodal ps
+openmodal cancel <task_id>
 openmodal logs <task_id> [--follow]
 openmodal status
 

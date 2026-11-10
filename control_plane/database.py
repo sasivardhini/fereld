@@ -457,3 +457,13 @@ class Database:
         conn.close()
         return affected
 
+    # App Lifecycle Management
+    @staticmethod
+    def delete_app(app_name: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM web_endpoints WHERE app_name = ?", (app_name,))
+        cursor.execute("DELETE FROM cron_jobs WHERE app_name = ?", (app_name,))
+        conn.commit()
+        conn.close()
+

@@ -350,6 +350,40 @@ def run_script(target: str, raw_args: list):
     if res is not None:
         print(f"\n✔ Result: {res}")
 
+def app_list():
+    res = api_request("/v1/apps")
+    apps = res.get("apps", [])
+    print(f"\n📦 \033[1mOpenModal Deployed Apps ({len(apps)})\033[0m")
+    if not apps:
+        print("  (No apps deployed currently. Deploy one with: openmodal deploy <file.py>)")
+        print()
+        return
+    print(f"{'APP NAME':<25} {'WEB ENDPOINTS':<40} {'CRON JOBS'}")
+    print("-" * 90)
+    for a in apps:
+        eps_str = ", ".join(a["endpoints"]) if a["endpoints"] else "(None)"
+        crons_str = ", ".join(a["crons"]) if a["crons"] else "(None)"
+        print(f"\033[1m{a['app_name']:<25}\033[0m {eps_str:<40} {crons_str}")
+    print()
+
+def app_stop(app_name: str):
+    res = api_request(f"/v1/apps/{app_name}/stop", method="POST")
+    print(f"\033[33m✔ Deployed app '{app_name}' stopped and undeployed.\033[0m")
+    if res.get("removed_endpoints"):
+        print(f"  • Removed endpoints: {res['removed_endpoints']}")
+    if res.get("removed_crons"):
+        print(f"  • Cancelled crons:   {res['removed_crons']}")
+
+def task_cancel(task_id: str):
+    res = api_request(f"/v1/tasks/{task_id}/cancel", method="POST")
+    status = res.get("status")
+    if status == "canceled":
+        print(f"\033[33m✔ Task {task_id[:8]} canceled successfully.\033[0m")
+    elif status == "already_finished":
+        print(f"\033[36mℹ Task {task_id[:8]} was already finished ({res.get('current_status')}).\033[0m")
+    else:
+        print(f"Response: {res}")
+
 def run_worker_join(server: str, token: str, max_containers: int, gpus: str):
     import subprocess
     worker_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "agent", "worker.py"))
@@ -379,6 +413,17 @@ def main():
     # openmodal deploy
     deploy_parser = subparsers.add_parser("deploy", help="Deploy an OpenModal app script permanently to the control plane")
     deploy_parser.add_argument("script", help="Path to Python script containing OpenModal App (e.g. app.py)")
+
+    # openmodal app
+    app_parser = subparsers.add_parser("app", help="Manage deployed OpenModal apps")
+    app_sub = app_parser.add_subparsers(dest="app_cmd")
+    app_sub.add_parser("list", help="List all deployed apps, webhooks, and cron jobs")
+    app_stop_p = app_sub.add_parser("stop", help="Stop and undeploy an app")
+    app_stop_p.add_argument("name", help="Name of app to undeploy")
+
+    # openmodal cancel <task_id>
+    cancel_parser = subparsers.add_parser("cancel", help="Cancel a running or queued task")
+    cancel_parser.add_argument("task_id", help="Task ID to cancel")
 
     # openmodal ps
     subparsers.add_parser("ps", help="List active running tasks and containers across cluster")
@@ -448,6 +493,17 @@ def main():
 
     elif args.command == "deploy":
         deploy_script(args.script)
+
+    elif args.command == "app":
+        if args.app_cmd == "list":
+            app_list()
+        elif args.app_cmd == "stop":
+            app_stop(args.name)
+        else:
+            app_parser.print_help()
+
+    elif args.command == "cancel":
+        task_cancel(args.task_id)
 
     elif args.command == "ps":
         show_ps()

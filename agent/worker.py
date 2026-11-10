@@ -145,6 +145,8 @@ class OpenModalWorker:
         self.warm_pool: Dict[str, Dict[str, Any]] = {}
         # Interactive shell sessions
         self.active_shells: Dict[str, Dict[str, Any]] = {}
+        # Active task containers: task_id -> container
+        self.active_tasks: Dict[str, Any] = {}
 
     @property
     def ws_url(self) -> str:
@@ -196,6 +198,16 @@ class OpenModalWorker:
                             msg_type = msg.get("type")
                             if msg_type == "RUN_TASK":
                                 asyncio.create_task(self._execute_task(ws, msg))
+                            elif msg_type == "CANCEL_TASK":
+                                tid = msg.get("task_id")
+                                print(f"🛑 [Worker] Canceling task {tid[:8]} (stopping container)...")
+                                c_item = self.active_tasks.pop(tid, None)
+                                if c_item:
+                                    try:
+                                        c_item.stop(timeout=1)
+                                        c_item.remove(force=True)
+                                    except Exception:
+                                        pass
                             elif msg_type == "START_SHELL":
                                 asyncio.create_task(self._start_shell(ws, msg))
                             elif msg_type == "SHELL_INPUT":
@@ -449,6 +461,9 @@ class OpenModalWorker:
                     "last_used": time.time()
                 }
 
+        if container:
+            self.active_tasks[task_id] = container
+
         try:
             # Unpack local code mounts into workspace
             mounts_cfg = task_data.get("mounts", [])
@@ -578,6 +593,7 @@ class OpenModalWorker:
             print(f"❌ [Task Error] {task_id[:8]}: {e}")
 
         finally:
+            self.active_tasks.pop(task_id, None)
             # Sync volumes up to S3
             for container_path, vol_meta in volumes_cfg.items():
                 vol_name = vol_meta.get("name", "default")

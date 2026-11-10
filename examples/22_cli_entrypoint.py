@@ -23,3 +23,4 @@ def main(count: int = 4, tag: str = "Default-Run"):
     result = square_compute.remote(count)
     print(f"✔ Remote Result: {count}^2 = {result}")
     return {"tag": tag, "input": count, "squared": result}
+
