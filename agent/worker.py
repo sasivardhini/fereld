@@ -222,6 +222,11 @@ class OpenModalWorker:
             cp_src = os.path.dirname(cloudpickle.__file__)
             shutil.copytree(cp_src, os.path.join(workdir, "cloudpickle"), dirs_exist_ok=True)
 
+            # Inject openmodal SDK into container
+            sdk_src = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "openmodal"))
+            if os.path.exists(sdk_src):
+                shutil.copytree(sdk_src, os.path.join(workdir, "openmodal"), dirs_exist_ok=True)
+
             # Write payload & runner script
             payload_bytes = base64.b64decode(payload_b64)
             with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
@@ -242,12 +247,24 @@ class OpenModalWorker:
             if use_gpu and self.specs["gpus"]:
                 device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
 
+            # Container Control Plane URL resolution
+            c_server_url = self.server_url
+            if "localhost" in c_server_url or "127.0.0.1" in c_server_url:
+                c_server_url = c_server_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+
+            container_env = {
+                "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
+                "PYTHONPATH": "/workspace"
+            }
+
             # 4. Run Container via Docker SDK
             def _run_docker_sync():
                 container = self.docker_client.containers.run(
                     image=image,
                     command=["python", "-u", "/workspace/runner.py"],
                     volumes=volume_mounts,
+                    environment=container_env,
+                    extra_hosts={"host.docker.internal": "host-gateway"},
                     device_requests=device_requests,
                     detach=True,
                     remove=False

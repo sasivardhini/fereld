@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, He
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord
+from ..database import Database
 
 router = APIRouter()
 
@@ -59,6 +60,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
     )
 
     state.tasks[task_id] = task
+    Database.save_task(task.dict())
     worker.active_tasks += 1
 
     # 2. Forward execution order to the worker node over WebSocket

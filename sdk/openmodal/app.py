@@ -1,16 +1,19 @@
 import cloudpickle
 import base64
-import requests
-from typing import Callable, Optional, Union, Dict
+import json
+import urllib.request
+import urllib.error
+from typing import Callable, Optional, Union, Dict, Any
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
+from .cron import Cron, Period
+from .cls import RemoteClassWrapper
 from .config import config
 
 class App:
     def __init__(self, name: str = "default-app"):
         self.name = name
-        self.registered_endpoints = []
 
     def function(
         self,
@@ -18,13 +21,15 @@ class App:
         gpu: bool = False,
         timeout: int = 300,
         volumes: Optional[Dict[str, Volume]] = None,
+        schedule: Optional[Union[Cron, Period]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
+        Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...).
         """
         def decorator(fn: Callable) -> RemoteFunction:
-            return RemoteFunction(
+            remote_fn = RemoteFunction(
                 app=self,
                 fn=fn,
                 image=image,
@@ -32,6 +37,33 @@ class App:
                 timeout=timeout,
                 volumes=volumes,
                 name=name
+            )
+
+            # If scheduled, register with control plane
+            if schedule:
+                self._register_cron_job(remote_fn, schedule)
+
+            return remote_fn
+        return decorator
+
+    def cls(
+        self,
+        image: Union[str, Image] = "python:3.10-slim",
+        gpu: bool = False,
+        timeout: int = 300,
+        volumes: Optional[Dict[str, Volume]] = None
+    ) -> Callable[[type], RemoteClassWrapper]:
+        """
+        Decorator that wraps a Python class for remote stateful execution with @openmodal.enter() lifecycle.
+        """
+        def decorator(user_cls: type) -> RemoteClassWrapper:
+            return RemoteClassWrapper(
+                app=self,
+                user_cls=user_cls,
+                image=image,
+                gpu=gpu,
+                timeout=timeout,
+                volumes=volumes
             )
         return decorator
 
@@ -58,19 +90,12 @@ class App:
                 is_web_endpoint=True,
                 name=name
             )
-            # Register endpoint with control plane
             self._register_web_endpoint(remote_fn, method)
             return remote_fn
         return decorator
 
-    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str):
-        endpoint_url = f"{config.control_plane_url}/v1/web/register"
-        headers = {
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json"
-        }
-        
-        # Package function
+    def _register_cron_job(self, remote_fn: RemoteFunction, schedule: Union[Cron, Period]):
+        cron_url = f"{config.control_plane_url}/v1/cron/register"
         payload_bytes = cloudpickle.dumps({
             "func": remote_fn.fn,
             "args": (),
@@ -78,7 +103,48 @@ class App:
             "name": remote_fn.name,
         })
         payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
-        
+        image_name = remote_fn.image if isinstance(remote_fn.image, str) else remote_fn.image.tag
+        image_recipe = remote_fn.image.to_dict() if isinstance(remote_fn.image, Image) else None
+        volumes_dict = {m: v.to_dict() for m, v in remote_fn.volumes.items()}
+
+        body = {
+            "app_name": self.name,
+            "function_name": remote_fn.name,
+            "schedule_type": schedule.type,
+            "schedule_expr": schedule.expr if hasattr(schedule, "expr") else str(schedule.seconds),
+            "image": image_name,
+            "image_recipe": image_recipe,
+            "volumes": volumes_dict,
+            "gpu": remote_fn.gpu,
+            "timeout": remote_fn.timeout,
+            "payload_b64": payload_b64
+        }
+        try:
+            req = urllib.request.Request(
+                cron_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {config.api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "OpenModal-SDK"
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                sched_desc = f"every {schedule.seconds}s" if schedule.type == "PERIOD" else f"cron({schedule.expr})"
+                print(f"\033[32m✔ [Cron Scheduled]\033[0m {self.name}/{remote_fn.name}() -> \033[1m{sched_desc}\033[0m")
+        except Exception:
+            pass
+
+    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str):
+        endpoint_url = f"{config.control_plane_url}/v1/web/register"
+        payload_bytes = cloudpickle.dumps({
+            "func": remote_fn.fn,
+            "args": (),
+            "kwargs": {},
+            "name": remote_fn.name,
+        })
+        payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
         image_name = remote_fn.image if isinstance(remote_fn.image, str) else remote_fn.image.tag
         image_recipe = remote_fn.image.to_dict() if isinstance(remote_fn.image, Image) else None
         volumes_dict = {m: v.to_dict() for m, v in remote_fn.volumes.items()}
@@ -95,9 +161,18 @@ class App:
             "payload_b64": payload_b64
         }
         try:
-            res = requests.post(endpoint_url, json=body, headers=headers, timeout=5)
-            if res.ok:
-                url_path = res.json().get("endpoint_url", f"/web/{self.name}/{remote_fn.name}")
+            req = urllib.request.Request(
+                endpoint_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {config.api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "OpenModal-SDK"
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                url_path = f"/web/{self.name}/{remote_fn.name}"
                 full_url = f"{config.control_plane_url}{url_path}"
                 print(f"\033[32m✔ [Web Endpoint Live]\033[0m {method.upper()} \033[1m{full_url}\033[0m")
         except Exception:

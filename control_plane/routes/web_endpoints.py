@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
+from ..database import Database
 
 router = APIRouter()
 
@@ -36,6 +37,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
         payload_b64=req.payload_b64
     )
     state.web_endpoints[key] = record
+    Database.save_endpoint(record.dict())
     return {
         "status": "REGISTERED",
         "endpoint_url": f"/web/{req.app_name}/{req.function_name}"
@@ -58,6 +60,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
     endpoint = state.web_endpoints[key]
     endpoint.total_invocations += 1
+    Database.increment_endpoint_invocations(app_name, function_name)
 
     # Extract incoming HTTP arguments
     kwargs = {}
@@ -154,3 +157,4 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         return {"result": repr(output)}
 
     return {"status": "COMPLETED"}
+

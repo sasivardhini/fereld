@@ -1,18 +1,22 @@
 from fastapi import APIRouter
 from fastapi.responses import HTMLResponse
 from ..state import state
+from ..database import Database
 
 router = APIRouter()
 
 @router.get("/api/status")
 async def get_system_status():
+    cron_jobs = Database.load_cron_jobs()
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
         "endpoints": [ep.dict() for ep in state.web_endpoints.values()],
+        "cron_jobs": cron_jobs,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
-        "total_endpoints": len(state.web_endpoints)
+        "total_endpoints": len(state.web_endpoints),
+        "total_cron": len(cron_jobs)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -56,15 +60,15 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.2.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.3.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python Orchestrator • Volumes • Webhooks • Images</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • SQLite Persistence • Cron • Queues & Dicts • @app.cls</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
             <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-400 border border-emerald-800">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                Control Plane Online
+                SQLite Storage Active
             </span>
             <div class="text-xs text-slate-400 border-l border-slate-800 pl-4">
                 API Key: <code class="text-cyan-400 font-mono">dev-secret-key</code>
@@ -77,7 +81,7 @@ async def dashboard_ui():
         <div class="bg-gradient-to-r from-slate-900 to-slate-950 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
                 <h3 class="font-semibold text-white text-sm flex items-center gap-2">
-                    <span>🔌 Connect a Worker Node (Your GPU or Server)</span>
+                    <span>🔌 Connect Compute Node</span>
                 </h3>
                 <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal compute node:</p>
             </div>
@@ -92,22 +96,54 @@ async def dashboard_ui():
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Connected Workers</div>
                 <div class="text-2xl font-bold text-white mt-1" id="stat-workers">0</div>
-                <div class="text-xs text-slate-500 mt-1">Online compute nodes</div>
+                <div class="text-xs text-slate-500 mt-1">Active compute nodes</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Active Endpoints</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Webhooks & APIs</div>
                 <div class="text-2xl font-bold text-cyan-400 mt-1" id="stat-endpoints">0</div>
-                <div class="text-xs text-slate-500 mt-1">Scale-to-zero webhooks</div>
+                <div class="text-xs text-slate-500 mt-1">Scale-to-zero routes</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Active Tasks</div>
-                <div class="text-2xl font-bold text-amber-400 mt-1" id="stat-active">0</div>
-                <div class="text-xs text-slate-500 mt-1">Currently running</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Scheduled Cron Jobs</div>
+                <div class="text-2xl font-bold text-purple-400 mt-1" id="stat-cron">0</div>
+                <div class="text-xs text-slate-500 mt-1">Automated background tasks</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Executions</div>
                 <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
-                <div class="text-xs text-slate-500 mt-1">Completed functions</div>
+                <div class="text-xs text-slate-500 mt-1">Persisted in SQLite</div>
+            </div>
+        </div>
+
+        <!-- Scheduled Cron Jobs Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    ⏰ Automated Scheduled & Cron Jobs (@app.function(schedule=...))
+                </h2>
+                <span id="cron-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 jobs</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Job Key</th>
+                            <th class="px-5 py-3 font-medium">Schedule</th>
+                            <th class="px-5 py-3 font-medium">Container Image</th>
+                            <th class="px-5 py-3 font-medium">Total Runs</th>
+                            <th class="px-5 py-3 font-medium">Last Run</th>
+                            <th class="px-5 py-3 font-medium">Next Run In</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="cron-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="7" class="px-5 py-6 text-center text-slate-500">
+                                No scheduled jobs registered yet. Use <code>@app.function(schedule=openmodal.Period(...))</code> in your code!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
@@ -178,7 +214,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📋 Recent Function Invocations
+                    📋 Function Invocations (SQLite Persisted)
                 </h2>
                 <span id="task-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 tasks</span>
             </div>
@@ -220,11 +256,39 @@ async def dashboard_ui():
             activeTasks += (w.active_tasks || 0);
           });
           document.getElementById('stat-endpoints').innerText = (data.endpoints || []).length;
+          document.getElementById('stat-cron').innerText = (data.cron_jobs || []).length;
           document.getElementById('stat-active').innerText = activeTasks;
           document.getElementById('stat-total').innerText = data.tasks.length;
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
           document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
           document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} live`;
+          document.getElementById('cron-count-badge').innerText = `${(data.cron_jobs || []).length} jobs`;
+
+          // Cron table
+          const cronBody = document.getElementById('cron-tbody');
+          if (!data.cron_jobs || data.cron_jobs.length === 0) {
+            cronBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No scheduled jobs registered yet. Use <code>@app.function(schedule=openmodal.Period(...))</code></td></tr>';
+          } else {
+            cronBody.innerHTML = data.cron_jobs.map(j => {
+              const now = Date.now() / 1000;
+              const remaining = Math.max(0, j.next_run_at - now).toFixed(0);
+              const lastRun = j.last_run_at ? new Date(j.last_run_at * 1000).toLocaleTimeString() : 'Never';
+              const sched = j.schedule_type === 'PERIOD' ? `Every ${j.schedule_expr}s` : `Cron (${j.schedule_expr})`;
+              return `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 font-semibold text-white font-sans">${j.job_key}</td>
+                  <td class="px-5 py-3 text-cyan-400 font-mono">${sched}</td>
+                  <td class="px-5 py-3 text-slate-400 font-mono text-[11px]">${j.image}</td>
+                  <td class="px-5 py-3 text-emerald-400 font-semibold font-mono">${j.total_runs}</td>
+                  <td class="px-5 py-3 text-slate-300 font-sans">${lastRun}</td>
+                  <td class="px-5 py-3 text-amber-400 font-mono">${remaining}s</td>
+                  <td class="px-5 py-3 font-sans">
+                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-950 text-emerald-400 border border-emerald-800">Active</span>
+                  </td>
+                </tr>
+              `;
+            }).join('');
+          }
 
           // Endpoints table
           const epBody = document.getElementById('endpoints-tbody');

@@ -3,6 +3,7 @@ import time
 from typing import Dict, List, Optional, Any
 from fastapi import WebSocket
 from pydantic import BaseModel, Field
+from .database import Database, init_db
 
 class WorkerInfo(BaseModel):
     worker_id: str
@@ -48,21 +49,35 @@ class TaskRecord(BaseModel):
 
 class SystemState:
     def __init__(self):
+        init_db()
         # worker_id -> WorkerInfo
         self.workers: Dict[str, WorkerInfo] = {}
         # worker_id -> WebSocket
         self.worker_sockets: Dict[str, WebSocket] = {}
         # task_id -> TaskRecord
         self.tasks: Dict[str, TaskRecord] = {}
-        # endpoint_key (e.g. "my-app/predict") -> WebEndpointRecord
+        # endpoint_key -> WebEndpointRecord
         self.web_endpoints: Dict[str, WebEndpointRecord] = {}
-        # volume_name -> metadata
-        self.volumes: Dict[str, Dict[str, Any]] = {}
         # task_id -> list of client WebSockets listening to logs
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
         # task_id -> asyncio.Event (for synchronous HTTP web endpoint waiting)
         self.task_wait_events: Dict[str, asyncio.Event] = {}
         self.lock = asyncio.Lock()
+        self._load_from_db()
+
+    def _load_from_db(self):
+        """Restore past tasks and registered endpoints from SQLite."""
+        try:
+            db_tasks = Database.get_all_tasks(limit=100)
+            for t in db_tasks:
+                self.tasks[t["task_id"]] = TaskRecord(**t)
+
+            db_endpoints = Database.load_endpoints()
+            for ep in db_endpoints:
+                key = f"{ep['app_name']}/{ep['function_name']}"
+                self.web_endpoints[key] = WebEndpointRecord(**ep)
+        except Exception as e:
+            print(f"Warning loading from DB: {e}")
 
     async def register_worker(self, info: WorkerInfo, ws: WebSocket):
         async with self.lock:
@@ -120,6 +135,7 @@ class SystemState:
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
+                Database.save_task(task.dict())
 
         # Trigger event for web endpoint waiter if any
         if task_id in self.task_wait_events:
@@ -141,6 +157,7 @@ class SystemState:
                 task.error = error
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+                Database.save_task(task.dict())
 
         # Trigger event for web endpoint waiter
         if task_id in self.task_wait_events:

@@ -3,8 +3,8 @@ import base64
 import json
 import sys
 import cloudpickle
-import requests
-import websockets
+import urllib.request
+import urllib.error
 from typing import Any, Callable, Iterable, List, Optional, Union, Dict
 from .config import config
 from .image import Image
@@ -61,7 +61,8 @@ class RemoteFunction:
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
             "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "OpenModal-SDK"
         }
         body = {
             "app_name": self.app.name,
@@ -75,21 +76,29 @@ class RemoteFunction:
         }
 
         try:
-            res = requests.post(submit_url, json=body, headers=headers, timeout=10)
-        except requests.exceptions.ConnectionError:
+            req = urllib.request.Request(
+                submit_url,
+                data=json.dumps(body).encode("utf-8"),
+                headers=headers,
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=10) as res:
+                res_data = json.loads(res.read().decode())
+                task_id = res_data["task_id"]
+                worker_id = res_data.get("worker_id", "queued")
+        except urllib.error.HTTPError as e:
+            err_msg = e.read().decode()
+            raise RuntimeError(f"[OpenModal] Task submission failed ({e.code}): {err_msg}")
+        except urllib.error.URLError:
             raise RuntimeError(
                 f"[OpenModal] Could not connect to Control Plane at {config.control_plane_url}.\n"
                 "Make sure your OpenModal control plane is running!"
             )
 
-        if not res.ok:
-            raise RuntimeError(f"[OpenModal] Task submission failed ({res.status_code}): {res.text}")
-
-        task_id = res.json()["task_id"]
-        worker_id = res.json().get("worker_id", "queued")
         print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m dispatched to worker (\033[33m{worker_id}\033[0m)...")
 
         # 3. Stream real-time logs via WebSocket
+        import websockets
         ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
         result_payload = None
         error_msg = None

@@ -6,7 +6,23 @@ from .app import App
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
+from .dict import Dict
+from .queue import Queue
+from .cron import Cron, Period
+from .cls import enter, method
 from .config import config
 
-__version__ = "0.2.0"
-__all__ = ["App", "RemoteFunction", "Image", "Volume", "config"]
+__version__ = "0.3.0"
+__all__ = [
+    "App",
+    "RemoteFunction",
+    "Image",
+    "Volume",
+    "Dict",
+    "Queue",
+    "Cron",
+    "Period",
+    "enter",
+    "method",
+    "config",
+]

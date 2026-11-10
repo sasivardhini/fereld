@@ -27,3 +27,4 @@ if __name__ == "__main__":
     print("curl -X POST http://localhost:8080/web/inference-api/predict \\")
     print("     -H 'Content-Type: application/json' \\")
     print("     -d '{\"prompt\": \"Hello OpenModal AI!\", \"temperature\": 0.9}'")
+

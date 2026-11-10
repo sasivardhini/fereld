@@ -1,12 +1,14 @@
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores
+from .scheduler import scheduler
+from .database import init_db
 
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="0.2.0"
+    version="0.3.0"
 )
 
 # Enable CORS for dashboard and external clients
@@ -23,22 +25,30 @@ app.include_router(dashboard.router)
 app.include_router(workers.router)
 app.include_router(tasks.router)
 app.include_router(web_endpoints.router)
+app.include_router(cron.router)
+app.include_router(state_stores.router)
 
 @app.on_event("startup")
-async def startup_banner():
+async def startup_services():
+    init_db()
+    scheduler.start()
     banner = """
     ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ OpenModal Control Plane v0.2 - Online & Ready             ║
+    ║       ⚡ OpenModal Control Plane v0.3 - Online & Ready             ║
     ║                                                                    ║
     ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
     ║   • API Documentation: http://localhost:8080/docs                   ║
-    ║   • Webhooks Gateway: http://localhost:8080/web/{app}/{fn}        ║
+    ║   • Scale-to-Zero:    http://localhost:8080/web/{app}/{fn}        ║
+    ║   • Distributed State: http://localhost:8080/v1/stores/{dict|queue}║
     ║   • Worker Gateway:   ws://localhost:8080/ws/worker                ║
-    ║   • API Key:          dev-secret-key                               ║
-    ║   • Cluster Token:    cluster-secret-token                         ║
+    ║   • Storage:          Persistent SQLite (openmodal.db)             ║
     ╚════════════════════════════════════════════════════════════════════╝
     """
     print(banner)
+
+@app.on_event("shutdown")
+async def shutdown_services():
+    scheduler.stop()
 
 def start():
     uvicorn.run("control_plane.main:app", host="0.0.0.0", port=8080, reload=False)
