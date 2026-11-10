@@ -2,8 +2,9 @@
 OpenModal - Open-source serverless Python compute platform.
 """
 
+from typing import Callable, Optional, Union
 from .app import App
-from .function import RemoteFunction, FunctionCall
+from .function import RemoteFunction, FunctionCall, gather
 from .image import Image
 from .volume import Volume
 from .secret import Secret
@@ -15,11 +16,32 @@ from .cron import Cron, Period
 from .cls import enter, exit, method
 from .config import config
 
-__version__ = "0.5.0"
+def asgi_app(label_or_fn: Optional[Union[Callable, str]] = None):
+    """
+    Decorator to designate a function as returning an ASGI app (FastAPI, Starlette, etc.)
+    Usage:
+        @app.function(...)
+        @openmodal.asgi_app()
+        def my_app():
+            return fastapi_app
+    """
+    def decorator(fn: Callable):
+        fn.__openmodal_asgi__ = True
+        return fn
+
+    if callable(label_or_fn):
+        fn = label_or_fn
+        fn.__openmodal_asgi__ = True
+        return fn
+    return decorator
+
+__version__ = "0.8.0"
 __all__ = [
     "App",
     "RemoteFunction",
     "FunctionCall",
+    "gather",
+    "asgi_app",
     "Image",
     "Volume",
     "Secret",

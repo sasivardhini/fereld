@@ -27,3 +27,4 @@ fi
 pkill -f "agent/worker.py" 2>/dev/null || true
 
 echo "✔ OpenModal cluster stopped cleanly."
+

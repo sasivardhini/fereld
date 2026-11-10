@@ -56,3 +56,4 @@ echo "  openmodal ps"
 echo "  openmodal app list"
 echo "  openmodal run examples/22_cli_entrypoint.py --count 5"
 echo ""
+

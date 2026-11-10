@@ -22,6 +22,7 @@ class TaskCreateRequest(BaseModel):
     memory: Optional[str] = None
     retries: int = 0
     retry_backoff: float = 2.0
+    concurrency_limit: Optional[int] = None
     timeout: int = 300
     keep_warm: int = 0
     secrets: Optional[List[Dict[str, Any]]] = None
@@ -50,6 +51,42 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
                     resolved_env.update(s["env_vars"])
 
     task_id = str(uuid.uuid4())
+
+    # Check per-function concurrency limit
+    if req.concurrency_limit:
+        running_cnt = state.get_active_function_count(req.app_name, req.function_name)
+        if running_cnt >= req.concurrency_limit:
+            task = TaskRecord(
+                task_id=task_id,
+                app_name=req.app_name,
+                function_name=req.function_name,
+                image=req.image,
+                image_recipe=req.image_recipe,
+                volumes=req.volumes,
+                gpu=req.gpu,
+                cpu=req.cpu,
+                memory=req.memory,
+                retries=req.retries,
+                retries_remaining=req.retries,
+                retry_backoff=req.retry_backoff,
+                retry_count=0,
+                concurrency_limit=req.concurrency_limit,
+                timeout=req.timeout,
+                keep_warm=req.keep_warm,
+                mounts=req.mounts or [],
+                payload_b64=req.payload_b64,
+                status="QUEUED",
+                worker_id=None
+            )
+            state.tasks[task_id] = task
+            Database.save_task(task.dict())
+            state.pending_queue.append(task_id)
+            print(f"⏳ [Concurrency Throttled] Function {req.app_name}.{req.function_name} reached limit ({running_cnt}/{req.concurrency_limit}). Task {task_id[:8]} queued.")
+            return {
+                "task_id": task_id,
+                "worker_id": "queued",
+                "status": "QUEUED"
+            }
 
     # 1. Find suitable worker
     worker = state.find_available_worker(require_gpu=req.gpu)
@@ -98,6 +135,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             retries_remaining=req.retries,
             retry_backoff=req.retry_backoff,
             retry_count=0,
+            concurrency_limit=req.concurrency_limit,
             timeout=req.timeout,
             keep_warm=req.keep_warm,
             mounts=req.mounts or [],
@@ -131,6 +169,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         retries_remaining=req.retries,
         retry_backoff=req.retry_backoff,
         retry_count=0,
+        concurrency_limit=req.concurrency_limit,
         timeout=req.timeout,
         keep_warm=req.keep_warm,
         mounts=req.mounts or [],

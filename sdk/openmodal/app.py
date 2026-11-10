@@ -39,6 +39,7 @@ class App:
         memory: Optional[Union[int, str]] = None,
         retries: Union[int, Retries] = 0,
         retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
@@ -50,9 +51,10 @@ class App:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
-        container keep-warm via keep_warm=300 (seconds), retries, resource limits, and secrets.
+        container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, resource limits, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
+            is_asgi = getattr(fn, "__openmodal_asgi__", False)
             remote_fn = RemoteFunction(
                 app=self,
                 fn=fn,
@@ -62,15 +64,22 @@ class App:
                 memory=memory,
                 retries=retries,
                 retry_backoff=retry_backoff,
+                concurrency_limit=concurrency_limit,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
                 volumes=volumes,
                 mounts=mounts,
+                is_web_endpoint=is_asgi,
+                is_asgi=is_asgi,
                 name=name
             )
 
             self.registered_functions[remote_fn.name] = remote_fn
+
+            # If decorated with @openmodal.asgi_app(), register as ASGI web app
+            if is_asgi:
+                self._register_web_endpoint(remote_fn, method="*", auth=False, is_asgi=True)
 
             # If scheduled, register with control plane
             if schedule:
@@ -87,6 +96,7 @@ class App:
         memory: Optional[Union[int, str]] = None,
         retries: Union[int, Retries] = 0,
         retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
@@ -106,6 +116,7 @@ class App:
                 memory=memory,
                 retries=retries,
                 retry_backoff=retry_backoff,
+                concurrency_limit=concurrency_limit,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
@@ -124,6 +135,7 @@ class App:
         memory: Optional[Union[int, str]] = None,
         retries: Union[int, Retries] = 0,
         retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
@@ -146,16 +158,65 @@ class App:
                 memory=memory,
                 retries=retries,
                 retry_backoff=retry_backoff,
+                concurrency_limit=concurrency_limit,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
                 volumes=volumes,
                 mounts=mounts,
                 is_web_endpoint=True,
+                is_asgi=False,
                 name=name
             )
             self.registered_functions[remote_fn.name] = remote_fn
-            self._register_web_endpoint(remote_fn, method, auth=auth)
+            self._register_web_endpoint(remote_fn, method, auth=auth, is_asgi=False)
+            return remote_fn
+        return decorator
+
+    def asgi_app(
+        self,
+        image: Union[str, Image] = "python:3.10-slim",
+        gpu: Union[bool, str] = False,
+        cpu: Optional[float] = None,
+        memory: Optional[Union[int, str]] = None,
+        retries: Union[int, Retries] = 0,
+        retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
+        timeout: int = 300,
+        keep_warm: int = 0,
+        secrets: Optional[List[Secret]] = None,
+        volumes: Optional[Dict[str, Volume]] = None,
+        mounts: Optional[List[Mount]] = None,
+        auth: bool = False,
+        name: Optional[str] = None
+    ) -> Callable[[Callable], RemoteFunction]:
+        """
+        Decorator that mounts and exposes a full FastAPI, Starlette, or Quart ASGI web application
+        as a serverless web app on OpenModal with automatic multi-path routing and scale-to-zero.
+        """
+        def decorator(fn: Callable) -> RemoteFunction:
+            fn.__openmodal_asgi__ = True
+            remote_fn = RemoteFunction(
+                app=self,
+                fn=fn,
+                image=image,
+                gpu=gpu,
+                cpu=cpu,
+                memory=memory,
+                retries=retries,
+                retry_backoff=retry_backoff,
+                concurrency_limit=concurrency_limit,
+                timeout=timeout,
+                keep_warm=keep_warm,
+                secrets=secrets,
+                volumes=volumes,
+                mounts=mounts,
+                is_web_endpoint=True,
+                is_asgi=True,
+                name=name
+            )
+            self.registered_functions[remote_fn.name] = remote_fn
+            self._register_web_endpoint(remote_fn, method="*", auth=auth, is_asgi=True)
             return remote_fn
         return decorator
 
@@ -202,13 +263,14 @@ class App:
         except Exception:
             pass
 
-    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str, auth: bool = False):
+    def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str, auth: bool = False, is_asgi: bool = False):
         endpoint_url = f"{config.control_plane_url}/v1/web/register"
         payload_bytes = cloudpickle.dumps({
             "func": remote_fn.fn,
             "args": (),
             "kwargs": {},
             "name": remote_fn.name,
+            "is_asgi": is_asgi
         })
         payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
         image_name = remote_fn.image if isinstance(remote_fn.image, str) else remote_fn.image.tag
@@ -224,7 +286,9 @@ class App:
             "volumes": volumes_dict,
             "gpu": remote_fn.gpu,
             "timeout": remote_fn.timeout,
+            "keep_warm": remote_fn.keep_warm,
             "auth": auth,
+            "is_asgi": is_asgi,
             "payload_b64": payload_b64
         }
         self.registered_endpoints[remote_fn.name] = body
@@ -242,6 +306,7 @@ class App:
             with urllib.request.urlopen(req, timeout=5) as res:
                 url_path = f"/web/{self.name}/{remote_fn.name}"
                 full_url = f"{config.control_plane_url}{url_path}"
-                print(f"\033[32m✔ [Web Endpoint Live]\033[0m {method.upper()} \033[1m{full_url}\033[0m")
+                tag = "ASGI Web App Live" if is_asgi else f"Web Endpoint Live: {method.upper()}"
+                print(f"\033[32m✔ [{tag}]\033[0m \033[1m{full_url}\033[0m")
         except Exception:
             pass

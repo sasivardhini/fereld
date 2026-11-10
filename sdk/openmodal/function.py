@@ -115,12 +115,14 @@ class RemoteFunction:
         memory: Optional[Union[int, str]] = None,
         retries: Union[int, Retries] = 0,
         retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
         mounts: Optional[List[Mount]] = None,
         is_web_endpoint: bool = False,
+        is_asgi: bool = False,
         name: Optional[str] = None
     ):
         self.app = app
@@ -129,6 +131,7 @@ class RemoteFunction:
         self.gpu = gpu
         self.cpu = cpu
         self.memory = memory
+        self.concurrency_limit = concurrency_limit
         if isinstance(retries, Retries):
             self.retries = retries.max_retries
             self.retry_backoff = retries.backoff_coefficient
@@ -141,6 +144,7 @@ class RemoteFunction:
         self.volumes = volumes or {}
         self.mounts = mounts or []
         self.is_web_endpoint = is_web_endpoint
+        self.is_asgi = is_asgi
         self.name = name or fn.__name__
 
     def remote(self, *args, **kwargs) -> Any:
@@ -213,6 +217,7 @@ class RemoteFunction:
             "memory": str(self.memory) if self.memory is not None else None,
             "retries": self.retries,
             "retry_backoff": self.retry_backoff,
+            "concurrency_limit": self.concurrency_limit,
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
             "secrets": [s.to_dict() for s in self.secrets],
@@ -236,7 +241,8 @@ class RemoteFunction:
                 cpu_tag = f" [CPU: {self.cpu}]" if self.cpu else ""
                 mem_tag = f" [Mem: {self.memory}]" if self.memory else ""
                 retry_tag = f" [Retries: {self.retries}]" if self.retries > 0 else ""
-                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
+                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
                 return task_id
         except urllib.error.HTTPError as e:
             err_msg = e.read().decode()
@@ -291,3 +297,24 @@ class RemoteFunction:
             return await asyncio.gather(*tasks)
 
         return asyncio.run(_run_all())
+
+    def starmap(self, inputs: Iterable[Iterable[Any]]) -> List[Any]:
+        """
+        Executes this function remotely for each tuple of arguments in inputs in parallel.
+        Similar to itertools.starmap or multiprocessing.Pool.starmap.
+        """
+        async def _run_all():
+            tasks = [self._execute_remote_async(*item) for item in inputs]
+            return await asyncio.gather(*tasks)
+
+        return asyncio.run(_run_all())
+
+def gather(*calls: FunctionCall, timeout: Optional[float] = None) -> List[Any]:
+    """
+    Blocks until all given FunctionCall handles complete and returns their computed results in order.
+    """
+    async def _gather_all():
+        tasks = [c.get_async(timeout=timeout) for c in calls]
+        return await asyncio.gather(*tasks)
+
+    return asyncio.run(_gather_all())

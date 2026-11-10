@@ -28,6 +28,7 @@ class WebEndpointRecord(BaseModel):
     timeout: int = 300
     keep_warm: int = 0
     auth: bool = False
+    is_asgi: bool = False
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0
@@ -46,6 +47,7 @@ class TaskRecord(BaseModel):
     retries_remaining: int = 0
     retry_backoff: float = 2.0
     retry_count: int = 0
+    concurrency_limit: Optional[int] = None
     timeout: int = 300
     keep_warm: int = 0
     mounts: List[Dict[str, Any]] = Field(default_factory=list)
@@ -167,6 +169,13 @@ class SystemState:
 
         return evicted
 
+    def get_active_function_count(self, app_name: str, function_name: str) -> int:
+        """Returns the number of currently running tasks for a specific app and function."""
+        return sum(
+            1 for t in self.tasks.values()
+            if t.status == "RUNNING" and t.app_name == app_name and t.function_name == function_name
+        )
+
     async def dispatch_next_pending(self):
         """Attempts to dispatch buffered queued tasks when worker capacity frees up."""
         if not self.pending_queue:
@@ -178,6 +187,12 @@ class SystemState:
                 if not task or task.status != "QUEUED":
                     self.pending_queue.remove(task_id)
                     continue
+
+                # Check per-function concurrency limit
+                if task.concurrency_limit:
+                    running_cnt = self.get_active_function_count(task.app_name, task.function_name)
+                    if running_cnt >= task.concurrency_limit:
+                        continue  # Wait for an instance of this specific function to complete
 
                 worker = self.find_available_worker(require_gpu=task.gpu)
                 if worker and worker.worker_id in self.worker_sockets:

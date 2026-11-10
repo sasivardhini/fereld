@@ -8,11 +8,13 @@ class Image:
         base_image: str = "python:3.10-slim",
         pip_packages: Optional[List[str]] = None,
         apt_packages: Optional[List[str]] = None,
+        commands: Optional[List[str]] = None,
         env_vars: Optional[Dict[str, str]] = None
     ):
         self.base_image = base_image
         self.pip_packages = list(pip_packages) if pip_packages else []
         self.apt_packages = list(apt_packages) if apt_packages else []
+        self.commands = list(commands) if commands else []
         self.env_vars = dict(env_vars) if env_vars else {}
 
     @classmethod
@@ -37,6 +39,7 @@ class Image:
             base_image=self.base_image,
             pip_packages=new_pkgs,
             apt_packages=self.apt_packages,
+            commands=self.commands,
             env_vars=self.env_vars
         )
 
@@ -47,6 +50,18 @@ class Image:
             base_image=self.base_image,
             pip_packages=self.pip_packages,
             apt_packages=new_apts,
+            commands=self.commands,
+            env_vars=self.env_vars
+        )
+
+    def run_commands(self, *commands: str) -> "Image":
+        """Executes raw shell commands during the container image build."""
+        new_cmds = self.commands + list(commands)
+        return Image(
+            base_image=self.base_image,
+            pip_packages=self.pip_packages,
+            apt_packages=self.apt_packages,
+            commands=new_cmds,
             env_vars=self.env_vars
         )
 
@@ -57,6 +72,7 @@ class Image:
             base_image=self.base_image,
             pip_packages=self.pip_packages,
             apt_packages=self.apt_packages,
+            commands=self.commands,
             env_vars=new_env
         )
 
@@ -66,13 +82,14 @@ class Image:
         if hasattr(self, "_custom_tag") and self._custom_tag:
             return self._custom_tag
 
-        if not self.pip_packages and not self.apt_packages and not self.env_vars:
+        if not self.pip_packages and not self.apt_packages and not self.commands and not self.env_vars:
             return self.base_image
 
         recipe = {
             "base": self.base_image,
             "pip": sorted(self.pip_packages),
             "apt": sorted(self.apt_packages),
+            "commands": self.commands,
             "env": self.env_vars
         }
         digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()[:12]
@@ -89,6 +106,10 @@ class Image:
             pkgs = " ".join(self.apt_packages)
             lines.append(f"RUN apt-get update && apt-get install -y --no-install-recommends {pkgs} && rm -rf /var/lib/apt/lists/*")
 
+        if self.commands:
+            for cmd in self.commands:
+                lines.append(f"RUN {cmd}")
+
         if self.pip_packages:
             pkgs = " ".join(self.pip_packages)
             lines.append(f"RUN pip install --no-cache-dir {pkgs}")
@@ -101,9 +122,6 @@ class Image:
     def to_dict(self) -> dict:
         return {
             "base_image": self.base_image,
-            "pip_packages": self.pip_packages,
-            "apt_packages": self.apt_packages,
-            "env_vars": self.env_vars,
             "tag": self.tag,
             "dockerfile": self.to_dockerfile()
         }

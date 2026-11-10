@@ -23,10 +23,76 @@ import sys
 import os
 import inspect
 import base64
+import asyncio
 sys.path.insert(0, "/workspace")
 
 import cloudpickle
 import traceback
+
+async def run_asgi_request(asgi_app, req_info):
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": req_info.get("method", "GET"),
+        "scheme": "http",
+        "path": req_info.get("path", "/"),
+        "raw_path": req_info.get("path", "/").encode("latin1"),
+        "query_string": req_info.get("query_string", b""),
+        "headers": req_info.get("headers", []),
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 80),
+        "root_path": req_info.get("root_path", ""),
+    }
+
+    body = req_info.get("body", b"")
+    body_sent = False
+
+    async def receive():
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    response_status = 200
+    response_headers = []
+    response_body = bytearray()
+
+    async def send(message):
+        nonlocal response_status, response_headers, response_body
+        mtype = message["type"]
+        if mtype == "http.response.start":
+            response_status = message["status"]
+            response_headers = [
+                (k.decode("latin1") if isinstance(k, bytes) else str(k),
+                 v.decode("latin1") if isinstance(v, bytes) else str(v))
+                for k, v in message.get("headers", [])
+            ]
+        elif mtype == "http.response.body":
+            response_body.extend(message.get("body", b""))
+
+    # Resolve app instance if function is an ASGI factory returning the ASGI app
+    app_callable = asgi_app
+    if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
+        try:
+            sig = inspect.signature(asgi_app)
+            if len(sig.parameters) == 0:
+                app_callable = asgi_app()
+                if inspect.iscoroutine(app_callable):
+                    app_callable = await app_callable
+        except Exception:
+            pass
+
+    res = app_callable(scope, receive, send)
+    if inspect.iscoroutine(res):
+        await res
+
+    return {
+        "status_code": response_status,
+        "headers": response_headers,
+        "body": bytes(response_body)
+    }
 
 def main():
     try:
@@ -36,6 +102,14 @@ def main():
         func = data["func"]
         args = data.get("args", ())
         kwargs = data.get("kwargs", {})
+        is_asgi = data.get("is_asgi", False) or getattr(func, "__openmodal_asgi__", False)
+
+        if is_asgi and "asgi_request" in data:
+            req_info = data["asgi_request"]
+            result = asyncio.run(run_asgi_request(func, req_info))
+            with open("/workspace/result.pkl", "wb") as f:
+                cloudpickle.dump(result, f)
+            sys.exit(0)
 
         # Execute target function
         result = func(*args, **kwargs)
@@ -500,6 +574,9 @@ class OpenModalWorker:
             payload_bytes = base64.b64decode(payload_b64)
             with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
                 f.write(payload_bytes)
+
+            with open(os.path.join(workdir, "runner.py"), "w") as f:
+                f.write(RUNNER_SCRIPT)
 
             result_file = os.path.join(workdir, "result.pkl")
             if os.path.exists(result_file):

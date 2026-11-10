@@ -62,7 +62,19 @@ def init_db():
     except sqlite3.OperationalError:
         pass
     try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN concurrency_limit INTEGER")
+    except sqlite3.OperationalError:
+        pass
+    try:
         cursor.execute("ALTER TABLE web_endpoints ADD COLUMN keep_warm INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN auth INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN is_asgi INTEGER DEFAULT 0")
     except sqlite3.OperationalError:
         pass
 
@@ -156,14 +168,15 @@ class Database:
         cursor.execute("""
         INSERT OR REPLACE INTO tasks (
             task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout, keep_warm,
-            cpu, memory, retries, retry_count,
+            cpu, memory, retries, retry_count, concurrency_limit,
             status, worker_id, created_at, started_at, completed_at, logs, result_b64, error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task["task_id"], task.get("app_name"), task.get("function_name"), task.get("image"),
             json.dumps(task.get("image_recipe")), json.dumps(task.get("volumes")),
             gpu_str, task.get("timeout", 300), task.get("keep_warm", 0),
             task.get("cpu"), task.get("memory"), task.get("retries", 0), task.get("retry_count", 0),
+            task.get("concurrency_limit"),
             task.get("status", "QUEUED"),
             task.get("worker_id"), task.get("created_at"), task.get("started_at"),
             task.get("completed_at"), json.dumps(task.get("logs", [])),
@@ -213,12 +226,13 @@ class Database:
         cursor.execute("""
         INSERT OR REPLACE INTO web_endpoints (
             endpoint_key, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, timeout, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            volumes, gpu, timeout, keep_warm, auth, is_asgi, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             f"{ep['app_name']}/{ep['function_name']}", ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
             json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
+            ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
         ))
         conn.commit()
@@ -232,6 +246,7 @@ class Database:
         rows = cursor.fetchall()
         eps = []
         for r in rows:
+            keys = r.keys()
             eps.append({
                 "app_name": r["app_name"],
                 "function_name": r["function_name"],
@@ -241,6 +256,9 @@ class Database:
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
                 "gpu": bool(r["gpu"]),
                 "timeout": r["timeout"],
+                "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
+                "auth": bool(r["auth"]) if "auth" in keys else False,
+                "is_asgi": bool(r["is_asgi"]) if "is_asgi" in keys else False,
                 "payload_b64": r["payload_b64"],
                 "registered_at": r["registered_at"],
                 "total_invocations": r["total_invocations"]

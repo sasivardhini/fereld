@@ -1,4 +1,4 @@
-# ⚡ OpenModal v0.7.0
+# ⚡ OpenModal v0.8.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -15,8 +15,9 @@
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
-│ • Scale-to-Zero Webhooks with optional Bearer Auth     │
+│ • Scale-to-Zero Webhooks & Full FastAPI ASGI Web Apps  │
 │ • Dispatches tasks & relays real-time log & token streams│
+│ • Per-Function Concurrency Limits (concurrency_limit=N)│
 │ • Automated Task Retries with exponential backoff      │
 │ • Concurrency Queue Buffering when workers are full    │
 │ • Heartbeat monitoring & dead worker task re-routing   │
@@ -34,6 +35,7 @@
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
 │ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
 │ • Docker resource limits (CPU quotas & Memory ceilings)│
+│ • Raw shell build commands (Image.run_commands)        │
 │ • Local directory code mounting (openmodal.Mount)      │
 │ • Interactive PTY container shell (openmodal shell)    │
 │ • S3 / MinIO Shared Volume Synchronization             │
@@ -67,7 +69,7 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 22)
+## 🌟 Feature Tour & Verified Examples (01 to 26)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -93,6 +95,10 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Production Deployment** | `examples/20_production_deploy_app.py`| `openmodal deploy my_app.py` for 24/7 web endpoints & crons |
 | **Webhook Bearer Auth** | `examples/21_webhook_auth.py` | `@app.web_endpoint(auth=True)` Bearer token security |
 | **CLI Runner & Entrypoints**| `examples/22_cli_entrypoint.py` | `openmodal run` and `@app.local_entrypoint()` CLI flag casting |
+| **Raw Build Commands** | `examples/23_image_run_commands.py` | `Image.run_commands(...)` raw shell execution during image build |
+| **Concurrency Throttling** | `examples/24_concurrency_limit.py` | Per-function concurrency limits (`concurrency_limit=N`) |
+| **Starmap & Gather** | `examples/25_starmap_and_gather.py` | `fn.starmap(...)` and `openmodal.gather(*calls)` |
+| **ASGI FastAPI Apps** | `examples/26_asgi_fastapi_app.py` | `@openmodal.asgi_app()` hosting full FastAPI apps with scale-to-zero |
 
 ---
 

@@ -20,7 +20,9 @@ class WebEndpointRegisterRequest(BaseModel):
     volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: bool = False
     timeout: int = 300
+    keep_warm: int = 0
     auth: bool = False
+    is_asgi: bool = False
     payload_b64: str
 
 @router.post("/v1/web/register")
@@ -35,14 +37,17 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
         volumes=req.volumes,
         gpu=req.gpu,
         timeout=req.timeout,
+        keep_warm=req.keep_warm,
         auth=req.auth,
+        is_asgi=req.is_asgi,
         payload_b64=req.payload_b64
     )
     state.web_endpoints[key] = record
     Database.save_endpoint(record.dict())
     return {
         "status": "REGISTERED",
-        "endpoint_url": f"/web/{req.app_name}/{req.function_name}"
+        "endpoint_url": f"/web/{req.app_name}/{req.function_name}",
+        "is_asgi": req.is_asgi
     }
 
 @router.get("/v1/web/list")
@@ -51,13 +56,14 @@ async def list_web_endpoints():
         "endpoints": [ep.dict() for ep in state.web_endpoints.values()]
     }
 
-@router.api_route("/web/{app_name}/{function_name}", methods=["GET", "POST", "PUT", "DELETE"])
-async def handle_web_endpoint_call(app_name: str, function_name: str, request: Request):
+@router.api_route("/web/{app_name}/{function_name}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+@router.api_route("/web/{app_name}/{function_name}/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+async def handle_web_endpoint_call(app_name: str, function_name: str, request: Request, subpath: str = ""):
     key = f"{app_name}/{function_name}"
     if key not in state.web_endpoints:
         raise HTTPException(
             status_code=404,
-            detail=f"Web endpoint {key} not found. Deploy it using @app.web_endpoint() first!"
+            detail=f"Web endpoint {key} not found. Deploy it using @app.web_endpoint() or @app.asgi_app() first!"
         )
 
     endpoint = state.web_endpoints[key]
@@ -73,44 +79,78 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)
 
-    # Extract incoming HTTP arguments
-    kwargs = {}
-    if request.method in ["POST", "PUT"]:
+    # 1. Prepare runtime execution payload
+    if endpoint.is_asgi:
+        raw_body = await request.body()
+        headers_list = [(k.lower().encode("latin1"), v.encode("latin1")) for k, v in request.headers.items()]
+        path_val = "/" + subpath.lstrip("/")
+        asgi_req_data = {
+            "method": request.method,
+            "path": path_val,
+            "query_string": request.url.query.encode("utf-8"),
+            "headers": headers_list,
+            "body": raw_body,
+            "root_path": f"/web/{app_name}/{function_name}"
+        }
+
         try:
-            kwargs = await request.json()
-        except Exception:
-            body = await request.body()
-            if body:
-                kwargs = {"body": body.decode("utf-8", errors="replace")}
+            template_bytes = base64.b64decode(endpoint.payload_b64)
+            template_data = cloudpickle.loads(template_bytes)
+            target_fn = template_data["func"]
+
+            runtime_payload = cloudpickle.dumps({
+                "func": target_fn,
+                "args": (),
+                "kwargs": {},
+                "name": endpoint.function_name,
+                "is_asgi": True,
+                "asgi_request": asgi_req_data
+            })
+            runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to prepare ASGI payload: {str(e)}")
     else:
-        kwargs = dict(request.query_params)
+        # Check HTTP method if not wildcard
+        if endpoint.method != "*" and request.method != endpoint.method:
+            raise HTTPException(status_code=405, detail=f"Method {request.method} not allowed for endpoint {key}")
 
-    # 1. Unpickle stored function template and re-pickle with runtime request kwargs
-    try:
-        template_bytes = base64.b64decode(endpoint.payload_b64)
-        template_data = cloudpickle.loads(template_bytes)
-        target_fn = template_data["func"]
-
-        import inspect
-        sig = inspect.signature(target_fn)
-        param_names = list(sig.parameters.keys())
-        # If function expects a single dictionary parameter e.g. def fn(data: dict)
-        if len(param_names) == 1 and param_names[0] not in kwargs and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-            args = (kwargs,)
-            pass_kwargs = {}
+        # Extract incoming HTTP arguments
+        kwargs = {}
+        if request.method in ["POST", "PUT", "PATCH"]:
+            try:
+                kwargs = await request.json()
+            except Exception:
+                body = await request.body()
+                if body:
+                    kwargs = {"body": body.decode("utf-8", errors="replace")}
         else:
-            args = ()
-            pass_kwargs = kwargs
+            kwargs = dict(request.query_params)
 
-        runtime_payload = cloudpickle.dumps({
-            "func": target_fn,
-            "args": args,
-            "kwargs": pass_kwargs,
-            "name": endpoint.function_name
-        })
-        runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to prepare web function payload: {str(e)}")
+        try:
+            template_bytes = base64.b64decode(endpoint.payload_b64)
+            template_data = cloudpickle.loads(template_bytes)
+            target_fn = template_data["func"]
+
+            import inspect
+            sig = inspect.signature(target_fn)
+            param_names = list(sig.parameters.keys())
+            # If function expects a single dictionary parameter e.g. def fn(data: dict)
+            if len(param_names) == 1 and param_names[0] not in kwargs and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+                args = (kwargs,)
+                pass_kwargs = {}
+            else:
+                args = ()
+                pass_kwargs = kwargs
+
+            runtime_payload = cloudpickle.dumps({
+                "func": target_fn,
+                "args": args,
+                "kwargs": pass_kwargs,
+                "name": endpoint.function_name
+            })
+            runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to prepare web function payload: {str(e)}")
 
     # 2. Find available worker node
     worker = state.find_available_worker(require_gpu=endpoint.gpu)
@@ -127,6 +167,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         volumes=endpoint.volumes,
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
+        keep_warm=endpoint.keep_warm,
         payload_b64=runtime_payload_b64,
         status="RUNNING",
         worker_id=worker.worker_id,
@@ -154,6 +195,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         "volumes": endpoint.volumes,
         "gpu": endpoint.gpu,
         "timeout": endpoint.timeout,
+        "keep_warm": endpoint.keep_warm,
         "payload_b64": runtime_payload_b64
     })
 
@@ -173,9 +215,21 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     if task_result.result_b64:
         result_bytes = base64.b64decode(task_result.result_b64)
         output = cloudpickle.loads(result_bytes)
+
+        if endpoint.is_asgi and isinstance(output, dict) and "status_code" in output and "body" in output:
+            resp_headers = {}
+            for k, v in output.get("headers", []):
+                k_lower = str(k).lower()
+                if k_lower not in ("transfer-encoding", "connection"):
+                    resp_headers[str(k)] = str(v)
+            return Response(
+                content=output["body"],
+                status_code=output["status_code"],
+                headers=resp_headers
+            )
+
         if isinstance(output, (dict, list, str, int, float, bool)):
             return output
         return {"result": repr(output)}
 
     return {"status": "COMPLETED"}
-

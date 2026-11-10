@@ -39,6 +39,7 @@ class RemoteClassWrapper:
         memory: Optional[Union[int, str]] = None,
         retries: Union[int, Retries] = 0,
         retry_backoff: float = 2.0,
+        concurrency_limit: Optional[int] = None,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Any]] = None,
@@ -53,6 +54,7 @@ class RemoteClassWrapper:
         self.memory = memory
         self.retries = retries
         self.retry_backoff = retry_backoff
+        self.concurrency_limit = concurrency_limit
         self.timeout = timeout
         self.keep_warm = keep_warm
         self.secrets = secrets or []
@@ -111,6 +113,7 @@ class RemoteClassInstance:
             memory=self.wrapper.memory,
             retries=self.wrapper.retries,
             retry_backoff=self.wrapper.retry_backoff,
+            concurrency_limit=self.wrapper.concurrency_limit,
             timeout=self.wrapper.timeout,
             keep_warm=self.wrapper.keep_warm,
             secrets=self.wrapper.secrets,
