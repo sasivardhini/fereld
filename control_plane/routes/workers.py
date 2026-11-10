@@ -71,3 +71,4 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
         print(f"Worker socket exception: {e}")
         if worker_id:
             await state.unregister_worker(worker_id)
+

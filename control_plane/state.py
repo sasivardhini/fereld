@@ -14,11 +14,26 @@ class WorkerInfo(BaseModel):
     active_tasks: int = 0
     total_tasks_completed: int = 0
 
+class WebEndpointRecord(BaseModel):
+    app_name: str
+    function_name: str
+    method: str = "POST"
+    image: str
+    image_recipe: Optional[Dict[str, Any]] = None
+    volumes: Dict[str, Any] = Field(default_factory=dict)
+    gpu: bool = False
+    timeout: int = 300
+    payload_b64: str
+    registered_at: float = Field(default_factory=time.time)
+    total_invocations: int = 0
+
 class TaskRecord(BaseModel):
     task_id: str
     app_name: str
     function_name: str
     image: str
+    image_recipe: Optional[Dict[str, Any]] = None
+    volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: bool
     timeout: int
     payload_b64: str
@@ -39,8 +54,14 @@ class SystemState:
         self.worker_sockets: Dict[str, WebSocket] = {}
         # task_id -> TaskRecord
         self.tasks: Dict[str, TaskRecord] = {}
+        # endpoint_key (e.g. "my-app/predict") -> WebEndpointRecord
+        self.web_endpoints: Dict[str, WebEndpointRecord] = {}
+        # volume_name -> metadata
+        self.volumes: Dict[str, Dict[str, Any]] = {}
         # task_id -> list of client WebSockets listening to logs
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
+        # task_id -> asyncio.Event (for synchronous HTTP web endpoint waiting)
+        self.task_wait_events: Dict[str, asyncio.Event] = {}
         self.lock = asyncio.Lock()
 
     async def register_worker(self, info: WorkerInfo, ws: WebSocket):
@@ -100,6 +121,10 @@ class SystemState:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
 
+        # Trigger event for web endpoint waiter if any
+        if task_id in self.task_wait_events:
+            self.task_wait_events[task_id].set()
+
         subscribers = self.client_subscribers.get(task_id, [])
         for ws in subscribers:
             try:
@@ -116,6 +141,10 @@ class SystemState:
                 task.error = error
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+
+        # Trigger event for web endpoint waiter
+        if task_id in self.task_wait_events:
+            self.task_wait_events[task_id].set()
 
         subscribers = self.client_subscribers.get(task_id, [])
         for ws in subscribers:

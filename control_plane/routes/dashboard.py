@@ -9,8 +9,10 @@ async def get_system_status():
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
+        "endpoints": [ep.dict() for ep in state.web_endpoints.values()],
         "total_workers": len(state.workers),
-        "total_tasks": len(state.tasks)
+        "total_tasks": len(state.tasks),
+        "total_endpoints": len(state.web_endpoints)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -31,8 +33,8 @@ async def dashboard_ui():
             colors: {
               brand: '#00f2fe',
               brandDark: '#4facfe',
-              bgDark: '#0b0f19',
-              cardDark: '#131b2e',
+              bgDark: '#080c14',
+              cardDark: '#0f172a',
               borderDark: '#1e293b'
             }
           }
@@ -54,9 +56,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.1.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v0.2.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python Orchestrator</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python Orchestrator • Volumes • Webhooks • Images</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
@@ -77,7 +79,7 @@ async def dashboard_ui():
                 <h3 class="font-semibold text-white text-sm flex items-center gap-2">
                     <span>🔌 Connect a Worker Node (Your GPU or Server)</span>
                 </h3>
-                <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal execution node:</p>
+                <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal compute node:</p>
             </div>
             <div class="bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs font-mono text-cyan-300 flex items-center gap-3">
                 <code>python agent/worker.py --token=cluster-secret-token</code>
@@ -93,9 +95,9 @@ async def dashboard_ui():
                 <div class="text-xs text-slate-500 mt-1">Online compute nodes</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
-                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Available GPUs</div>
-                <div class="text-2xl font-bold text-cyan-400 mt-1" id="stat-gpus">0</div>
-                <div class="text-xs text-slate-500 mt-1">Hardware accelerators</div>
+                <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Active Endpoints</div>
+                <div class="text-2xl font-bold text-cyan-400 mt-1" id="stat-endpoints">0</div>
+                <div class="text-xs text-slate-500 mt-1">Scale-to-zero webhooks</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Active Tasks</div>
@@ -106,6 +108,37 @@ async def dashboard_ui():
                 <div class="text-xs font-medium text-slate-400 uppercase tracking-wider">Total Executions</div>
                 <div class="text-2xl font-bold text-emerald-400 mt-1" id="stat-total">0</div>
                 <div class="text-xs text-slate-500 mt-1">Completed functions</div>
+            </div>
+        </div>
+
+        <!-- Webhooks / Endpoints Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🌐 Scale-to-Zero Webhooks & APIs (@app.web_endpoint)
+                </h2>
+                <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 live</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Method</th>
+                            <th class="px-5 py-3 font-medium">Endpoint URL</th>
+                            <th class="px-5 py-3 font-medium">Function</th>
+                            <th class="px-5 py-3 font-medium">Container Image</th>
+                            <th class="px-5 py-3 font-medium">GPU</th>
+                            <th class="px-5 py-3 font-medium">Invocations</th>
+                        </tr>
+                    </thead>
+                    <tbody id="endpoints-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="6" class="px-5 py-6 text-center text-slate-500">
+                                No web endpoints registered yet. Use <code>@app.web_endpoint()</code> in your code!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
 
@@ -182,17 +215,35 @@ async def dashboard_ui():
           
           // Stats
           document.getElementById('stat-workers').innerText = data.workers.length;
-          let totalGpus = 0;
           let activeTasks = 0;
           data.workers.forEach(w => {
-            totalGpus += (w.gpus || []).length;
             activeTasks += (w.active_tasks || 0);
           });
-          document.getElementById('stat-gpus').innerText = totalGpus;
+          document.getElementById('stat-endpoints').innerText = (data.endpoints || []).length;
           document.getElementById('stat-active').innerText = activeTasks;
           document.getElementById('stat-total').innerText = data.tasks.length;
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
           document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
+          document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} live`;
+
+          // Endpoints table
+          const epBody = document.getElementById('endpoints-tbody');
+          if (!data.endpoints || data.endpoints.length === 0) {
+            epBody.innerHTML = '<tr><td colspan="6" class="px-5 py-6 text-center text-slate-500 font-sans">No web endpoints registered yet. Use <code>@app.web_endpoint()</code> in your code!</td></tr>';
+          } else {
+            epBody.innerHTML = data.endpoints.map(ep => `
+              <tr class="hover:bg-slate-800/30">
+                <td class="px-5 py-3 font-semibold font-mono text-cyan-400">${ep.method}</td>
+                <td class="px-5 py-3 font-mono text-emerald-400 hover:underline">
+                  <a href="/web/${ep.app_name}/${ep.function_name}" target="_blank">/web/${ep.app_name}/${ep.function_name}</a>
+                </td>
+                <td class="px-5 py-3 font-medium text-white">${ep.app_name} / ${ep.function_name}()</td>
+                <td class="px-5 py-3 text-slate-400 font-mono text-[11px]">${ep.image}</td>
+                <td class="px-5 py-3 text-xs">${ep.gpu ? '⚡ Yes' : 'No'}</td>
+                <td class="px-5 py-3 text-amber-400 font-semibold font-mono">${ep.total_invocations}</td>
+              </tr>
+            `).join('');
+          }
 
           // Workers table
           const wBody = document.getElementById('workers-tbody');

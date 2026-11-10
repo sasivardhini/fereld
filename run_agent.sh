@@ -8,3 +8,4 @@ fi
 
 echo "🔌 Starting OpenModal Worker Agent connecting to http://localhost:8080 ..."
 python3 agent/worker.py --server http://localhost:8080 --token cluster-secret-token
+

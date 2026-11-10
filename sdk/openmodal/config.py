@@ -30,3 +30,4 @@ class Config:
         return f"ws://{self.control_plane_url}"
 
 config = Config()
+

@@ -89,3 +89,4 @@ if __name__ == "__main__":
    - You host the Control Plane web app (zero server cost for you, since customers run the compute).
    - Customers connect their workers with a single command.
    - You provide team management, API keys, persistent log history, and alerts.
+

@@ -1,8 +1,8 @@
 import uuid
 import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any
 from ..state import state, TaskRecord
 
 router = APIRouter()
@@ -13,6 +13,8 @@ class TaskCreateRequest(BaseModel):
     app_name: str
     function_name: str
     image: str
+    image_recipe: Optional[Dict[str, Any]] = None
+    volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: bool = False
     timeout: int = 300
     payload_b64: str
@@ -46,6 +48,8 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         app_name=req.app_name,
         function_name=req.function_name,
         image=req.image,
+        image_recipe=req.image_recipe,
+        volumes=req.volumes,
         gpu=req.gpu,
         timeout=req.timeout,
         payload_b64=req.payload_b64,
@@ -66,6 +70,8 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "app_name": req.app_name,
             "function_name": req.function_name,
             "image": req.image,
+            "image_recipe": req.image_recipe,
+            "volumes": req.volumes,
             "gpu": req.gpu,
             "timeout": req.timeout,
             "payload_b64": req.payload_b64

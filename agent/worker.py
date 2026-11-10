@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import base64
+import io
 import json
 import os
 import shutil
@@ -157,14 +158,63 @@ class OpenModalWorker:
     async def _execute_task(self, ws, task_data: dict):
         task_id = task_data["task_id"]
         image = task_data.get("image", "python:3.10-slim")
+        image_recipe = task_data.get("image_recipe")
+        volumes_cfg = task_data.get("volumes", {})
         use_gpu = task_data.get("gpu", False)
         payload_b64 = task_data["payload_b64"]
 
         print(f"\n⚡ [Task Received] {task_id[:8]} ({task_data.get('app_name')}/{task_data.get('function_name')})")
 
-        # 1. Prepare temporary directory on host
+        loop = asyncio.get_running_loop()
+
+        # 1. Custom Image Build / Cache Check
+        if image_recipe and "dockerfile" in image_recipe:
+            target_tag = image_recipe.get("tag", image)
+            # Check if image already exists locally
+            image_exists = False
+            try:
+                self.docker_client.images.get(target_tag)
+                image_exists = True
+            except docker.errors.ImageNotFound:
+                image_exists = False
+
+            if not image_exists:
+                await ws.send(json.dumps({
+                    "type": "LOG",
+                    "task_id": task_id,
+                    "data": f"🔨 [Worker] Building custom container layer (\033[36m{target_tag}\033[0m)...\n"
+                }))
+                dockerfile_content = image_recipe["dockerfile"]
+                
+                def _build_image_sync():
+                    dockerfile_io = io.BytesIO(dockerfile_content.encode("utf-8"))
+                    img, _ = self.docker_client.images.build(
+                        fileobj=dockerfile_io,
+                        tag=target_tag,
+                        rm=True
+                    )
+                    return img
+
+                await loop.run_in_executor(None, _build_image_sync)
+                await ws.send(json.dumps({
+                    "type": "LOG",
+                    "task_id": task_id,
+                    "data": f"✔ [Worker] Image built & cached locally: \033[32m{target_tag}\033[0m\n"
+                }))
+            image = target_tag
+
+        # 2. Setup Persistent Volumes
+        volume_mounts = {}
+        for container_path, vol_meta in volumes_cfg.items():
+            vol_name = vol_meta.get("name", "default")
+            host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
+            os.makedirs(host_vol_dir, exist_ok=True)
+            volume_mounts[host_vol_dir] = {"bind": container_path, "mode": "rw"}
+
+        # 3. Prepare temporary directory on host
         workdir = os.path.abspath(f"/tmp/openmodal_runs/{task_id}")
         os.makedirs(workdir, exist_ok=True)
+        volume_mounts[workdir] = {"bind": "/workspace", "mode": "rw"}
 
         try:
             # Inject cloudpickle runtime into the container workspace
@@ -192,15 +242,12 @@ class OpenModalWorker:
             if use_gpu and self.specs["gpus"]:
                 device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
 
-            # 2. Run Container via Docker SDK
-            # Run in a separate thread so asyncio event loop stays responsive
-            loop = asyncio.get_running_loop()
-            
+            # 4. Run Container via Docker SDK
             def _run_docker_sync():
                 container = self.docker_client.containers.run(
                     image=image,
                     command=["python", "-u", "/workspace/runner.py"],
-                    volumes={workdir: {"bind": "/workspace", "mode": "rw"}},
+                    volumes=volume_mounts,
                     device_requests=device_requests,
                     detach=True,
                     remove=False

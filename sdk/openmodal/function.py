@@ -5,17 +5,21 @@ import sys
 import cloudpickle
 import requests
 import websockets
-from typing import Any, Callable, Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional, Union, Dict
 from .config import config
+from .image import Image
+from .volume import Volume
 
 class RemoteFunction:
     def __init__(
         self,
         app: "App",
         fn: Callable,
-        image: str = "python:3.10-slim",
+        image: Union[str, Image] = "python:3.10-slim",
         gpu: bool = False,
         timeout: int = 300,
+        volumes: Optional[Dict[str, Volume]] = None,
+        is_web_endpoint: bool = False,
         name: Optional[str] = None
     ):
         self.app = app
@@ -23,6 +27,8 @@ class RemoteFunction:
         self.image = image
         self.gpu = gpu
         self.timeout = timeout
+        self.volumes = volumes or {}
+        self.is_web_endpoint = is_web_endpoint
         self.name = name or fn.__name__
 
     def remote(self, *args, **kwargs) -> Any:
@@ -42,6 +48,15 @@ class RemoteFunction:
         })
         payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
 
+        # Format image recipe
+        image_name = self.image if isinstance(self.image, str) else self.image.tag
+        image_recipe = self.image.to_dict() if isinstance(self.image, Image) else None
+
+        # Format volumes
+        volumes_dict = {
+            mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()
+        }
+
         # 2. Dispatch task to Control Plane
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
@@ -51,7 +66,9 @@ class RemoteFunction:
         body = {
             "app_name": self.app.name,
             "function_name": self.name,
-            "image": self.image,
+            "image": image_name,
+            "image_recipe": image_recipe,
+            "volumes": volumes_dict,
             "gpu": self.gpu,
             "timeout": self.timeout,
             "payload_b64": payload_b64
@@ -85,7 +102,6 @@ class RemoteFunction:
 
                 if event_type == "log":
                     text = msg.get("data", "")
-                    # Stream output as emitted by container
                     sys.stdout.write(text)
                     sys.stdout.flush()
 
