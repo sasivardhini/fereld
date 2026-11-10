@@ -12,6 +12,97 @@ from .config import config
 from .image import Image
 from .volume import Volume
 from .secret import Secret
+from .mount import Mount
+from .retries import Retries
+
+class FunctionCall:
+    """
+    Handle to an asynchronously executing OpenModal remote function call.
+    Provides methods to poll status or wait for the returned result.
+    """
+    def __init__(self, task_id: str, app_name: str = "app", function_name: str = "fn"):
+        self.task_id = task_id
+        self.app_name = app_name
+        self.function_name = function_name
+
+    @classmethod
+    def from_id(cls, task_id: str) -> "FunctionCall":
+        return cls(task_id=task_id)
+
+    def status(self) -> str:
+        """Queries the control plane for current task status (QUEUED, RUNNING, COMPLETED, FAILED)."""
+        url = f"{config.control_plane_url}/v1/tasks/{self.task_id}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Authorization": f"Bearer {config.api_key}",
+                "User-Agent": "OpenModal-SDK"
+            }
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as res:
+                data = json.loads(res.read().decode())
+                return data.get("status", "UNKNOWN")
+        except Exception:
+            return "UNKNOWN"
+
+    def is_done(self) -> bool:
+        """Returns True if the function call has completed or failed."""
+        return self.status() in ("COMPLETED", "FAILED")
+
+    def get(self, timeout: Optional[float] = None) -> Any:
+        """
+        Blocks until the remote function completes and returns the result.
+        Streams remote execution logs to stdout while waiting.
+        """
+        return asyncio.run(self.get_async(timeout=timeout))
+
+    async def get_async(self, timeout: Optional[float] = None) -> Any:
+        """
+        Asynchronously waits for the remote function to complete.
+        """
+        import websockets
+        ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream?token={config.api_key}"
+        result_payload = None
+        error_msg = None
+
+        async def _stream():
+            nonlocal result_payload, error_msg
+            async with websockets.connect(ws_url) as ws:
+                while True:
+                    msg_raw = await ws.recv()
+                    msg = json.loads(msg_raw)
+                    event_type = msg.get("type")
+
+                    if event_type == "log":
+                        text = msg.get("data", "")
+                        sys.stdout.write(text)
+                        sys.stdout.flush()
+
+                    elif event_type == "done":
+                        result_b64 = msg.get("result_b64")
+                        if result_b64:
+                            result_bytes = base64.b64decode(result_b64)
+                            result_payload = cloudpickle.loads(result_bytes)
+                        break
+
+                    elif event_type == "error":
+                        error_msg = msg.get("error", "Unknown remote error occurred")
+                        break
+
+        try:
+            if timeout:
+                await asyncio.wait_for(_stream(), timeout=timeout)
+            else:
+                await _stream()
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"[OpenModal] FunctionCall {self.task_id[:8]} timed out after {timeout}s")
+
+        if error_msg:
+            raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
+
+        return result_payload
+
 
 class RemoteFunction:
     def __init__(
@@ -20,10 +111,15 @@ class RemoteFunction:
         fn: Callable,
         image: Union[str, Image] = "python:3.10-slim",
         gpu: Union[bool, str] = False,
+        cpu: Optional[float] = None,
+        memory: Optional[Union[int, str]] = None,
+        retries: Union[int, Retries] = 0,
+        retry_backoff: float = 2.0,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
+        mounts: Optional[List[Mount]] = None,
         is_web_endpoint: bool = False,
         name: Optional[str] = None
     ):
@@ -31,10 +127,19 @@ class RemoteFunction:
         self.fn = fn
         self.image = image
         self.gpu = gpu
+        self.cpu = cpu
+        self.memory = memory
+        if isinstance(retries, Retries):
+            self.retries = retries.max_retries
+            self.retry_backoff = retries.backoff_coefficient
+        else:
+            self.retries = int(retries)
+            self.retry_backoff = float(retry_backoff)
         self.timeout = timeout
         self.keep_warm = keep_warm
         self.secrets = secrets or []
         self.volumes = volumes or {}
+        self.mounts = mounts or []
         self.is_web_endpoint = is_web_endpoint
         self.name = name or fn.__name__
 
@@ -44,6 +149,14 @@ class RemoteFunction:
         Streams logs directly to stdout/stderr and returns the computed result.
         """
         return asyncio.run(self._execute_remote_async(*args, **kwargs))
+
+    def spawn(self, *args, **kwargs) -> FunctionCall:
+        """
+        Submits the function execution asynchronously in the background and immediately
+        returns a FunctionCall handle without blocking.
+        """
+        task_id = self._submit_task(*args, **kwargs)
+        return FunctionCall(task_id=task_id, app_name=self.app.name, function_name=self.name)
 
     def remote_gen(self, *args, **kwargs) -> Generator[Any, None, None]:
         """
@@ -96,9 +209,14 @@ class RemoteFunction:
             "image_recipe": image_recipe,
             "volumes": volumes_dict,
             "gpu": self.gpu,
+            "cpu": self.cpu,
+            "memory": str(self.memory) if self.memory is not None else None,
+            "retries": self.retries,
+            "retry_backoff": self.retry_backoff,
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
             "secrets": [s.to_dict() for s in self.secrets],
+            "mounts": [m.to_dict() for m in self.mounts],
             "payload_b64": payload_b64
         }
 
@@ -115,7 +233,10 @@ class RemoteFunction:
                 worker_id = res_data.get("worker_id", "queued")
                 gpu_tag = f" [GPU: {self.gpu}]" if self.gpu else ""
                 warm_tag = f" [Keep-Warm: {self.keep_warm}s]" if self.keep_warm > 0 else ""
-                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                cpu_tag = f" [CPU: {self.cpu}]" if self.cpu else ""
+                mem_tag = f" [Mem: {self.memory}]" if self.memory else ""
+                retry_tag = f" [Retries: {self.retries}]" if self.retries > 0 else ""
+                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
                 return task_id
         except urllib.error.HTTPError as e:
             err_msg = e.read().decode()
@@ -127,38 +248,8 @@ class RemoteFunction:
             )
 
     async def _execute_remote_async(self, *args, **kwargs) -> Any:
-        task_id = self._submit_task(*args, **kwargs)
-        import websockets
-        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
-        result_payload = None
-        error_msg = None
-
-        async with websockets.connect(ws_url) as ws:
-            while True:
-                msg_raw = await ws.recv()
-                msg = json.loads(msg_raw)
-                event_type = msg.get("type")
-
-                if event_type == "log":
-                    text = msg.get("data", "")
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
-
-                elif event_type == "done":
-                    result_b64 = msg.get("result_b64")
-                    if result_b64:
-                        result_bytes = base64.b64decode(result_b64)
-                        result_payload = cloudpickle.loads(result_bytes)
-                    break
-
-                elif event_type == "error":
-                    error_msg = msg.get("error", "Unknown remote error occurred")
-                    break
-
-        if error_msg:
-            raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
-
-        return result_payload
+        call = self.spawn(*args, **kwargs)
+        return await call.get_async()
 
     async def _execute_remote_gen_async(self, q: queue.Queue, *args, **kwargs):
         task_id = self._submit_task(*args, **kwargs)

@@ -39,3 +39,4 @@ class Secret:
             "name": self.name,
             "env_vars": self.env_vars
         }
+

@@ -51,3 +51,4 @@ if __name__ == "__main__":
     print("\n" + "=" * 65)
     print("✔ Image.from_dockerfile verified! Built, cached, and executed.")
     print("=" * 65)
+

@@ -80,11 +80,21 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         template_data = cloudpickle.loads(template_bytes)
         target_fn = template_data["func"]
 
-        # If function expects kwargs or dict
+        import inspect
+        sig = inspect.signature(target_fn)
+        param_names = list(sig.parameters.keys())
+        # If function expects a single dictionary parameter e.g. def fn(data: dict)
+        if len(param_names) == 1 and param_names[0] not in kwargs and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            args = (kwargs,)
+            pass_kwargs = {}
+        else:
+            args = ()
+            pass_kwargs = kwargs
+
         runtime_payload = cloudpickle.dumps({
             "func": target_fn,
-            "args": (),
-            "kwargs": kwargs,
+            "args": args,
+            "kwargs": pass_kwargs,
             "name": endpoint.function_name
         })
         runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")

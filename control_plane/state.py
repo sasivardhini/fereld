@@ -39,8 +39,15 @@ class TaskRecord(BaseModel):
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: Union[bool, str] = False
+    cpu: Optional[float] = None
+    memory: Optional[str] = None
+    retries: int = 0
+    retries_remaining: int = 0
+    retry_backoff: float = 2.0
+    retry_count: int = 0
     timeout: int = 300
     keep_warm: int = 0
+    mounts: List[Dict[str, Any]] = Field(default_factory=list)
     payload_b64: Optional[str] = ""
     status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED
     worker_id: Optional[str] = None
@@ -190,8 +197,11 @@ class SystemState:
                         "image_recipe": task.image_recipe,
                         "volumes": task.volumes,
                         "gpu": task.gpu,
+                        "cpu": task.cpu,
+                        "memory": task.memory,
                         "timeout": task.timeout,
                         "keep_warm": task.keep_warm,
+                        "mounts": task.mounts,
                         "payload_b64": task.payload_b64
                     }))
                     print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {task_id[:8]} to worker {worker.worker_id}")
@@ -250,15 +260,41 @@ class SystemState:
         asyncio.create_task(self.dispatch_next_pending())
 
     async def notify_task_failed(self, task_id: str, error: str):
+        task = self.tasks.get(task_id)
+        if not task:
+            return
+
         async with self.lock:
-            if task_id in self.tasks:
-                task = self.tasks[task_id]
-                task.status = "FAILED"
-                task.completed_at = time.time()
-                task.error = error
-                if task.worker_id and task.worker_id in self.workers:
-                    self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+            if task.worker_id and task.worker_id in self.workers:
+                self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+
+            # Check if task has retries remaining
+            if task.retries_remaining > 0:
+                task.retries_remaining -= 1
+                task.retry_count += 1
+                delay = task.retry_backoff ** (task.retry_count - 1)
+                retry_log = f"\n⚠️  [Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
+                print(f"🔄 [Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
+                task.status = "QUEUED"
+                task.worker_id = None
                 Database.save_task(task.dict())
+
+                asyncio.create_task(self.broadcast_log(task_id, retry_log))
+
+                async def _delayed_requeue(tid: str, wait_s: float):
+                    await asyncio.sleep(wait_s)
+                    self.pending_queue.append(tid)
+                    await self.dispatch_next_pending()
+
+                asyncio.create_task(_delayed_requeue(task_id, delay))
+                asyncio.create_task(self.dispatch_next_pending())
+                return
+
+            # No retries remaining: mark FAILED
+            task.status = "FAILED"
+            task.completed_at = time.time()
+            task.error = error
+            Database.save_task(task.dict())
 
         # Trigger event for web endpoint waiter
         if task_id in self.task_wait_events:

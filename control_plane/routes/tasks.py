@@ -17,9 +17,14 @@ class TaskCreateRequest(BaseModel):
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
     gpu: Union[bool, str] = False
+    cpu: Optional[float] = None
+    memory: Optional[str] = None
+    retries: int = 0
+    retry_backoff: float = 2.0
     timeout: int = 300
     keep_warm: int = 0
     secrets: Optional[List[Dict[str, Any]]] = None
+    mounts: Optional[List[Dict[str, Any]]] = None
     payload_b64: str
 
 @router.post("/v1/tasks")
@@ -86,8 +91,15 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             image_recipe=req.image_recipe,
             volumes=req.volumes,
             gpu=req.gpu,
+            cpu=req.cpu,
+            memory=req.memory,
+            retries=req.retries,
+            retries_remaining=req.retries,
+            retry_backoff=req.retry_backoff,
+            retry_count=0,
             timeout=req.timeout,
             keep_warm=req.keep_warm,
+            mounts=req.mounts or [],
             payload_b64=req.payload_b64,
             status="QUEUED",
             worker_id=None
@@ -112,8 +124,15 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
         image_recipe=req.image_recipe,
         volumes=req.volumes,
         gpu=req.gpu,
+        cpu=req.cpu,
+        memory=req.memory,
+        retries=req.retries,
+        retries_remaining=req.retries,
+        retry_backoff=req.retry_backoff,
+        retry_count=0,
         timeout=req.timeout,
         keep_warm=req.keep_warm,
+        mounts=req.mounts or [],
         payload_b64=req.payload_b64,
         status="RUNNING",
         worker_id=worker.worker_id,
@@ -136,9 +155,12 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
             "image_recipe": req.image_recipe,
             "volumes": req.volumes,
             "gpu": req.gpu,
+            "cpu": req.cpu,
+            "memory": req.memory,
             "timeout": req.timeout,
             "keep_warm": req.keep_warm,
             "env": resolved_env,
+            "mounts": req.mounts or [],
             "payload_b64": req.payload_b64
         })
 

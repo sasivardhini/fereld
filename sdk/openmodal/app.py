@@ -8,6 +8,8 @@ from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
 from .secret import Secret
+from .mount import Mount
+from .retries import Retries
 from .cron import Cron, Period
 from .cls import RemoteClassWrapper
 from .config import config
@@ -15,22 +17,30 @@ from .config import config
 class App:
     def __init__(self, name: str = "default-app"):
         self.name = name
+        self.registered_functions: Dict[str, RemoteFunction] = {}
+        self.registered_endpoints: Dict[str, dict] = {}
+        self.registered_crons: Dict[str, dict] = {}
 
     def function(
         self,
         image: Union[str, Image] = "python:3.10-slim",
         gpu: Union[bool, str] = False,
+        cpu: Optional[float] = None,
+        memory: Optional[Union[int, str]] = None,
+        retries: Union[int, Retries] = 0,
+        retry_backoff: float = 2.0,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
+        mounts: Optional[List[Mount]] = None,
         schedule: Optional[Union[Cron, Period]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
-        container keep-warm via keep_warm=300 (seconds), and secrets via secrets=[openmodal.Secret...].
+        container keep-warm via keep_warm=300 (seconds), retries, resource limits, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = RemoteFunction(
@@ -38,12 +48,19 @@ class App:
                 fn=fn,
                 image=image,
                 gpu=gpu,
+                cpu=cpu,
+                memory=memory,
+                retries=retries,
+                retry_backoff=retry_backoff,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
                 volumes=volumes,
+                mounts=mounts,
                 name=name
             )
+
+            self.registered_functions[remote_fn.name] = remote_fn
 
             # If scheduled, register with control plane
             if schedule:
@@ -56,25 +73,36 @@ class App:
         self,
         image: Union[str, Image] = "python:3.10-slim",
         gpu: Union[bool, str] = False,
+        cpu: Optional[float] = None,
+        memory: Optional[Union[int, str]] = None,
+        retries: Union[int, Retries] = 0,
+        retry_backoff: float = 2.0,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
-        volumes: Optional[Dict[str, Volume]] = None
+        volumes: Optional[Dict[str, Volume]] = None,
+        mounts: Optional[List[Mount]] = None
     ) -> Callable[[type], RemoteClassWrapper]:
         """
-        Decorator that wraps a Python class for remote stateful execution with @openmodal.enter() lifecycle.
+        Decorator that wraps a Python class for remote stateful execution with @openmodal.enter() and @openmodal.exit() lifecycle.
         """
         def decorator(user_cls: type) -> RemoteClassWrapper:
-            return RemoteClassWrapper(
+            wrapper = RemoteClassWrapper(
                 app=self,
                 user_cls=user_cls,
                 image=image,
                 gpu=gpu,
+                cpu=cpu,
+                memory=memory,
+                retries=retries,
+                retry_backoff=retry_backoff,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
-                volumes=volumes
+                volumes=volumes,
+                mounts=mounts
             )
+            return wrapper
         return decorator
 
     def web_endpoint(
@@ -82,10 +110,15 @@ class App:
         method: str = "POST",
         image: Union[str, Image] = "python:3.10-slim",
         gpu: Union[bool, str] = False,
+        cpu: Optional[float] = None,
+        memory: Optional[Union[int, str]] = None,
+        retries: Union[int, Retries] = 0,
+        retry_backoff: float = 2.0,
         timeout: int = 300,
         keep_warm: int = 0,
         secrets: Optional[List[Secret]] = None,
         volumes: Optional[Dict[str, Volume]] = None,
+        mounts: Optional[List[Mount]] = None,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """
@@ -97,13 +130,19 @@ class App:
                 fn=fn,
                 image=image,
                 gpu=gpu,
+                cpu=cpu,
+                memory=memory,
+                retries=retries,
+                retry_backoff=retry_backoff,
                 timeout=timeout,
                 keep_warm=keep_warm,
                 secrets=secrets,
                 volumes=volumes,
+                mounts=mounts,
                 is_web_endpoint=True,
                 name=name
             )
+            self.registered_functions[remote_fn.name] = remote_fn
             self._register_web_endpoint(remote_fn, method)
             return remote_fn
         return decorator
@@ -133,6 +172,7 @@ class App:
             "timeout": remote_fn.timeout,
             "payload_b64": payload_b64
         }
+        self.registered_crons[remote_fn.name] = body
         try:
             req = urllib.request.Request(
                 cron_url,
@@ -174,6 +214,7 @@ class App:
             "timeout": remote_fn.timeout,
             "payload_b64": payload_b64
         }
+        self.registered_endpoints[remote_fn.name] = body
         try:
             req = urllib.request.Request(
                 endpoint_url,

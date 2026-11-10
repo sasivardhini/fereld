@@ -46,6 +46,22 @@ def init_db():
     except sqlite3.OperationalError:
         pass
     try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN cpu REAL")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN memory TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN retries INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE tasks ADD COLUMN retry_count INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    try:
         cursor.execute("ALTER TABLE web_endpoints ADD COLUMN keep_warm INTEGER DEFAULT 0")
     except sqlite3.OperationalError:
         pass
@@ -140,12 +156,15 @@ class Database:
         cursor.execute("""
         INSERT OR REPLACE INTO tasks (
             task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout, keep_warm,
+            cpu, memory, retries, retry_count,
             status, worker_id, created_at, started_at, completed_at, logs, result_b64, error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task["task_id"], task.get("app_name"), task.get("function_name"), task.get("image"),
             json.dumps(task.get("image_recipe")), json.dumps(task.get("volumes")),
-            gpu_str, task.get("timeout", 300), task.get("keep_warm", 0), task.get("status", "QUEUED"),
+            gpu_str, task.get("timeout", 300), task.get("keep_warm", 0),
+            task.get("cpu"), task.get("memory"), task.get("retries", 0), task.get("retry_count", 0),
+            task.get("status", "QUEUED"),
             task.get("worker_id"), task.get("created_at"), task.get("started_at"),
             task.get("completed_at"), json.dumps(task.get("logs", [])),
             task.get("result_b64"), task.get("error")
@@ -171,6 +190,10 @@ class Database:
                 "gpu": r["gpu"],
                 "timeout": r["timeout"],
                 "keep_warm": r["keep_warm"] if "keep_warm" in r.keys() else 0,
+                "cpu": r["cpu"] if "cpu" in r.keys() else None,
+                "memory": r["memory"] if "memory" in r.keys() else None,
+                "retries": r["retries"] if "retries" in r.keys() else 0,
+                "retry_count": r["retry_count"] if "retry_count" in r.keys() else 0,
                 "status": r["status"],
                 "worker_id": r["worker_id"],
                 "created_at": r["created_at"],

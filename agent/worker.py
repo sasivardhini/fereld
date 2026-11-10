@@ -369,12 +369,6 @@ class OpenModalWorker:
             with open(os.path.join(workdir, "runner.py"), "w") as f:
                 f.write(RUNNER_SCRIPT)
 
-            await ws.send(json.dumps({
-                "type": "LOG",
-                "task_id": task_id,
-                "data": f"📦 [Worker] Booting container with image \033[1m{image}\033[0m...\n"
-            }))
-
             # GPU configuration
             device_requests = []
             if use_gpu and self.specs["gpus"]:
@@ -389,6 +383,42 @@ class OpenModalWorker:
             }
             if task_data.get("env"):
                 container_env.update(task_data["env"])
+
+            # Resource constraints (CPU & Memory)
+            extra_run_kwargs = {}
+            cpu_val = task_data.get("cpu")
+            if cpu_val is not None:
+                try:
+                    extra_run_kwargs["nano_cpus"] = int(float(cpu_val) * 1_000_000_000)
+                except Exception:
+                    pass
+
+            mem_val = task_data.get("memory")
+            if mem_val is not None:
+                try:
+                    mem_str = str(mem_val).lower().strip()
+                    if mem_str.endswith("gi"):
+                        mem_str = mem_str[:-2] + "g"
+                    elif mem_str.endswith("mi"):
+                        mem_str = mem_str[:-2] + "m"
+                    elif mem_str.isdigit():
+                        mem_str = mem_str + "m"
+                    extra_run_kwargs["mem_limit"] = mem_str
+                except Exception:
+                    pass
+
+            res_tags = []
+            if cpu_val:
+                res_tags.append(f"CPU: {cpu_val}")
+            if mem_val:
+                res_tags.append(f"RAM: {mem_val}")
+            res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
+
+            await ws.send(json.dumps({
+                "type": "LOG",
+                "task_id": task_id,
+                "data": f"📦 [Worker] Booting container with image \033[1m{image}\033[0m{res_str}...\n"
+            }))
 
             # Start container: keep alive if keep_warm > 0, else execute runner directly
             def _create_container():
@@ -405,7 +435,8 @@ class OpenModalWorker:
                     extra_hosts={"host.docker.internal": "host-gateway"},
                     device_requests=device_requests,
                     detach=True,
-                    remove=False
+                    remove=False,
+                    **extra_run_kwargs
                 )
 
             container = await loop.run_in_executor(None, _create_container)
@@ -419,6 +450,37 @@ class OpenModalWorker:
                 }
 
         try:
+            # Unpack local code mounts into workspace
+            mounts_cfg = task_data.get("mounts", [])
+            for m in mounts_cfg:
+                remote_path = m.get("remote_path", "/workspace")
+                tar_b64 = m.get("tar_b64")
+                file_count = m.get("file_count", 0)
+                if not tar_b64:
+                    continue
+
+                tar_bytes = base64.b64decode(tar_b64)
+                tar_io = io.BytesIO(tar_bytes)
+
+                if remote_path == "/workspace":
+                    dest_dir = workdir
+                elif remote_path.startswith("/workspace/"):
+                    rel = os.path.relpath(remote_path, "/workspace")
+                    dest_dir = os.path.join(workdir, rel)
+                else:
+                    dest_dir = os.path.join(workdir, remote_path.lstrip("/"))
+
+                os.makedirs(dest_dir, exist_ok=True)
+                import tarfile
+                with tarfile.open(fileobj=tar_io, mode="r:gz") as tar:
+                    tar.extractall(path=dest_dir)
+
+                await ws.send(json.dumps({
+                    "type": "LOG",
+                    "task_id": task_id,
+                    "data": f"📁 [Worker Mount] Mounted {file_count} file(s) into \033[36m{remote_path}\033[0m\n"
+                }))
+
             # Write new payload into workspace
             payload_bytes = base64.b64decode(payload_b64)
             with open(os.path.join(workdir, "payload.pkl"), "wb") as f:

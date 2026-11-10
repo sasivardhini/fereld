@@ -79,9 +79,84 @@ async def run_interactive_shell(image: str, gpu: str):
     except Exception as e:
         print(f"\033[31m[Shell Error]\033[0m {e}")
 
+def deploy_script(script_path: str):
+    import importlib.util
+    abs_path = os.path.abspath(script_path)
+    if not os.path.exists(abs_path):
+        print(f"\033[31m[Deploy Error]\033[0m File not found: {script_path}")
+        sys.exit(1)
+
+    print(f"\033[36m🚀 [OpenModal Deploy]\033[0m Inspecting \033[1m{os.path.basename(abs_path)}\033[0m...")
+
+    # Load module dynamically
+    module_name = f"openmodal_deploy_{os.path.splitext(os.path.basename(abs_path))[0]}"
+    spec = importlib.util.spec_from_file_location(module_name, abs_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+
+    # Add script dir to sys.path
+    script_dir = os.path.dirname(abs_path)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        print(f"\033[31m[Deploy Error]\033[0m Failed executing {script_path}: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+    from .app import App
+    apps = [v for v in module.__dict__.values() if isinstance(v, App)]
+    if not apps:
+        print(f"\033[33m⚠️ No OpenModal App instance found in {script_path}!\033[0m")
+        return
+
+    for app in apps:
+        print(f"\n🎉 \033[1m\033[32mSuccessfully Deployed App:\033[0m \033[1m{app.name}\033[0m")
+        
+        # Endpoints
+        if app.registered_endpoints:
+            print(f"  \033[36m🌐 Web Endpoints ({len(app.registered_endpoints)}):\033[0m")
+            for ep_name, ep_body in app.registered_endpoints.items():
+                url = f"{config.control_plane_url}/web/{app.name}/{ep_name}"
+                method = ep_body.get("method", "POST")
+                print(f"    • {method} \033[4m{url}\033[0m (Scale-to-zero live)")
+        
+        # Crons
+        if app.registered_crons:
+            print(f"  \033[35m⏰ Scheduled Cron Jobs ({len(app.registered_crons)}):\033[0m")
+            for cron_name, cron_body in app.registered_crons.items():
+                stype = cron_body.get("schedule_type")
+                expr = cron_body.get("schedule_expr")
+                desc = f"every {expr}s" if stype == "PERIOD" else f"cron({expr})"
+                print(f"    • {app.name}/{cron_name} -> \033[1m{desc}\033[0m")
+
+        # Functions
+        if app.registered_functions:
+            print(f"  \033[33m⚡ Serverless Functions ({len(app.registered_functions)}):\033[0m")
+            for fn_name, fn_obj in app.registered_functions.items():
+                meta = []
+                if fn_obj.gpu:
+                    meta.append(f"GPU: {fn_obj.gpu}")
+                if fn_obj.cpu:
+                    meta.append(f"CPU: {fn_obj.cpu}")
+                if fn_obj.memory:
+                    meta.append(f"RAM: {fn_obj.memory}")
+                if fn_obj.retries:
+                    meta.append(f"Retries: {fn_obj.retries}")
+                meta_str = f" [{', '.join(meta)}]" if meta else ""
+                print(f"    • {app.name}/{fn_name} (Image: {fn_obj.image if isinstance(fn_obj.image, str) else fn_obj.image.tag}){meta_str}")
+        print()
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
+
+    # openmodal deploy
+    deploy_parser = subparsers.add_parser("deploy", help="Deploy an OpenModal app script permanently to the control plane")
+    deploy_parser.add_argument("script", help="Path to Python script containing OpenModal App (e.g. app.py)")
 
     # openmodal shell
     shell_parser = subparsers.add_parser("shell", help="Launch an interactive terminal shell inside a remote container")
@@ -109,7 +184,10 @@ def main():
 
     args = parser.parse_args()
 
-    if args.command == "shell":
+    if args.command == "deploy":
+        deploy_script(args.script)
+
+    elif args.command == "shell":
         asyncio.run(run_interactive_shell(image=args.image, gpu=args.gpu))
 
     elif args.command == "secret":
@@ -151,3 +229,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

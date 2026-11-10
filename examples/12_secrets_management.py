@@ -65,3 +65,4 @@ if __name__ == "__main__":
     print("\n" + "=" * 65)
     print("✔ Secrets securely injected into container without hardcoding in git!")
     print("=" * 65)
+
