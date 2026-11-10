@@ -1,4 +1,4 @@
-# ⚡ OpenModal v0.6.0
+# ⚡ OpenModal v0.7.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -10,16 +10,18 @@
 ```
 [ Developer Laptop / CI / CLI ]
        │
-       ▼  `python my_script.py` or `openmodal deploy my_script.py`
+       ▼  `openmodal run`, `openmodal deploy`, or `python my_script.py`
 ┌────────────────────────────────────────────────────────┐
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
+│ • Scale-to-Zero Webhooks with optional Bearer Auth     │
 │ • Dispatches tasks & relays real-time log & token streams│
 │ • Automated Task Retries with exponential backoff      │
 │ • Concurrency Queue Buffering when workers are full    │
 │ • Heartbeat monitoring & dead worker task re-routing   │
 │ • SQLite persistence across restarts                   │
+│ • Volume File Manager (ls / put / get / rm)            │
 │ • Automated Cron / Period Background Scheduler         │
 │ • Distributed Key-Value Store & Distributed Queues     │
 │ • Specific GPU Hardware Routing (e.g. 4090, A100, MPS) │
@@ -28,7 +30,7 @@
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │ Worker Node (Customer / User Machine)                  │
-│ • Runs `openmodal-agent` daemon                        │
+│ • Runs `openmodal worker join` daemon                  │
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
 │ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
 │ • Docker resource limits (CPU quotas & Memory ceilings)│
@@ -54,18 +56,21 @@
 On any machine with Docker installed (local Mac, gaming PC, or cloud VM):
 ```bash
 ./run_agent.sh
+# or via CLI:
+openmodal worker join --server http://localhost:8080 --token cluster-secret-token
 ```
 The agent automatically connects outbound to the Control Plane and reports hardware specifications (CPUs, RAM, GPUs). You will see it appear live on the dashboard!
 
 ### Step 3: Run Remote Functions!
 ```bash
 source .venv/bin/activate
-python examples/15_async_spawn.py
+# Ephemeral execution with automatic CLI flag casting:
+openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 ```
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 20)
+## 🌟 Feature Tour & Verified Examples (01 to 22)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -89,6 +94,8 @@ python examples/15_async_spawn.py
 | **Local Code Mounts** | `examples/18_local_mounts.py` | `openmodal.Mount` syncing local code into `/workspace` without rebuilding |
 | **Lifecycle Exit Hooks** | `examples/19_lifecycle_exit.py` | Clean teardown with `@openmodal.exit()` after execution |
 | **Production Deployment** | `examples/20_production_deploy_app.py`| `openmodal deploy my_app.py` for 24/7 web endpoints & crons |
+| **Webhook Bearer Auth** | `examples/21_webhook_auth.py` | `@app.web_endpoint(auth=True)` Bearer token security |
+| **CLI Runner & Entrypoints**| `examples/22_cli_entrypoint.py` | `openmodal run` and `@app.local_entrypoint()` CLI flag casting |
 
 ---
 
@@ -97,22 +104,36 @@ python examples/15_async_spawn.py
 The `openmodal` CLI provides complete developer controls:
 
 ```bash
-# 1. Permanent App Deployment
+# 1. Ephemeral Execution (with type-cast CLI flags)
+openmodal run examples/22_cli_entrypoint.py --count 10 --tag "Batch-1"
+openmodal run examples/22_cli_entrypoint.py::square_compute --num 12
+
+# 2. Permanent App Deployment (24/7 webhooks + crons)
 openmodal deploy examples/20_production_deploy_app.py
 
-# 2. Cluster Status & Live Worker Inspection
+# 3. Live Cluster & Process Telemetry
+openmodal ps
+openmodal logs <task_id> [--follow]
 openmodal status
 
-# 3. Interactive Container Terminal Shell
+# 4. Volume File Management
+openmodal volume put my-weights ./llama3.bin /checkpoints/llama3.bin
+openmodal volume ls my-weights --path /checkpoints
+openmodal volume get my-weights /checkpoints/llama3.bin ./local_llama3.bin
+openmodal volume rm my-weights /checkpoints/llama3.bin
+
+# 5. Interactive Container Terminal Shell
 openmodal shell --image python:3.10-slim
 openmodal shell --gpu apple
 
-# 4. Secrets Management
+# 6. Worker Node Joiner (Run on any machine with Docker)
+openmodal worker join --server http://<ip>:8080 --token cluster-secret-token
+
+# 7. Secrets Management
 openmodal secret set huggingface HF_TOKEN=hf_abc123
 openmodal secret list
 openmodal secret delete huggingface
 ```
-| **Interactive Shell CLI** | `openmodal shell --image=python:3.10-slim` | Live interactive terminal inside remote container |
 
 ---
 
