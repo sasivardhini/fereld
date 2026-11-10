@@ -1,4 +1,4 @@
-# ⚡ OpenModal v0.4.0
+# ⚡ OpenModal v0.6.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -8,14 +8,17 @@
 ## 🏗️ Architecture (Model B: Bring-Your-Own-Compute / BYOC)
 
 ```
-[ Developer Laptop ]
+[ Developer Laptop / CI / CLI ]
        │
-       ▼  `python my_script.py` (via @app.function & .remote() / .remote_gen())
+       ▼  `python my_script.py` or `openmodal deploy my_script.py`
 ┌────────────────────────────────────────────────────────┐
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
 │ • Dispatches tasks & relays real-time log & token streams│
+│ • Automated Task Retries with exponential backoff      │
+│ • Concurrency Queue Buffering when workers are full    │
+│ • Heartbeat monitoring & dead worker task re-routing   │
 │ • SQLite persistence across restarts                   │
 │ • Automated Cron / Period Background Scheduler         │
 │ • Distributed Key-Value Store & Distributed Queues     │
@@ -27,9 +30,11 @@
 │ Worker Node (Customer / User Machine)                  │
 │ • Runs `openmodal-agent` daemon                        │
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
-│ • Fast Container Keep-Warm Pool (0ms warm latency)    │
+│ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
+│ • Docker resource limits (CPU quotas & Memory ceilings)│
+│ • Local directory code mounting (openmodal.Mount)      │
+│ • Interactive PTY container shell (openmodal shell)    │
 │ • S3 / MinIO Shared Volume Synchronization             │
-│ • Executes functions in isolated Docker containers     │
 │ • Streams stdout/stderr & LLM tokens in real time      │
 └────────────────────────────────────────────────────────┘
 ```
@@ -55,12 +60,12 @@ The agent automatically connects outbound to the Control Plane and reports hardw
 ### Step 3: Run Remote Functions!
 ```bash
 source .venv/bin/activate
-python examples/08_token_streaming.py
+python examples/15_async_spawn.py
 ```
 
 ---
 
-## 🌟 Feature Tour & Verified Examples
+## 🌟 Feature Tour & Verified Examples (01 to 20)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -72,12 +77,41 @@ python examples/08_token_streaming.py
 | **Distributed State** | `examples/06_distributed_state.py` | `openmodal.Queue` & `openmodal.Dict` across remote containers |
 | **Stateful Class Models** | `examples/07_class_model_caching.py`| `@app.cls` with `@openmodal.enter()` model weight warm-loading |
 | **LLM Token Streaming** | `examples/08_token_streaming.py` | Generator streaming via `.remote_gen()` over WebSockets |
-| **Container Keep-Warm** | `examples/09_keep_warm.py` | `keep_warm=30` container reuse achieving **0.05s warm latency** |
+| **Container Keep-Warm** | `examples/09_keep_warm.py` | `keep_warm=30` container reuse achieving **0.045s warm latency** |
 | **Specific GPU Routing** | `examples/10_gpu_filtering.py` | Route to specific hardware (`gpu="apple"`, `gpu="4090"`, etc.) |
 | **Shared Cloud Volumes** | `examples/11_shared_cloud_volume.py` | `openmodal.Volume` with automated S3 / MinIO bidirectional sync |
 | **Secret Management** | `examples/12_secrets_management.py` | Encrypted named & inline secrets (`openmodal.Secret`) |
 | **Custom Dockerfile Image**| `examples/13_dockerfile_image.py` | `Image.from_dockerfile("./Dockerfile")` on-disk builds |
 | **Concurrency Queuing** | `examples/14_concurrency_queue_buffering.py` | Automated worker capacity buffering & dispatch |
+| **Async Background Jobs** | `examples/15_async_spawn.py` | Non-blocking `.spawn()` and `call.get()` handles |
+| **Automatic Retries** | `examples/16_automatic_retries.py` | Automatic fault tolerance with exponential backoff on container crashes |
+| **Resource Limits** | `examples/17_resource_constraints.py` | Enforcing Docker `--cpus` quota & `--memory` limits in cgroups |
+| **Local Code Mounts** | `examples/18_local_mounts.py` | `openmodal.Mount` syncing local code into `/workspace` without rebuilding |
+| **Lifecycle Exit Hooks** | `examples/19_lifecycle_exit.py` | Clean teardown with `@openmodal.exit()` after execution |
+| **Production Deployment** | `examples/20_production_deploy_app.py`| `openmodal deploy my_app.py` for 24/7 web endpoints & crons |
+
+---
+
+## 🛠️ CLI Reference
+
+The `openmodal` CLI provides complete developer controls:
+
+```bash
+# 1. Permanent App Deployment
+openmodal deploy examples/20_production_deploy_app.py
+
+# 2. Cluster Status & Live Worker Inspection
+openmodal status
+
+# 3. Interactive Container Terminal Shell
+openmodal shell --image python:3.10-slim
+openmodal shell --gpu apple
+
+# 4. Secrets Management
+openmodal secret set huggingface HF_TOKEN=hf_abc123
+openmodal secret list
+openmodal secret delete huggingface
+```
 | **Interactive Shell CLI** | `openmodal shell --image=python:3.10-slim` | Live interactive terminal inside remote container |
 
 ---
