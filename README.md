@@ -75,6 +75,10 @@ python examples/08_token_streaming.py
 | **Container Keep-Warm** | `examples/09_keep_warm.py` | `keep_warm=30` container reuse achieving **0.05s warm latency** |
 | **Specific GPU Routing** | `examples/10_gpu_filtering.py` | Route to specific hardware (`gpu="apple"`, `gpu="4090"`, etc.) |
 | **Shared Cloud Volumes** | `examples/11_shared_cloud_volume.py` | `openmodal.Volume` with automated S3 / MinIO bidirectional sync |
+| **Secret Management** | `examples/12_secrets_management.py` | Encrypted named & inline secrets (`openmodal.Secret`) |
+| **Custom Dockerfile Image**| `examples/13_dockerfile_image.py` | `Image.from_dockerfile("./Dockerfile")` on-disk builds |
+| **Concurrency Queuing** | `examples/14_concurrency_queue_buffering.py` | Automated worker capacity buffering & dispatch |
+| **Interactive Shell CLI** | `openmodal shell --image=python:3.10-slim` | Live interactive terminal inside remote container |
 
 ---
 
