@@ -1,16 +1,28 @@
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains
 from .scheduler import scheduler
 from .autoscaler import autoscaler
-from .database import init_db
+from .database import init_db, Database
 
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.5.0"
+    version="1.6.0"
 )
+
+# Custom Vanity Domain Routing Middleware
+@app.middleware("http")
+async def custom_domain_middleware(request: Request, call_next):
+    host_header = request.headers.get("host", "").split(":")[0].lower()
+    if host_header and host_header not in ("localhost", "127.0.0.1", "0.0.0.0") and not host_header.startswith("openmodal"):
+        dom = Database.get_custom_domain(host_header)
+        if dom:
+            # Route request to mapped web endpoint if requesting root
+            if request.scope.get("path") in ("/", ""):
+                request.scope["path"] = f"/web/{dom['app_name']}/{dom['endpoint_name']}"
+    return await call_next(request)
 
 # Enable CORS for dashboard and external clients
 app.add_middleware(
@@ -41,6 +53,9 @@ app.include_router(artifacts.router)
 app.include_router(cluster_ha.router)
 app.include_router(billing.router)
 app.include_router(openai.router)
+app.include_router(sandboxes.router)
+app.include_router(lora.router)
+app.include_router(domains.router)
 
 @app.on_event("startup")
 async def startup_services():
@@ -49,13 +64,15 @@ async def startup_services():
     autoscaler.start()
     banner = """
     ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ OpenModal Control Plane v1.5.0 - Online & Ready           ║
+    ║       ⚡ OpenModal Control Plane v1.6.0 - Online & Ready           ║
     ║                                                                    ║
     ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
     ║   • API Documentation: http://localhost:8080/docs                   ║
+    ║   • OpenAI Gateway:   http://localhost:8080/v1/chat/completions    ║
+    ║   • Sandboxes API:    http://localhost:8080/v1/sandboxes           ║
+    ║   • LoRA Adapters:    http://localhost:8080/v1/lora                ║
+    ║   • Custom Domains:   http://localhost:8080/v1/domains             ║
     ║   • Scale-to-Zero:    http://localhost:8080/web/{app}/{fn}        ║
-    ║   • Distributed State: http://localhost:8080/v1/stores/{dict|queue}║
-    ║   • Worker Gateway:   ws://localhost:8080/ws/worker                ║
     ║   • Storage:          Persistent SQLite (openmodal.db)             ║
     ╚════════════════════════════════════════════════════════════════════╝
     """

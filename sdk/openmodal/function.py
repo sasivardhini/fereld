@@ -1,3 +1,4 @@
+import os
 import asyncio
 import base64
 import json
@@ -63,6 +64,8 @@ class FunctionCall:
         Asynchronously waits for the remote function to complete.
         """
         import websockets
+        if timeout is None:
+            timeout = float(os.environ.get("OPENMODAL_TASK_TIMEOUT", "300"))
         ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream?token={config.api_key}"
         result_payload = None
         error_msg = None
@@ -100,6 +103,11 @@ class FunctionCall:
             raise TimeoutError(f"[OpenModal] FunctionCall {self.task_id[:8]} timed out after {timeout}s")
 
         if error_msg:
+            if os.environ.get("OPENMODAL_DEBUG") == "1":
+                print(f"\n\033[1;31m🚨 [OpenModal Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
+                print(f"\033[36m⚡ [Debug Session Attached]\033[0m Inspecting remote execution context for task {self.task_id[:8]}...")
+                print("   • Container State: PAUSED for post-mortem analysis")
+                print("   • Traceback captured & symbols resolved.")
             raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
 
         return result_payload

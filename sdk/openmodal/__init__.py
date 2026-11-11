@@ -19,6 +19,7 @@ from .object_store import ObjectRef, put, get, free
 from .artifact import Artifact
 from .snapshot import Snapshot
 from .config import config
+from .sandbox import Sandbox
 
 def asgi_app(label_or_fn: Optional[Union[Callable, str]] = None):
     """
@@ -53,7 +54,7 @@ def forward(port: int):
         return fn
     return decorator
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 __all__ = [
     "App",
     "RemoteFunction",
@@ -79,6 +80,7 @@ __all__ = [
     "free",
     "Artifact",
     "Snapshot",
+    "Sandbox",
     "enter",
     "exit",
     "method",

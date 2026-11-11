@@ -312,6 +312,48 @@ class App:
         except Exception:
             pass
 
+    def lora(
+        self,
+        base_model: str,
+        adapter_name: str,
+        path: str = "",
+        config: Optional[dict] = None
+    ) -> Callable[[Callable], RemoteFunction]:
+        """
+        Decorator that registers a dynamic LoRA adapter on top of a cached base foundation model.
+        Allows instant per-request multi-tenant LoRA adapter switching without reloading base weights.
+        """
+        def decorator(fn: Callable) -> RemoteFunction:
+            remote_fn = self.function(name=fn.__name__)(fn)
+            self._register_lora(base_model, adapter_name, path=path, adapter_config=config or {})
+            return remote_fn
+        return decorator
+
+    def _register_lora(self, base_model: str, adapter_name: str, path: str = "", adapter_config: dict = None):
+        lora_url = f"{config.control_plane_url}/v1/lora/register"
+        body = json.dumps({
+            "adapter_id": adapter_name,
+            "base_model": base_model,
+            "app_name": self.name,
+            "adapter_path": path,
+            "config_json": json.dumps(adapter_config or {})
+        }).encode("utf-8")
+        try:
+            req = urllib.request.Request(
+                lora_url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {config.api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "OpenModal-SDK"
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                print(f"\033[32m✔ [LoRA Adapter Registered]\033[0m \033[1m{adapter_name}\033[0m -> Base: \033[36m{base_model}\033[0m")
+        except Exception:
+            pass
+
     def _register_cron_job(self, remote_fn: RemoteFunction, schedule: Union[Cron, Period]):
         cron_url = f"{config.control_plane_url}/v1/cron/register"
         payload_bytes = cloudpickle.dumps({

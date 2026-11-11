@@ -1,21 +1,13 @@
 import os
 import shutil
 import time
-from fastapi import APIRouter, HTTPException, Header, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Depends
 from fastapi.responses import FileResponse
-from typing import Optional, List, Dict, Any
+from ..auth import verify_api_key, require_role
 
 router = APIRouter()
 
-API_KEY = "dev-secret-key"
 VOLUMES_DIR = "/tmp/openmodal_volumes"
-
-def _verify_auth(authorization: Optional[str]):
-    token = ""
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ")[1]
-    if token != API_KEY and token != "cluster-secret-token":
-        raise HTTPException(status_code=401, detail="Unauthorized")
 
 def _get_vol_path(vol_name: str, subpath: str = "") -> str:
     base = os.path.abspath(os.path.join(VOLUMES_DIR, vol_name))
@@ -27,8 +19,7 @@ def _get_vol_path(vol_name: str, subpath: str = "") -> str:
     return target
 
 @router.get("/v1/volumes/{name}/ls")
-async def list_volume_files(name: str, path: str = "", authorization: Optional[str] = Header(None)):
-    _verify_auth(authorization)
+async def list_volume_files(name: str, path: str = "", auth: dict = Depends(require_role("read_only"))):
     target_dir = _get_vol_path(name, path)
     if not os.path.exists(target_dir):
         return {"volume": name, "path": path, "files": []}
@@ -57,9 +48,8 @@ async def upload_volume_file(
     name: str,
     request: Request,
     path: str = Query(...),
-    authorization: Optional[str] = Header(None)
+    auth: dict = Depends(verify_api_key)
 ):
-    _verify_auth(authorization)
     target_file = _get_vol_path(name, path)
     os.makedirs(os.path.dirname(target_file), exist_ok=True)
 
@@ -77,16 +67,14 @@ async def upload_volume_file(
         raise HTTPException(status_code=500, detail=f"Failed to write file to volume: {e}")
 
 @router.get("/v1/volumes/{name}/download")
-async def download_volume_file(name: str, path: str = Query(...), authorization: Optional[str] = Header(None)):
-    _verify_auth(authorization)
+async def download_volume_file(name: str, path: str = Query(...), auth: dict = Depends(require_role("read_only"))):
     target_file = _get_vol_path(name, path)
     if not os.path.exists(target_file) or os.path.isdir(target_file):
         raise HTTPException(status_code=404, detail=f"File not found on volume '{name}': {path}")
     return FileResponse(target_file, filename=os.path.basename(target_file))
 
 @router.delete("/v1/volumes/{name}/file")
-async def delete_volume_file(name: str, path: str = Query(...), authorization: Optional[str] = Header(None)):
-    _verify_auth(authorization)
+async def delete_volume_file(name: str, path: str = Query(...), auth: dict = Depends(verify_api_key)):
     target = _get_vol_path(name, path)
     if not os.path.exists(target):
         raise HTTPException(status_code=404, detail="File or directory not found")

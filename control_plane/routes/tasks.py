@@ -1,15 +1,14 @@
 import asyncio
 import uuid
 import time
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Header, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, Query
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
+from ..auth import verify_api_key, require_role, verify_ws_token
 
 router = APIRouter()
-
-API_KEY = "dev-secret-key"
 
 class TaskCreateRequest(BaseModel):
     app_name: str
@@ -33,19 +32,7 @@ class TaskCreateRequest(BaseModel):
     payload_b64: str
 
 @router.post("/v1/tasks")
-async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Header(None)):
-    token = ""
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ")[1]
-    elif authorization:
-        token = authorization
-
-    key_info = Database.validate_token(token)
-    if not key_info and token != API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid API Key")
-    if key_info and key_info.get("role") == "read_only":
-        raise HTTPException(status_code=403, detail="Forbidden: Read-only tokens cannot execute tasks")
-
+async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_api_key)):
     # Resolve Secrets
     resolved_env = {}
     if req.secrets:
@@ -238,7 +225,7 @@ async def create_task(req: TaskCreateRequest, authorization: Optional[str] = Hea
     }
 
 @router.get("/api/ps")
-async def get_active_tasks():
+async def get_active_tasks(auth: dict = Depends(require_role("read_only"))):
     active = []
     now = time.time()
     for t in state.tasks.values():
@@ -287,7 +274,7 @@ def _find_task(task_id: str) -> Optional[TaskRecord]:
     return None
 
 @router.get("/v1/tasks/{task_id}/logs")
-async def get_task_logs(task_id: str):
+async def get_task_logs(task_id: str, auth: dict = Depends(require_role("read_only"))):
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -299,7 +286,7 @@ async def get_task_logs(task_id: str):
     }
 
 @router.post("/v1/tasks/{task_id}/cancel")
-async def cancel_task(task_id: str, authorization: Optional[str] = Header(None)):
+async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -345,7 +332,7 @@ async def cancel_task(task_id: str, authorization: Optional[str] = Header(None))
     return {"status": "canceled", "task_id": task.task_id}
 
 @router.get("/v1/tasks/{task_id}")
-async def get_task(task_id: str):
+async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))):
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -353,7 +340,7 @@ async def get_task(task_id: str):
 
 @router.websocket("/v1/tasks/{task_id}/stream")
 async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
-    if token != API_KEY:
+    if not verify_ws_token(token, required_role="read_only"):
         await websocket.close(code=4001, reason="Unauthorized")
         return
 

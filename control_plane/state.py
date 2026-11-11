@@ -79,9 +79,27 @@ class SystemState:
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
         self.task_wait_events: Dict[str, asyncio.Event] = {}
         self.task_yield_queues: Dict[str, asyncio.Queue] = {}
+        self.sandbox_wait_events: Dict[str, asyncio.Event] = {}
+        self.sandbox_responses: Dict[str, Any] = {}
         self.pending_queue: List[str] = []
         self.lock = asyncio.Lock()
         self._load_from_db()
+
+    def set_sandbox_response(self, req_id: str, data: Any):
+        self.sandbox_responses[req_id] = data
+        if req_id in self.sandbox_wait_events:
+            self.sandbox_wait_events[req_id].set()
+
+    async def await_sandbox_response(self, req_id: str, timeout: float = 30.0) -> Optional[Any]:
+        ev = asyncio.Event()
+        self.sandbox_wait_events[req_id] = ev
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=timeout)
+            return self.sandbox_responses.pop(req_id, None)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.sandbox_wait_events.pop(req_id, None)
 
     def _load_from_db(self):
         """Restore past tasks and registered endpoints from SQLite."""

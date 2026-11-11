@@ -2,14 +2,13 @@ import json
 import time
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
+from ..auth import verify_cluster_token
 
 router = APIRouter()
 
-CLUSTER_TOKEN = "cluster-secret-token"  # In production, match with user account
-
 @router.websocket("/ws/worker")
 async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
-    if token != CLUSTER_TOKEN:
+    if not verify_cluster_token(token):
         await websocket.close(code=4001, reason="Unauthorized cluster token")
         return
 
@@ -83,6 +82,11 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             elif msg_type == "TASK_FAILED":
                 error_text = data.get("error", "Execution failed")
                 await state.notify_task_failed(task_id, error_text)
+
+            elif msg_type == "SANDBOX_RESPONSE":
+                req_id = data.get("request_id")
+                if req_id:
+                    state.set_sandbox_response(req_id, data)
 
     except WebSocketDisconnect:
         if worker_id:

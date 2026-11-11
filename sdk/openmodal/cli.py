@@ -771,6 +771,53 @@ def llm_list():
     print("=" * 70)
     print("Point OpenAI SDK to: \033[32mbase_url='http://localhost:8080/v1'\033[0m\n")
 
+def sandbox_list(app_name: Optional[str] = None):
+    url = f"/v1/sandboxes?app_name={app_name}" if app_name else "/v1/sandboxes"
+    res = api_request(url)
+    sandboxes = res.get("sandboxes", []) if res else []
+    print(f"\n📦 \033[1mOpenModal Active Sandboxes ({len(sandboxes)})\033[0m")
+    print(f"{'SANDBOX ID':<20} {'APP':<20} {'IMAGE':<25} {'STATUS':<12} {'WORKER'}")
+    print("-" * 85)
+    for s in sandboxes:
+        st_color = "\033[32m" if s.get("status") == "RUNNING" else "\033[31m"
+        print(f"\033[36m{s['sandbox_id']:<20}\033[0m {s.get('app_name', '-'):<20} {s.get('image', '-'):<25} {st_color}{s.get('status', 'RUNNING'):<12}\033[0m {s.get('worker_id', '-')[:8]}")
+    print("=" * 85 + "\n")
+
+def lora_list():
+    res = api_request("/v1/lora")
+    loras = res.get("adapters", []) if res else []
+    print(f"\n🎯 \033[1mOpenModal Dynamic LoRA Adapters ({len(loras)})\033[0m")
+    print(f"{'ADAPTER ID':<25} {'BASE MODEL':<35} {'APP'}")
+    print("-" * 75)
+    for l in loras:
+        print(f"\033[36m{l['adapter_id']:<25}\033[0m {l.get('base_model', '-'):<35} {l.get('app_name', '-')}")
+    print("=" * 75 + "\n")
+
+def domain_list():
+    res = api_request("/v1/domains")
+    domains = res.get("domains", []) if res else []
+    print(f"\n🌍 \033[1mOpenModal Custom Vanity Domains ({len(domains)})\033[0m")
+    print(f"{'DOMAIN':<30} {'TARGET ENDPOINT':<30} {'SSL / TLS STATUS'}")
+    print("-" * 75)
+    for d in domains:
+        print(f"\033[36m{d['domain']:<30}\033[0m {d.get('app_name')}/{d.get('endpoint_name'):<20} \033[32m🔒 {d.get('ssl_status', 'ACTIVE')}\033[0m")
+    print("=" * 75 + "\n")
+
+def domain_add(domain: str, app_name: str, endpoint_name: str):
+    res = api_request("/v1/domains", method="POST", data={"domain": domain, "app_name": app_name, "endpoint_name": endpoint_name})
+    if res and res.get("status") == "CONNECTED":
+        print(f"\033[32m✔ Domain {domain} connected successfully!\033[0m Routing to \033[1m{app_name}/{endpoint_name}\033[0m with automatic TLS.")
+
+def domain_remove(domain: str):
+    res = api_request(f"/v1/domains/{domain}", method="DELETE")
+    if res and res.get("status") == "DELETED":
+        print(f"\033[32m✔ Domain {domain} removed.\033[0m")
+
+def run_debug(target: str, unknown_args: list):
+    os.environ["OPENMODAL_DEBUG"] = "1"
+    print(f"\033[36m⚡ [OpenModal Post-Mortem Debugger]\033[0m Enabled. Running \033[1m{target}\033[0m...")
+    run_script(target, unknown_args)
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -952,6 +999,32 @@ def main():
     llm_sub = llm_parser.add_subparsers(dest="llm_cmd")
     llm_sub.add_parser("list", help="List registered LLM models")
 
+    # openmodal sandbox
+    sb_parser = subparsers.add_parser("sandbox", help="Manage programmatic agentic sandboxes")
+    sb_sub = sb_parser.add_subparsers(dest="sandbox_cmd")
+    sb_list_p = sb_sub.add_parser("list", help="List active sandboxes")
+    sb_list_p.add_argument("--app", default=None, help="Filter by application name")
+
+    # openmodal lora
+    lora_parser = subparsers.add_parser("lora", help="Manage dynamic LoRA adapters")
+    lora_sub = lora_parser.add_subparsers(dest="lora_cmd")
+    lora_sub.add_parser("list", help="List registered LoRA adapters")
+
+    # openmodal domain
+    dom_parser = subparsers.add_parser("domain", help="Manage custom vanity domains and automated TLS")
+    dom_sub = dom_parser.add_subparsers(dest="domain_cmd")
+    dom_sub.add_parser("list", help="List custom domains")
+    dom_add_p = dom_sub.add_parser("add", help="Connect custom vanity domain")
+    dom_add_p.add_argument("domain", help="Domain name (e.g. api.mycompany.com)")
+    dom_add_p.add_argument("--app", required=True, help="Target application name")
+    dom_add_p.add_argument("--endpoint", required=True, help="Target function or ASGI app")
+    dom_rm_p = dom_sub.add_parser("remove", help="Disconnect custom domain")
+    dom_rm_p.add_argument("domain", help="Domain name to remove")
+
+    # openmodal debug
+    debug_parser = subparsers.add_parser("debug", help="Run script with interactive remote post-mortem debugger")
+    debug_parser.add_argument("target", help="Script to debug (e.g. app.py)")
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
@@ -1038,6 +1111,31 @@ def main():
             llm_list()
         else:
             llm_parser.print_help()
+
+    elif args.command == "sandbox":
+        if args.sandbox_cmd == "list":
+            sandbox_list(args.app)
+        else:
+            sb_parser.print_help()
+
+    elif args.command == "lora":
+        if args.lora_cmd == "list":
+            lora_list()
+        else:
+            lora_parser.print_help()
+
+    elif args.command == "domain":
+        if args.domain_cmd == "list":
+            domain_list()
+        elif args.domain_cmd == "add":
+            domain_add(args.domain, args.app, args.endpoint)
+        elif args.domain_cmd == "remove":
+            domain_remove(args.domain)
+        else:
+            dom_parser.print_help()
+
+    elif args.command == "debug":
+        run_debug(args.target, unknown)
 
     elif args.command == "run":
         run_script(args.target, unknown)

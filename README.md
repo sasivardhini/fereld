@@ -1,4 +1,4 @@
-# ⚡ OpenModal v1.5.0
+# ⚡ OpenModal v1.6.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -8,11 +8,15 @@
 ## 🏗️ Architecture (Model B: Bring-Your-Own-Compute / BYOC)
 
 ```
-[ Developer Laptop / CI / CLI / OpenAI SDK / LangChain / Cursor ]
+[ Developer Laptop / CI / CLI / OpenAI SDK / LangChain / Cursor / AI Agents ]
        │
-       ▼  `openmodal run`, `openmodal deploy`, or `POST /v1/chat/completions`
+       ▼  `openmodal run`, `openmodal deploy`, `openmodal.Sandbox`, or `POST /v1/chat/completions`
 ┌────────────────────────────────────────────────────────┐
 │ Control Plane (FastAPI + WebSocket Gateway)            │
+│ • Programmatic Agentic Sandboxes (openmodal.Sandbox)   │
+│ • Multi-Tenant Dynamic LoRA Swapping (@app.lora)       │
+│ • Custom Vanity Domains & Automated TLS Host Routing   │
+│ • Interactive Remote Post-Mortem Debugger Session      │
 │ • Drop-in OpenAI-Compatible Gateway (/v1/chat/completions)│
 │ • Automated Metered Billing & Stripe Credit Wallet     │
 │ • Continuous Batching vLLM Inference Hub (@app.llm)    │
@@ -87,7 +91,7 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 48)
+## 🌟 Feature Tour & Verified Examples (01 to 53)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -139,6 +143,11 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Metered Billing & Stripe** | `examples/46_metered_billing_wallet.py`| Multi-tenant wallets, Stripe webhooks, and 402 gate |
 | **Continuous Batching LLM**| `examples/47_vllm_continuous_batching.py`| `@app.llm(engine="vllm")` high-throughput model serving |
 | **K8s Operator & Helm** | `examples/48_k8s_operator.py` | Custom Resource Definitions (CRDs) and Helm deployment |
+| **Agentic Sandboxes** | `examples/49_programmatic_sandboxes.py`| Programmatic container creation (`openmodal.Sandbox.create`) |
+| **Dynamic LoRA Swapping** | `examples/50_dynamic_lora_swapping.py`| Hot-swapping dynamic LoRA weights on top of base model |
+| **Post-Mortem Debugger** | `examples/51_remote_debugger.py` | Interactive remote container exception inspection |
+| **Vanity Domains & TLS** | `examples/52_custom_domains_ssl.py` | Custom domain SNI routing & automated ACME TLS certificates |
+| **Dashboard DAG Graph & Web Shell**| `examples/53_dashboard_dag_terminal.py`| Visual workflow step graph & in-browser interactive terminal |
 
 ---
 
@@ -214,6 +223,20 @@ openmodal billing topup 50.00 --org default-org
 
 # 15. OpenAI-Compatible Model Serving Engines
 openmodal llm list
+
+# 16. Programmatic Agentic Sandboxes
+openmodal sandbox list
+
+# 17. Dynamic LoRA Adapters
+openmodal lora list
+
+# 18. Custom Vanity Domains & TLS
+openmodal domain list
+openmodal domain add api.company.com --app my-app --endpoint api_fn
+openmodal domain remove api.company.com
+
+# 19. Interactive Remote Post-Mortem Debugger
+openmodal debug examples/51_remote_debugger.py
 ```
 
 ---
@@ -472,6 +495,45 @@ helm install openmodal ./deploy/k8s/helm -n openmodal-system --create-namespace
 
 # Apply Custom Resource Definitions (CRDs):
 kubectl apply -f deploy/k8s/crds/openmodal_crd.yaml
+```
+
+### 19. Programmatic Agentic Sandboxes (`openmodal.Sandbox`)
+```python
+# Programmatic container execution for AI agents (Claude Computer Use, AutoGen, CrewAI):
+with openmodal.Sandbox.create(image="python:3.10-slim", cpu=2.0, memory="4GiB") as sb:
+    proc = sb.exec("python", "-c", "import sys; print('Output from agent!')")
+    print(proc.stdout.read())  # "Output from agent!"
+    assert proc.wait() == 0
+# Sandbox automatically terminated and cleaned up!
+```
+
+### 20. Multi-Tenant Dynamic LoRA Adapter Swapping (`@app.lora`)
+```python
+# Dynamic LoRA adapter hot-swapping on top of cached base model with zero weight reloading:
+@app.lora(base_model="meta-llama/Meta-Llama-3-8B-Instruct", adapter_name="finance-lora-v1")
+def serve_finance(prompt: str):
+    ...
+
+# Client requests can specify lora_adapter in OpenAI API calls:
+# POST /v1/chat/completions {"model": "meta-llama/Meta-Llama-3-8B-Instruct", "lora_adapter": "finance-lora-v1", ...}
+```
+
+### 21. Interactive Remote Post-Mortem Debugger (`openmodal debug`)
+```bash
+# Run remote script with post-mortem debug hook:
+openmodal debug examples/51_remote_debugger.py
+
+# When an unhandled exception occurs in a remote container, OpenModal pauses
+# the failing container and attaches an interactive remote session to your terminal.
+```
+
+### 22. Custom Vanity Domains & Automated Let's Encrypt TLS
+```bash
+# Map custom subdomain directly to scale-to-zero function or ASGI app:
+openmodal domain add api.mycompany.com --app my-app --endpoint api_handler
+
+# Automatic ACME HTTP-01 challenge response & TLS provisioning:
+# curl https://api.mycompany.com/ -> routes directly to container!
 ```
 
 ---

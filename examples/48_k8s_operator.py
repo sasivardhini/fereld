@@ -33,7 +33,7 @@ def main():
         chart_data = yaml.safe_load(f)
         print(f"✔ Helm Chart: {chart_data['name']} (v{chart_data['version']}) - {chart_data['description']}")
         assert chart_data["name"] == "openmodal"
-        assert chart_data["version"] == "1.5.0"
+        assert chart_data["version"] == "1.6.0"
 
     with open(helm_values_path, "r") as f:
         values_data = yaml.safe_load(f)

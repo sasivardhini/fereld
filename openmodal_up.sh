@@ -19,7 +19,7 @@ echo "🚀 Starting OpenModal Unified Serverless Platform..."
 
 # 1. Start Control Plane
 source "$DIR/.venv/bin/activate"
-nohup python -m uvicorn control_plane.main:app --host 0.0.0.0 --port 8080 > "$DIR/logs/control_plane.log" 2>&1 &
+nohup python -m uvicorn control_plane.main:app --host "${OPENMODAL_HOST:-127.0.0.1}" --port 8080 > "$DIR/logs/control_plane.log" 2>&1 &
 CP_PID=$!
 
 # Wait for control plane to come online
@@ -34,7 +34,7 @@ for i in {1..30}; do
 done
 
 # 2. Start Worker Agent
-nohup python agent/worker.py --server http://localhost:8080 --token cluster-secret-token > "$DIR/logs/agent.log" 2>&1 &
+nohup python agent/worker.py --server http://localhost:8080 --token "${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}" > "$DIR/logs/agent.log" 2>&1 &
 WORKER_PID=$!
 
 echo "$CP_PID $WORKER_PID" > "$PID_FILE"

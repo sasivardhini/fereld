@@ -6,7 +6,7 @@ controlPlane:
   replicaCount: 2
   image:
     repository: "openmodal/control-plane"
-    tag: "1.5.0"
+    tag: "1.6.0"
     pullPolicy: "IfNotPresent"
   service:
     type: ClusterIP
@@ -34,7 +34,7 @@ workerDaemonSet:
   enabled: true
   image:
     repository: "openmodal/worker-agent"
-    tag: "1.5.0"
+    tag: "1.6.0"
   resources:
     limits:
       nvidia.com/gpu: 1

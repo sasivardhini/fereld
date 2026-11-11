@@ -1,8 +1,12 @@
+import hmac
+import hashlib
+import json
 import time
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
+from ..config import STRIPE_WEBHOOK_SECRET
 from ..database import Database
 from ..auth import verify_api_key
 
@@ -45,14 +49,52 @@ async def list_transactions(org_id: str = "default-org", limit: int = 50, auth=D
         "transactions": txs
     }
 
+def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> None:
+    """Verifies Stripe-Signature HMAC-SHA256 header when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured."""
+    if not sig_header:
+        raise HTTPException(status_code=401, detail="Missing Stripe-Signature header")
+
+    timestamp = None
+    v1_sigs: List[str] = []
+    for part in sig_header.split(","):
+        if "=" not in part:
+            continue
+        k, v = part.strip().split("=", 1)
+        if k == "t":
+            timestamp = v
+        elif k == "v1":
+            v1_sigs.append(v)
+
+    if not timestamp or not v1_sigs:
+        raise HTTPException(status_code=401, detail="Malformed Stripe-Signature header")
+
+    try:
+        ts_int = int(timestamp)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid Stripe-Signature timestamp")
+
+    if abs(time.time() - ts_int) > 300:
+        raise HTTPException(status_code=401, detail="Expired Stripe-Signature timestamp")
+
+    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+    expected_sig = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected_sig, s) for s in v1_sigs):
+        raise HTTPException(status_code=401, detail="Invalid Stripe-Signature")
+
+
 @router.post("/webhook/stripe")
 async def stripe_webhook(request: Request):
     """
     Stripe-compatible webhook handler for automated credit recharging.
     Parses checkout.session.completed or charge.succeeded and adds credits.
+    Verifies Stripe-Signature HMAC when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured.
     """
+    raw_body = await request.body()
+    if STRIPE_WEBHOOK_SECRET:
+        _verify_stripe_signature(raw_body, request.headers.get("Stripe-Signature", ""), STRIPE_WEBHOOK_SECRET)
+
     try:
-        body = await request.json()
+        body = json.loads(raw_body.decode("utf-8"))
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 

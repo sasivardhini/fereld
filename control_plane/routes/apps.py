@@ -1,28 +1,14 @@
-from fastapi import APIRouter, HTTPException, Header
-from typing import Optional, List, Dict, Any
+from fastapi import APIRouter, Depends
+from typing import Dict, Any
 from ..state import state
 from ..database import Database
 from ..scheduler import scheduler
+from ..auth import require_role
 
 router = APIRouter()
 
-API_KEY = "dev-secret-key"
-
-def _verify_auth(authorization: Optional[str], require_admin: bool = False):
-    token = ""
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ")[1]
-    elif authorization:
-        token = authorization
-    key_info = Database.validate_token(token)
-    if not key_info and token != API_KEY and token != "cluster-secret-token":
-        raise HTTPException(status_code=401, detail="Unauthorized")
-    if require_admin and key_info and key_info.get("role") not in ("admin", None):
-        raise HTTPException(status_code=403, detail="Forbidden: Admin role required")
-
 @router.get("/v1/apps")
-async def list_apps(authorization: Optional[str] = Header(None)):
-    _verify_auth(authorization, require_admin=False)
+async def list_apps(auth: dict = Depends(require_role("read_only"))):
     apps_map: Dict[str, Dict[str, Any]] = {}
 
     # Scan web endpoints
@@ -46,8 +32,7 @@ async def list_apps(authorization: Optional[str] = Header(None)):
 
 @router.post("/v1/apps/{app_name}/stop")
 @router.delete("/v1/apps/{app_name}")
-async def stop_app(app_name: str, authorization: Optional[str] = Header(None)):
-    _verify_auth(authorization, require_admin=True)
+async def stop_app(app_name: str, auth: dict = Depends(require_role("admin"))):
     
     # 1. Remove active endpoints from memory
     removed_endpoints = []

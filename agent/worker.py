@@ -222,6 +222,8 @@ class OpenModalWorker:
         self.active_shells: Dict[str, Dict[str, Any]] = {}
         # Active task containers: task_id -> container
         self.active_tasks: Dict[str, Any] = {}
+        # Active sandboxes: sandbox_id -> container
+        self.active_sandboxes: Dict[str, Any] = {}
 
     @property
     def ws_url(self) -> str:
@@ -317,6 +319,12 @@ class OpenModalWorker:
                                         item["container"].remove(force=True)
                                     except Exception:
                                         pass
+                            elif msg_type == "CREATE_SANDBOX":
+                                asyncio.create_task(self._create_sandbox(ws, msg))
+                            elif msg_type == "EXEC_SANDBOX":
+                                asyncio.create_task(self._exec_sandbox(ws, msg))
+                            elif msg_type == "TERMINATE_SANDBOX":
+                                asyncio.create_task(self._terminate_sandbox(ws, msg))
                     finally:
                         heartbeat_task.cancel()
 
@@ -356,7 +364,53 @@ class OpenModalWorker:
                     shutil.rmtree(item["workdir"], ignore_errors=True)
                     del self.warm_pool[pool_key]
 
-    async def _execute_task(self, ws, task_data: dict):
+    @staticmethod
+    def _build_resource_kwargs(cpu_val, mem_val) -> dict:
+        """Converts CPU and memory limits into Docker container run keyword arguments."""
+        extra_run_kwargs = {}
+        if cpu_val is not None:
+            try:
+                extra_run_kwargs["nano_cpus"] = int(float(cpu_val) * 1_000_000_000)
+            except Exception:
+                pass
+
+        if mem_val is not None:
+            try:
+                mem_str = str(mem_val).lower().strip()
+                import re
+                m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$", mem_str)
+                if m:
+                    val, unit = m.group(1), m.group(2)
+                    if not unit or unit in ("m", "mb", "mi", "mib"):
+                        mem_str = f"{int(float(val))}m"
+                    elif unit in ("g", "gb", "gi", "gib"):
+                        mem_str = f"{int(float(val))}g"
+                    elif unit in ("k", "kb", "ki", "kib"):
+                        mem_str = f"{int(float(val))}k"
+                extra_run_kwargs["mem_limit"] = mem_str
+            except Exception:
+                pass
+        return extra_run_kwargs
+
+    def _refresh_docker_if_needed(self, err: Exception):
+        """Reinitializes Docker client if a socket or HTTP connection drop occurred."""
+        err_str = f"{type(err).__name__}: {err}".lower()
+        if any(k in err_str for k in ("connection", "remotedisconnected", "protocol", "socket", "broken pipe", "filenotfounderror")):
+            try:
+                self.docker_client = docker.from_env()
+                print("🔄 [Worker] Refreshed Docker client connection after transient socket error.")
+            except Exception as re_err:
+                print(f"⚠️  [Worker] Failed to refresh Docker client: {re_err}")
+
+    def _container_server_url(self) -> str:
+        """Translates loopback control plane URLs for container-to-host networking."""
+        c_server_url = self.server_url
+        if "localhost" in c_server_url or "127.0.0.1" in c_server_url:
+            c_server_url = c_server_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+        return c_server_url
+
+    async def _prepare_task_container(self, ws, task_data: dict, loop, ctx: dict):
+        """Builds custom images, syncs volumes, unpacks mounts, and obtains/boots the task container."""
         task_id = task_data["task_id"]
         app_name = task_data.get("app_name", "default")
         function_name = task_data.get("function_name", "default")
@@ -367,13 +421,7 @@ class OpenModalWorker:
         keep_warm = task_data.get("keep_warm", 0)
         payload_b64 = task_data["payload_b64"]
 
-        print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
-
-        loop = asyncio.get_running_loop()
-
-        c_server_url = self.server_url
-        if "localhost" in c_server_url or "127.0.0.1" in c_server_url:
-            c_server_url = c_server_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+        c_server_url = self._container_server_url()
 
         # 1. Custom Image Build / Cache Check
         if image_recipe and "dockerfile" in image_recipe:
@@ -407,11 +455,11 @@ class OpenModalWorker:
                         current_tag = base_build_tag
                         for idx, bf in enumerate(build_functions):
                             bf_name = bf.get("name", "build_fn")
-                            payload_b64 = bf.get("payload_b64", "")
+                            bf_payload_b64 = bf.get("payload_b64", "")
                             stage_workdir = f"/tmp/openmodal_bf_{uuid.uuid4().hex[:8]}"
                             os.makedirs(stage_workdir, exist_ok=True)
                             try:
-                                payload_bytes = base64.b64decode(payload_b64)
+                                payload_bytes = base64.b64decode(bf_payload_b64)
                                 with open(os.path.join(stage_workdir, "bf_payload.pkl"), "wb") as f:
                                     f.write(payload_bytes)
 
@@ -505,6 +553,7 @@ fn(*args, **kwargs)
                 workdir = os.path.abspath(f"/tmp/openmodal_runs/{task_id}")
 
             os.makedirs(workdir, exist_ok=True)
+            ctx["workdir"] = workdir
             volume_mounts[workdir] = {"bind": "/workspace", "mode": "rw"}
 
             # Inject cloudpickle runtime into container workspace
@@ -516,6 +565,11 @@ fn(*args, **kwargs)
             sdk_src = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "openmodal"))
             if os.path.exists(sdk_src):
                 shutil.copytree(sdk_src, os.path.join(workdir, "openmodal"), dirs_exist_ok=True)
+        else:
+            ctx["workdir"] = workdir
+            ctx["container"] = container
+
+        ctx["is_warm"] = is_warm_execution
 
         # Unpack local code mounts into workspace BEFORE container launch
         mounts_cfg = task_data.get("mounts", [])
@@ -577,31 +631,9 @@ fn(*args, **kwargs)
                 container_env.update(task_data["env"])
 
             # Resource constraints (CPU & Memory)
-            extra_run_kwargs = {}
             cpu_val = task_data.get("cpu")
-            if cpu_val is not None:
-                try:
-                    extra_run_kwargs["nano_cpus"] = int(float(cpu_val) * 1_000_000_000)
-                except Exception:
-                    pass
-
             mem_val = task_data.get("memory")
-            if mem_val is not None:
-                try:
-                    mem_str = str(mem_val).lower().strip()
-                    import re
-                    m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$", mem_str)
-                    if m:
-                        val, unit = m.group(1), m.group(2)
-                        if not unit or unit in ("m", "mb", "mi", "mib"):
-                            mem_str = f"{int(float(val))}m"
-                        elif unit in ("g", "gb", "gi", "gib"):
-                            mem_str = f"{int(float(val))}g"
-                        elif unit in ("k", "kb", "ki", "kib"):
-                            mem_str = f"{int(float(val))}k"
-                    extra_run_kwargs["mem_limit"] = mem_str
-                except Exception:
-                    pass
+            extra_run_kwargs = self._build_resource_kwargs(cpu_val, mem_val)
 
             # Port forward mappings
             ports_val = task_data.get("ports", [])
@@ -667,6 +699,7 @@ fn(*args, **kwargs)
                 )
 
             container = await loop.run_in_executor(None, _create_container)
+            ctx["container"] = container
 
             if keep_warm > 0:
                 self.warm_pool[pool_key] = {
@@ -676,10 +709,32 @@ fn(*args, **kwargs)
                     "last_used": time.time()
                 }
 
-        if container:
-            self.active_tasks[task_id] = container
+    async def _execute_task(self, ws, task_data: dict):
+        task_id = task_data["task_id"]
+        app_name = task_data.get("app_name", "default")
+        function_name = task_data.get("function_name", "default")
+        volumes_cfg = task_data.get("volumes", {})
+        keep_warm = task_data.get("keep_warm", 0)
+        pool_key = f"{app_name}:{function_name}"
+
+        print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
+
+        loop = asyncio.get_running_loop()
+        c_server_url = self._container_server_url()
+        container = None
+        workdir = None
+        is_warm_execution = False
+        ctx = {"container": None, "workdir": None, "is_warm": False}
+        self.active_tasks[task_id] = None
 
         try:
+            await self._prepare_task_container(ws, task_data, loop, ctx)
+            container = ctx["container"]
+            workdir = ctx["workdir"]
+            is_warm_execution = ctx["is_warm"]
+            result_file = os.path.join(workdir, "result.pkl")
+            if container:
+                self.active_tasks[task_id] = container
 
             # Stream output
             if is_warm_execution or keep_warm > 0:
@@ -768,15 +823,28 @@ fn(*args, **kwargs)
                 print(f"❌ [Task Failed] {task_id[:8]} (No result output)")
 
         except Exception as e:
-            await ws.send(json.dumps({
-                "type": "TASK_FAILED",
-                "task_id": task_id,
-                "error": f"Worker execution error: {str(e)}"
-            }))
+            self._refresh_docker_if_needed(e)
+            container = ctx.get("container") or container
+            workdir = ctx.get("workdir") or workdir
+            if keep_warm > 0 and pool_key in self.warm_pool:
+                try:
+                    self.warm_pool[pool_key]["container"].reload()
+                except Exception:
+                    self.warm_pool.pop(pool_key, None)
+            try:
+                await ws.send(json.dumps({
+                    "type": "TASK_FAILED",
+                    "task_id": task_id,
+                    "error": f"Worker execution error: {str(e)}"
+                }))
+            except Exception as send_err:
+                print(f"⚠️  [Worker] Could not send TASK_FAILED for {task_id[:8]}: {send_err}")
             print(f"❌ [Task Error] {task_id[:8]}: {e}")
 
         finally:
             self.active_tasks.pop(task_id, None)
+            container = ctx.get("container") or container
+            workdir = ctx.get("workdir") or workdir
             # Sync volumes up to S3
             for container_path, vol_meta in volumes_cfg.items():
                 vol_name = vol_meta.get("name", "default")
@@ -860,10 +928,116 @@ fn(*args, **kwargs)
         t = threading.Thread(target=_read_pty, daemon=True)
         t.start()
 
+    async def _create_sandbox(self, ws, msg: dict):
+        req_id = msg.get("request_id")
+        sandbox_id = msg.get("sandbox_id")
+        image = msg.get("image", "python:3.10-slim")
+        extra_run_kwargs = self._build_resource_kwargs(msg.get("cpu"), msg.get("memory"))
+        loop = asyncio.get_running_loop()
+
+        def _boot():
+            try:
+                self.docker_client.images.get(image)
+            except Exception:
+                try:
+                    self.docker_client.images.pull(image)
+                except Exception:
+                    pass
+            return self.docker_client.containers.run(
+                image=image,
+                command=["tail", "-f", "/dev/null"],
+                detach=True,
+                remove=False,
+                name=f"om-sb-{sandbox_id[:12]}",
+                **extra_run_kwargs
+            )
+
+        try:
+            container = await loop.run_in_executor(None, _boot)
+            self.active_sandboxes[sandbox_id] = container
+            await ws.send(json.dumps({
+                "type": "SANDBOX_RESPONSE",
+                "request_id": req_id,
+                "status": "CREATED",
+                "sandbox_id": sandbox_id
+            }))
+            print(f"📦 [Sandbox Created] {sandbox_id[:8]} ({image})")
+        except Exception as e:
+            self._refresh_docker_if_needed(e)
+            try:
+                await ws.send(json.dumps({
+                    "type": "SANDBOX_RESPONSE",
+                    "request_id": req_id,
+                    "status": "ERROR",
+                    "error": str(e)
+                }))
+            except Exception:
+                pass
+
+    async def _exec_sandbox(self, ws, msg: dict):
+        req_id = msg.get("request_id")
+        sandbox_id = msg.get("sandbox_id")
+        cmd = msg.get("command")
+        workdir = msg.get("workdir")
+        loop = asyncio.get_running_loop()
+
+        container = self.active_sandboxes.get(sandbox_id)
+        if not container:
+            await ws.send(json.dumps({
+                "type": "SANDBOX_RESPONSE",
+                "request_id": req_id,
+                "status": "ERROR",
+                "error": f"Sandbox {sandbox_id} not found on this worker"
+            }))
+            return
+
+        def _do_exec():
+            res = container.exec_run(cmd, stdout=True, stderr=True, demux=True, workdir=workdir)
+            out_b, err_b = res.output
+            stdout_str = out_b.decode("utf-8", errors="replace") if out_b else ""
+            stderr_str = err_b.decode("utf-8", errors="replace") if err_b else ""
+            return res.exit_code, stdout_str, stderr_str
+
+        try:
+            exit_code, stdout_str, stderr_str = await loop.run_in_executor(None, _do_exec)
+            await ws.send(json.dumps({
+                "type": "SANDBOX_RESPONSE",
+                "request_id": req_id,
+                "status": "COMPLETED",
+                "exit_code": exit_code,
+                "stdout": stdout_str,
+                "stderr": stderr_str
+            }))
+        except Exception as e:
+            await ws.send(json.dumps({
+                "type": "SANDBOX_RESPONSE",
+                "request_id": req_id,
+                "status": "ERROR",
+                "error": str(e)
+            }))
+
+    async def _terminate_sandbox(self, ws, msg: dict):
+        req_id = msg.get("request_id")
+        sandbox_id = msg.get("sandbox_id")
+        container = self.active_sandboxes.pop(sandbox_id, None)
+        if container:
+            try:
+                container.stop(timeout=1)
+                container.remove(force=True)
+                print(f"🛑 [Sandbox Terminated] {sandbox_id[:8]}")
+            except Exception:
+                pass
+        await ws.send(json.dumps({
+            "type": "SANDBOX_RESPONSE",
+            "request_id": req_id,
+            "status": "TERMINATED",
+            "sandbox_id": sandbox_id
+        }))
+
 def main():
     parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")
     parser.add_argument("--server", default="http://localhost:8080", help="Control Plane URL")
-    parser.add_argument("--token", default="cluster-secret-token", help="Cluster Join Token")
+    parser.add_argument("--token", default=os.getenv("OPENMODAL_CLUSTER_TOKEN", "cluster-secret-token"), help="Cluster Join Token")
     parser.add_argument("--id", default=None, help="Custom Worker ID")
     parser.add_argument("--max-containers", type=int, default=4, help="Maximum concurrent containers")
     parser.add_argument("--region", default="local", help="Worker geographic region (e.g. us-east, eu-west, local)")

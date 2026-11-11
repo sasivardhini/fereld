@@ -1,13 +1,14 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 import os
+from ..auth import require_role
 from ..state import state
 from ..database import Database
 
 router = APIRouter()
 
 @router.get("/api/status")
-async def get_system_status():
+async def get_system_status(auth: dict = Depends(require_role("read_only"))):
     cron_jobs = Database.load_cron_jobs()
     secrets = Database.list_secrets()
 
@@ -43,6 +44,9 @@ async def get_system_status():
     ha_nodes = Database.list_ha_nodes()
     wallet = Database.get_wallet("default-org")
     llms = Database.list_registered_llms()
+    sandboxes = Database.list_sandboxes()
+    loras = Database.list_lora_adapters()
+    domains = Database.list_custom_domains()
 
     return {
         "workers": [w.dict() for w in state.workers.values()],
@@ -60,6 +64,9 @@ async def get_system_status():
         "ha_nodes": ha_nodes,
         "wallet": wallet,
         "llms": llms,
+        "sandboxes": sandboxes,
+        "loras": loras,
+        "domains": domains,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
         "total_endpoints": len(state.web_endpoints),
@@ -70,7 +77,10 @@ async def get_system_status():
         "total_keys": len(api_keys),
         "total_artifacts": len(artifacts),
         "total_workflows": len(workflows),
-        "total_llms": len(llms)
+        "total_llms": len(llms),
+        "total_sandboxes": len(sandboxes),
+        "total_loras": len(loras),
+        "total_domains": len(domains)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -114,9 +124,9 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.5.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.6.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • OpenAI Gateway • Metered SaaS Billing • Continuous Batching LLM • Plasma Object Store</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • Agentic Sandboxes • Dynamic LoRA • Custom Domains & TLS • OpenAI Gateway • DAG Workflows</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
@@ -124,8 +134,10 @@ async def dashboard_ui():
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                 Wallet: <span id="header-wallet-balance" class="font-bold ml-1">$50.00</span>
             </span>
-            <div class="text-xs text-slate-400 border-l border-slate-800 pl-4">
-                API Key: <code class="text-cyan-400 font-mono">dev-secret-key</code>
+            <div class="flex items-center gap-2 text-xs text-slate-400 border-l border-slate-800 pl-4">
+                <span id="auth-indicator" class="text-amber-400">🔒 Locked</span>
+                <input id="api-key-input" type="password" placeholder="API Key..." class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white font-mono w-32 focus:outline-none focus:border-cyan-500">
+                <button onclick="saveApiKey()" class="px-2 py-1 bg-cyan-700 hover:bg-cyan-600 text-white rounded text-xs font-semibold">Unlock</button>
             </div>
         </div>
     </header>
@@ -140,8 +152,8 @@ async def dashboard_ui():
                 <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal compute node:</p>
             </div>
             <div class="bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs font-mono text-cyan-300 flex items-center gap-3">
-                <code>python agent/worker.py --token=cluster-secret-token</code>
-                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=cluster-secret-token'); alert('Copied!');" class="text-slate-400 hover:text-white">📋</button>
+                <code>python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN</code>
+                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN'); alert('Copied!');" class="text-slate-400 hover:text-white">📋</button>
             </div>
         </div>
 
@@ -441,6 +453,93 @@ async def dashboard_ui():
             </div>
         </div>
 
+        <!-- Programmatic Sandboxes Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🤖 Programmatic Agentic Sandboxes (openmodal.Sandbox)
+                </h2>
+                <span id="sandboxes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 sandboxes</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Sandbox ID</th>
+                            <th class="px-5 py-3 font-medium">App Name</th>
+                            <th class="px-5 py-3 font-medium">Image</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                            <th class="px-5 py-3 font-medium">Worker</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sandboxes-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No active sandboxes. Launch one with <code>openmodal.Sandbox.create()</code>!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Custom Vanity Domains & TLS Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🌍 Custom Vanity Domains & Automated TLS (openmodal domain)
+                </h2>
+                <span id="domains-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 domains</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Custom Domain</th>
+                            <th class="px-5 py-3 font-medium">Mapped Endpoint</th>
+                            <th class="px-5 py-3 font-medium">SSL / TLS Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="domains-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="3" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No custom domains configured yet. Connect one with <code>openmodal domain add</code>!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Dynamic LoRA Adapters Table -->
+        <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
+            <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-white flex items-center gap-2">
+                    🎯 Multi-Tenant Dynamic LoRA Adapters (@app.lora)
+                </h2>
+                <span id="lora-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 adapters</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-slate-950/40 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800/60">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Adapter ID</th>
+                            <th class="px-5 py-3 font-medium">Base Model</th>
+                            <th class="px-5 py-3 font-medium">App Name</th>
+                            <th class="px-5 py-3 font-medium">Path / Config</th>
+                        </tr>
+                    </thead>
+                    <tbody id="lora-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">
+                                No LoRA adapters registered. Define with <code>@app.lora(base_model=...)</code>!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
         <!-- In-Browser Interactive Web Shell -->
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
@@ -451,7 +550,7 @@ async def dashboard_ui():
             </div>
             <div class="p-5 space-y-3 bg-slate-950">
                 <div id="shell-output" class="w-full h-40 bg-slate-900/90 text-slate-300 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-slate-800">
-                    <span class="text-emerald-400 font-bold">OpenModal Shell v1.4.0</span><br>
+                    <span class="text-emerald-400 font-bold">OpenModal Shell v1.6.0</span><br>
                     Type any bash or Python command below and press Enter...
                 </div>
                 <div class="flex gap-2">
@@ -497,14 +596,36 @@ async def dashboard_ui():
     </main>
 
     <script>
+      function getApiKey() {
+        return localStorage.getItem('openmodal_api_key') || '';
+      }
+
+      function saveApiKey() {
+        const val = document.getElementById('api-key-input').value.trim();
+        if (val) {
+          localStorage.setItem('openmodal_api_key', val);
+          document.getElementById('api-key-input').value = '';
+          refresh();
+        }
+      }
+
+      function authHeaders() {
+        const k = getApiKey();
+        return k ? { 'Authorization': `Bearer ${k}` } : {};
+      }
+
       async function stopApp(appName) {
         if (!confirm(`Are you sure you want to stop and undeploy '${appName}'?`)) return;
         try {
           const res = await fetch(`/v1/apps/${appName}`, {
             method: 'DELETE',
-            headers: { 'Authorization': 'Bearer dev-secret-key' }
+            headers: authHeaders()
           });
           const data = await res.json();
+          if (!res.ok) {
+            alert(`Error: ${data.detail || res.statusText}`);
+            return;
+          }
           alert(`App '${appName}' stopped successfully!`);
           refresh();
         } catch (e) {
@@ -517,8 +638,13 @@ async def dashboard_ui():
         try {
           const res = await fetch(`/v1/keys/${keyId}`, {
             method: 'DELETE',
-            headers: { 'Authorization': 'Bearer dev-secret-key' }
+            headers: authHeaders()
           });
+          if (!res.ok) {
+            const data = await res.json();
+            alert(`Error: ${data.detail || res.statusText}`);
+            return;
+          }
           alert('API key revoked.');
           refresh();
         } catch (e) {
@@ -528,7 +654,19 @@ async def dashboard_ui():
 
       async function refresh() {
         try {
-          const res = await fetch('/api/status');
+          const res = await fetch('/api/status', { headers: authHeaders() });
+          const authInd = document.getElementById('auth-indicator');
+          if (!res.ok) {
+            if (authInd) {
+              authInd.className = 'text-amber-400';
+              authInd.innerText = '🔒 Enter API Key';
+            }
+            return;
+          }
+          if (authInd) {
+            authInd.className = 'text-emerald-400';
+            authInd.innerText = '🔓 Connected';
+          }
           const data = await res.json();
           
           // Stats
@@ -673,7 +811,7 @@ async def dashboard_ui():
           // Workers table
           const wBody = document.getElementById('workers-tbody');
           if (data.workers.length === 0) {
-            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=cluster-secret-token</code></td></tr>';
+            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN</code></td></tr>';
           } else {
             wBody.innerHTML = data.workers.map(w => `
               <tr class="hover:bg-slate-800/30">
@@ -793,6 +931,63 @@ async def dashboard_ui():
               }).join('');
             }
           }
+
+          // Sandboxes table
+          const sbBadge = document.getElementById('sandboxes-count-badge');
+          if (sbBadge) sbBadge.innerText = `${(data.sandboxes || []).length} sandboxes`;
+          const sbBody = document.getElementById('sandboxes-tbody');
+          if (sbBody) {
+            if (!data.sandboxes || data.sandboxes.length === 0) {
+              sbBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No active sandboxes. Launch one with <code>openmodal.Sandbox.create()</code>!</td></tr>';
+            } else {
+              sbBody.innerHTML = data.sandboxes.map(sb => `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 text-cyan-400 font-mono">${sb.sandbox_id.substring(0, 12)}</td>
+                  <td class="px-5 py-3 text-white font-sans">${sb.app_name}</td>
+                  <td class="px-5 py-3 text-slate-400 font-mono">${sb.image}</td>
+                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800">${sb.status}</span></td>
+                  <td class="px-5 py-3 text-slate-400 font-mono">${sb.worker_id ? sb.worker_id.substring(0, 8) : '-'}</td>
+                </tr>
+              `).join('');
+            }
+          }
+
+          // LoRA adapters table
+          const loraBadge = document.getElementById('lora-count-badge');
+          if (loraBadge) loraBadge.innerText = `${(data.loras || []).length} adapters`;
+          const loraBody = document.getElementById('lora-tbody');
+          if (loraBody) {
+            if (!data.loras || data.loras.length === 0) {
+              loraBody.innerHTML = '<tr><td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">No LoRA adapters registered. Define with <code>@app.lora(base_model=...)</code>!</td></tr>';
+            } else {
+              loraBody.innerHTML = data.loras.map(l => `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 text-cyan-400 font-mono font-bold">${l.adapter_id}</td>
+                  <td class="px-5 py-3 text-white font-sans">${l.base_model}</td>
+                  <td class="px-5 py-3 text-slate-300 font-sans">${l.app_name}</td>
+                  <td class="px-5 py-3 text-slate-400 font-mono text-[11px]">${l.adapter_path || 'dynamic'}</td>
+                </tr>
+              `).join('');
+            }
+          }
+
+          // Domains table
+          const domBadge = document.getElementById('domains-count-badge');
+          if (domBadge) domBadge.innerText = `${(data.domains || []).length} domains`;
+          const domBody = document.getElementById('domains-tbody');
+          if (domBody) {
+            if (!data.domains || data.domains.length === 0) {
+              domBody.innerHTML = '<tr><td colspan="3" class="px-5 py-6 text-center text-slate-500 font-sans">No custom domains configured yet. Connect one with <code>openmodal domain add</code>!</td></tr>';
+            } else {
+              domBody.innerHTML = data.domains.map(d => `
+                <tr class="hover:bg-slate-800/30">
+                  <td class="px-5 py-3 text-cyan-400 font-mono font-bold">${d.domain}</td>
+                  <td class="px-5 py-3 text-white font-sans">${d.app_name}/${d.endpoint_name}</td>
+                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800">🔒 TLS Active</span></td>
+                </tr>
+              `).join('');
+            }
+          }
         } catch (e) {
           console.error("Dashboard refresh error:", e);
         }
@@ -818,10 +1013,6 @@ async def dashboard_ui():
           out.innerHTML += `<span class="text-slate-300 whitespace-pre">${reply}</span><br>`;
           out.scrollTop = out.scrollHeight;
         }, 150);
-      }
-        } catch (e) {
-          console.error("Dashboard refresh error:", e);
-        }
       }
 
       setInterval(refresh, 3000);

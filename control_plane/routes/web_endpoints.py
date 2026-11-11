@@ -4,12 +4,13 @@ import base64
 import asyncio
 import cloudpickle
 import inspect
-from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database
+from ..auth import verify_token, verify_api_key, require_role
 
 router = APIRouter()
 
@@ -29,7 +30,7 @@ class WebEndpointRegisterRequest(BaseModel):
     payload_b64: str
 
 @router.post("/v1/web/register")
-async def register_web_endpoint(req: WebEndpointRegisterRequest):
+async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
     key = f"{req.app_name}/{req.function_name}"
     record = WebEndpointRecord(
         app_name=req.app_name,
@@ -56,7 +57,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
     }
 
 @router.get("/v1/web/list")
-async def list_web_endpoints():
+async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
     return {
         "endpoints": [ep.dict() for ep in state.web_endpoints.values()]
     }
@@ -73,13 +74,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
     endpoint = state.web_endpoints[key]
     if endpoint.auth:
-        auth_hdr = request.headers.get("Authorization", "")
-        token = auth_hdr.split(" ")[1] if auth_hdr.startswith("Bearer ") else auth_hdr
-        if token != "dev-secret-key" and token != "cluster-secret-token":
-            raise HTTPException(
-                status_code=401,
-                detail=f"Unauthorized: Web endpoint '{key}' requires valid Bearer authentication token."
-            )
+        verify_token(request.headers.get("Authorization"), required_role="member")
 
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)

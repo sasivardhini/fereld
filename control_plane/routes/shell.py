@@ -3,9 +3,9 @@ import json
 import uuid
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state
+from ..auth import verify_ws_token
 
 router = APIRouter()
-VALID_API_KEYS = {"dev-secret-key", "cluster-secret-token"}
 
 @router.websocket("/ws/shell")
 async def shell_websocket(
@@ -14,7 +14,7 @@ async def shell_websocket(
     image: str = Query("python:3.10-slim"),
     gpu: str = Query("false")
 ):
-    if token not in VALID_API_KEYS:
+    if not verify_ws_token(token, required_role="member"):
         await websocket.close(code=4001, reason="Unauthorized")
         return
 

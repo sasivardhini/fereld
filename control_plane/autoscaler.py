@@ -5,6 +5,7 @@ import time
 import uuid
 import subprocess
 from typing import Dict, List, Optional, Any
+from .config import CLUSTER_TOKEN
 from .state import state
 
 class CloudBurstAutoscaler:
@@ -78,7 +79,7 @@ class CloudBurstAutoscaler:
             [
                 sys.executable, worker_script,
                 "--server", "http://localhost:8080",
-                "--token", "cluster-secret-token",
+                "--token", CLUSTER_TOKEN,
                 "--id", cloud_wid,
                 "--region", "cloud-burst-us-east",
                 "--max-containers", "2"

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Union
 from ..database import Database
 from ..state import state
+from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1", tags=["openai-gateway"])
 
@@ -24,6 +25,7 @@ class ChatCompletionRequest(BaseModel):
     stream: Optional[bool] = False
     max_tokens: Optional[int] = 512
     stop: Optional[Union[str, List[str]]] = None
+    lora_adapter: Optional[str] = None
 
 class LLMRegisterRequest(BaseModel):
     model_id: str
@@ -33,7 +35,7 @@ class LLMRegisterRequest(BaseModel):
     context_length: int = 8192
 
 @router.get("/models")
-async def list_models():
+async def list_models(auth: dict = Depends(require_role("read_only"))):
     """Returns OpenAI-compatible models list."""
     registered = Database.list_registered_llms()
     data = []
@@ -61,7 +63,7 @@ async def list_models():
     }
 
 @router.get("/models/{model_id:path}")
-async def get_model(model_id: str):
+async def get_model(model_id: str, auth: dict = Depends(require_role("read_only"))):
     m = Database.get_registered_llm(model_id)
     if not m:
         # Fallback to model object
@@ -79,7 +81,7 @@ async def get_model(model_id: str):
     }
 
 @router.post("/llm/register")
-async def register_llm(req: LLMRegisterRequest):
+async def register_llm(req: LLMRegisterRequest, auth: dict = Depends(verify_api_key)):
     Database.save_registered_llm(
         model_id=req.model_id,
         app_name=req.app_name,
@@ -94,20 +96,9 @@ async def register_llm(req: LLMRegisterRequest):
     }
 
 @router.post("/chat/completions")
-async def chat_completions(req: ChatCompletionRequest, request: Request):
+async def chat_completions(req: ChatCompletionRequest, request: Request, auth: dict = Depends(verify_api_key)):
     # 1. Authenticate API Key & Resolve Organization
-    auth_hdr = request.headers.get("Authorization", "")
-    token = auth_hdr.split(" ")[1] if auth_hdr.startswith("Bearer ") else auth_hdr
-    if not token:
-        token = "dev-secret-key"
-
-    # Verify or match org
-    org_id = "default-org"
-    key_info = Database.validate_token(token)
-    if key_info:
-        org_id = key_info["org_id"]
-    elif token != "dev-secret-key" and token != "cluster-secret-token":
-        raise HTTPException(status_code=401, detail={"error": {"message": "Invalid API Key provided", "type": "invalid_request_error"}})
+    org_id = auth.get("org_id", "default-org")
 
     # 2. Check Wallet Balance (SaaS Cloud Micro-Metering)
     wallet = Database.get_wallet(org_id)
@@ -129,16 +120,18 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     created_ts = int(time.time())
 
     # 4. Generate Simulation / Model Dispatch
-    # Simulated tokens responding to prompt
+    # Simulated tokens responding to prompt with optional dynamic LoRA adapter
+    lora_suffix = f" with dynamically mounted LoRA adapter '{req.lora_adapter}'." if req.lora_adapter else "."
     simulated_tokens = [
         f"Hello from OpenModal's OpenAI-compatible inference gateway! ",
         f"You asked: '{last_msg}'. ",
-        f"This response is served by the high-throughput {req.model} continuous batching engine."
+        f"This response is served by the high-throughput {req.model} continuous batching engine{lora_suffix}"
     ]
 
     # Calculate micro compute cost ($0.00002 per request)
     est_cost_usd = 0.0002
-    Database.deduct_wallet(org_id, est_cost_usd, task_id=completion_id, description=f"Chat Completion: {req.model}")
+    desc = f"Chat Completion: {req.model}" + (f" + {req.lora_adapter}" if req.lora_adapter else "")
+    Database.deduct_wallet(org_id, est_cost_usd, task_id=completion_id, description=desc)
 
     # 5. Handle Streaming Response (Server-Sent Events)
     if req.stream:

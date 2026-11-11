@@ -3,9 +3,7 @@ import json
 import time
 import os
 from typing import Dict, List, Optional, Any
-from pathlib import Path
-
-DB_PATH = Path(os.getenv("OPENMODAL_DB_PATH", "/Users/sasivardhini/Documents/openmodal/openmodal.db"))
+from .config import DB_PATH, ADMIN_API_KEY
 
 def get_db():
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
@@ -288,6 +286,46 @@ def init_db():
     )
     """)
 
+    # Programmatic Sandboxes
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS sandboxes (
+        sandbox_id TEXT PRIMARY KEY,
+        app_name TEXT,
+        worker_id TEXT,
+        image TEXT,
+        status TEXT, -- 'RUNNING', 'TERMINATED', 'ERROR'
+        timeout INTEGER,
+        cpu REAL,
+        memory TEXT,
+        created_at REAL,
+        terminated_at REAL
+    )
+    """)
+
+    # Multi-Tenant Dynamic LoRA Adapters
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS lora_adapters (
+        adapter_id TEXT PRIMARY KEY,
+        base_model TEXT,
+        app_name TEXT,
+        adapter_path TEXT,
+        config_json TEXT,
+        created_at REAL
+    )
+    """)
+
+    # Custom Vanity Domains & TLS
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS custom_domains (
+        domain TEXT PRIMARY KEY,
+        app_name TEXT,
+        endpoint_name TEXT,
+        ssl_status TEXT, -- 'ACTIVE', 'PROVISIONING', 'SELF_SIGNED'
+        cert_expires_at REAL,
+        created_at REAL
+    )
+    """)
+
     # Seed Default Organization & Root Admin Key if not present
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
@@ -295,7 +333,7 @@ def init_db():
 
     cursor.execute("SELECT COUNT(*) as cnt FROM api_keys")
     if cursor.fetchone()["cnt"] == 0:
-        cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", "dev-secret-key", "admin", time.time()))
+        cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", ADMIN_API_KEY, "admin", time.time()))
 
     # Seed Default Organization Wallet with $50.00 Credit
     cursor.execute("SELECT COUNT(*) as cnt FROM billing_wallets WHERE org_id = 'default-org'")
@@ -730,7 +768,7 @@ class Database:
     def validate_token(token: str) -> Optional[dict]:
         if not token:
             return None
-        if token == "dev-secret-key":
+        if token == ADMIN_API_KEY:
             return {"key_id": "key-root", "org_id": "default-org", "name": "root-admin", "role": "admin"}
         conn = get_db()
         cursor = conn.cursor()
@@ -1119,4 +1157,161 @@ class Database:
         row = cursor.fetchone()
         conn.close()
         return dict(row) if row else None
+
+    # ---------------- Programmatic Sandboxes Methods ----------------
+    @staticmethod
+    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB") -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("""
+        INSERT OR REPLACE INTO sandboxes (sandbox_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        """, (sandbox_id, app_name, worker_id, image, status, timeout, cpu, memory, now))
+        conn.commit()
+        conn.close()
+        return {
+            "sandbox_id": sandbox_id,
+            "app_name": app_name,
+            "worker_id": worker_id,
+            "image": image,
+            "status": status,
+            "timeout": timeout,
+            "cpu": cpu,
+            "memory": memory,
+            "created_at": now
+        }
+
+    @staticmethod
+    def get_sandbox(sandbox_id: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM sandboxes WHERE sandbox_id = ?", (sandbox_id,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    @staticmethod
+    def update_sandbox_status(sandbox_id: str, status: str, terminated: bool = False):
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time() if terminated else None
+        if terminated:
+            cursor.execute("UPDATE sandboxes SET status = ?, terminated_at = ? WHERE sandbox_id = ?", (status, now, sandbox_id))
+        else:
+            cursor.execute("UPDATE sandboxes SET status = ? WHERE sandbox_id = ?", (status, sandbox_id))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def list_sandboxes(app_name: Optional[str] = None, status: Optional[str] = None) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        query = "SELECT * FROM sandboxes WHERE 1=1"
+        params = []
+        if app_name:
+            query += " AND app_name = ?"
+            params.append(app_name)
+        if status:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC"
+        cursor.execute(query, tuple(params))
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    # ---------------- Dynamic LoRA Adapters Methods ----------------
+    @staticmethod
+    def save_lora_adapter(adapter_id: str, base_model: str, app_name: str, adapter_path: str = "", config_json: str = "{}") -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("""
+        INSERT OR REPLACE INTO lora_adapters (adapter_id, base_model, app_name, adapter_path, config_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (adapter_id, base_model, app_name, adapter_path, config_json, now))
+        conn.commit()
+        conn.close()
+        return {
+            "adapter_id": adapter_id,
+            "base_model": base_model,
+            "app_name": app_name,
+            "adapter_path": adapter_path,
+            "created_at": now
+        }
+
+    @staticmethod
+    def get_lora_adapter(adapter_id: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM lora_adapters WHERE adapter_id = ?", (adapter_id,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    @staticmethod
+    def list_lora_adapters(base_model: Optional[str] = None) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        if base_model:
+            cursor.execute("SELECT * FROM lora_adapters WHERE base_model = ? ORDER BY created_at DESC", (base_model,))
+        else:
+            cursor.execute("SELECT * FROM lora_adapters ORDER BY created_at DESC")
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    # ---------------- Custom Vanity Domains Methods ----------------
+    @staticmethod
+    def add_custom_domain(domain: str, app_name: str, endpoint_name: str, ssl_status: str = "ACTIVE") -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        expires_at = now + 90 * 86400  # 90 days validity
+        cursor.execute("""
+        INSERT OR REPLACE INTO custom_domains (domain, app_name, endpoint_name, ssl_status, cert_expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (domain.lower().strip(), app_name, endpoint_name, ssl_status, expires_at, now))
+        conn.commit()
+        conn.close()
+        return {
+            "domain": domain.lower().strip(),
+            "app_name": app_name,
+            "endpoint_name": endpoint_name,
+            "ssl_status": ssl_status,
+            "cert_expires_at": expires_at,
+            "created_at": now
+        }
+
+    @staticmethod
+    def get_custom_domain(domain: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM custom_domains WHERE domain = ?", (domain.lower().strip(),))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    @staticmethod
+    def list_custom_domains(app_name: Optional[str] = None) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        if app_name:
+            cursor.execute("SELECT * FROM custom_domains WHERE app_name = ? ORDER BY created_at DESC", (app_name,))
+        else:
+            cursor.execute("SELECT * FROM custom_domains ORDER BY created_at DESC")
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def delete_custom_domain(domain: str) -> bool:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM custom_domains WHERE domain = ?", (domain.lower().strip(),))
+        changed = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return changed
 

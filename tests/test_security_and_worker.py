@@ -1,0 +1,213 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+
+async def _asgi_request(app, method: str, path: str, headers=None, body: bytes = b""):
+    """Executes an HTTP request directly against the ASGI app without requiring httpx."""
+    raw_headers = [(b"host", b"localhost")]
+    for k, v in (headers or {}).items():
+        raw_headers.append((k.lower().encode("latin1"), v.encode("latin1")))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("latin1"),
+        "query_string": b"",
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8080),
+    }
+    sent = []
+    received = False
+
+    async def receive():
+        nonlocal received
+        if not received:
+            received = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(msg):
+        sent.append(msg)
+
+    await app(scope, receive, send)
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    resp_body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return start["status"], resp_body
+
+
+class TestWorkerErrorHandling(unittest.TestCase):
+    def test_execute_task_reports_failed_when_container_creation_raises(self):
+        from agent.worker import OpenModalWorker
+
+        worker = object.__new__(OpenModalWorker)
+        worker.server_url = "http://localhost:8080"
+        worker.worker_id = "test-worker"
+        worker.specs = {"gpus": []}
+        worker.active_tasks = {}
+        worker.warm_pool = {}
+        worker.docker_client = MagicMock()
+        worker.docker_client.containers.run.side_effect = RuntimeError("Docker daemon socket dropped")
+
+        ws = MagicMock()
+        ws.send = AsyncMock()
+
+        task_data = {
+            "task_id": "task-err-12345678",
+            "app_name": "test-app",
+            "function_name": "test_fn",
+            "image": "python:3.10-slim",
+            "payload_b64": "gAWVFwAAAAAAAAB9lIwEZnVuY5ROjARhcmdzlCljBH0u",
+        }
+
+        asyncio.run(worker._execute_task(ws, task_data))
+
+        self.assertNotIn("task-err-12345678", worker.active_tasks)
+        sent_messages = [json.loads(call.args[0]) for call in ws.send.await_args_list]
+        failed_msgs = [m for m in sent_messages if m.get("type") == "TASK_FAILED"]
+        self.assertEqual(len(failed_msgs), 1)
+        self.assertIn("Docker daemon socket dropped", failed_msgs[0]["error"])
+
+    def test_create_sandbox_applies_cpu_and_memory_limits(self):
+        from agent.worker import OpenModalWorker
+
+        worker = object.__new__(OpenModalWorker)
+        worker.active_sandboxes = {}
+        worker.docker_client = MagicMock()
+        fake_container = MagicMock()
+        worker.docker_client.containers.run.return_value = fake_container
+
+        ws = MagicMock()
+        ws.send = AsyncMock()
+
+        msg = {
+            "request_id": "req-1",
+            "sandbox_id": "sb-123456789012",
+            "image": "python:3.10-slim",
+            "cpu": 1.5,
+            "memory": "512Mi",
+        }
+
+        asyncio.run(worker._create_sandbox(ws, msg))
+
+        run_kwargs = worker.docker_client.containers.run.call_args.kwargs
+        self.assertEqual(run_kwargs["nano_cpus"], 1_500_000_000)
+        self.assertEqual(run_kwargs["mem_limit"], "512m")
+        self.assertIn("sb-123456789012", worker.active_sandboxes)
+
+
+class TestSDKDefaultTimeout(unittest.TestCase):
+    def test_function_call_default_timeout_prevents_infinite_hang(self):
+        from openmodal.function import FunctionCall
+
+        call = FunctionCall("task-timeout-1234")
+
+        class NeverEndingWS:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def recv(self):
+                await asyncio.sleep(5)
+                return "{}"
+
+        with patch.dict(os.environ, {"OPENMODAL_TASK_TIMEOUT": "0.1"}):
+            with patch("websockets.connect", return_value=NeverEndingWS()):
+                with self.assertRaises(TimeoutError):
+                    asyncio.run(call.get_async())
+
+
+class TestControlPlaneSecurityAndConfig(unittest.TestCase):
+    def test_db_path_uses_dynamic_repo_relative_path(self):
+        import control_plane.config as cp_config
+
+        expected_root = Path(__file__).resolve().parent.parent
+        self.assertEqual(cp_config.BASE_DIR, expected_root)
+        self.assertEqual(cp_config.DB_PATH, expected_root / "openmodal.db")
+        db_source = (expected_root / "control_plane" / "database.py").read_text(encoding="utf-8")
+        self.assertNotIn("/Users/", db_source)
+
+    def test_auth_required_on_openai_status_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            temp_db = os.path.join(tmpdir, "test_openmodal.db")
+            with patch("control_plane.database.DB_PATH", Path(temp_db)):
+                from control_plane.main import app
+                from control_plane.database import init_db
+
+                init_db()
+
+                async def _check():
+                    chat_payload = json.dumps({
+                        "model": "meta-llama/Meta-Llama-3-8B-Instruct",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }).encode("utf-8")
+
+                    # Unauthenticated requests must fail with 401
+                    st, _ = await _asgi_request(app, "GET", "/v1/models")
+                    self.assertEqual(st, 401)
+
+                    st, _ = await _asgi_request(
+                        app,
+                        "POST",
+                        "/v1/chat/completions",
+                        headers={"Content-Type": "application/json"},
+                        body=chat_payload,
+                    )
+                    self.assertEqual(st, 401)
+
+                    st, _ = await _asgi_request(app, "GET", "/api/status")
+                    self.assertEqual(st, 401)
+
+                    st, _ = await _asgi_request(app, "POST", "/v1/tasks/nonexistent/cancel")
+                    self.assertEqual(st, 401)
+
+                    # Authenticated requests pass auth check
+                    headers = {"Authorization": "Bearer dev-secret-key"}
+                    st, _ = await _asgi_request(app, "GET", "/v1/models", headers=headers)
+                    self.assertEqual(st, 200)
+
+                    st, _ = await _asgi_request(app, "GET", "/api/status", headers=headers)
+                    self.assertEqual(st, 200)
+
+                    st, _ = await _asgi_request(app, "POST", "/v1/tasks/nonexistent/cancel", headers=headers)
+                    self.assertEqual(st, 404)
+
+                asyncio.run(_check())
+
+    def test_stripe_webhook_hmac_verification_when_secret_configured(self):
+        from fastapi import HTTPException
+        from control_plane.routes.billing import _verify_stripe_signature
+
+        secret = "whsec_test_secret"
+        payload = b'{"type":"checkout.session.completed","data":{"object":{"amount":500}}}'
+        ts = str(int(time.time()))
+        sig = hmac.new(secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256).hexdigest()
+
+        # Valid signature passes
+        _verify_stripe_signature(payload, f"t={ts},v1={sig}", secret)
+
+        # Missing or invalid signature fails with 401
+        with self.assertRaises(HTTPException) as ctx:
+            _verify_stripe_signature(payload, "", secret)
+        self.assertEqual(ctx.exception.status_code, 401)
+
+        with self.assertRaises(HTTPException) as ctx2:
+            _verify_stripe_signature(payload, f"t={ts},v1=deadbeef", secret)
+        self.assertEqual(ctx2.exception.status_code, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()
