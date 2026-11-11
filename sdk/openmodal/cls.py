@@ -1,11 +1,14 @@
 import functools
 import inspect
-from typing import Callable, Any, Optional, Union, Dict, List
+from typing import Callable, Any, Optional, Union, Dict, List, TYPE_CHECKING
 from .function import RemoteFunction
 from .image import Image
 from .volume import Volume
 from .mount import Mount
 from .retries import Retries
+
+if TYPE_CHECKING:
+    from .app import App
 
 def enter():
     """Decorator to mark a method to run once when the remote class instance initializes."""

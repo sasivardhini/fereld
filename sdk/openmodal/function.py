@@ -9,10 +9,13 @@ import threading
 import cloudpickle
 import urllib.request
 import urllib.error
-from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generator
+from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generator, TYPE_CHECKING
 from .config import config
 from .image import Image
 from .volume import Volume
+
+if TYPE_CHECKING:
+    from .app import App
 from .secret import Secret
 from .mount import Mount
 from .retries import Retries

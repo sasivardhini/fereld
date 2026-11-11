@@ -1,6 +1,6 @@
 """
 OpenModal Regression Test Runner
-Executes all 30 verified example scripts sequentially and generates a consolidated report table.
+Executes all 53 verified example scripts sequentially and generates a consolidated report table.
 """
 
 import os
