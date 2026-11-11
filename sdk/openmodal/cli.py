@@ -47,6 +47,25 @@ async def run_interactive_shell(image: str, gpu: str):
 
             loop = asyncio.get_running_loop()
 
+            # Interactive PTY Window Resizing (SIGWINCH protocol)
+            if is_tty and hasattr(signal, "SIGWINCH"):
+                import shutil
+                def on_winch(*_):
+                    try:
+                        cols, rows = shutil.get_terminal_size()
+                        asyncio.run_coroutine_threadsafe(
+                            ws.send(json.dumps({"type": "resize", "rows": rows, "cols": cols})),
+                            loop
+                        )
+                    except Exception:
+                        pass
+                signal.signal(signal.SIGWINCH, on_winch)
+                try:
+                    cols, rows = shutil.get_terminal_size()
+                    await ws.send(json.dumps({"type": "resize", "rows": rows, "cols": cols}))
+                except Exception:
+                    pass
+
             async def read_stdin():
                 try:
                     while True:
@@ -714,6 +733,44 @@ def cluster_ha_status():
         print(f"{n['node_id']:<25} {n['host']}:{n['port']:<12} {role_color}{n.get('role', 'FOLLOWER'):<10}\033[0m {st}")
     print("=" * 65 + "\n")
 
+def billing_status(org_id: str = "default-org"):
+    res = api_request(f"/v1/billing/wallet?org_id={org_id}")
+    if not res:
+        print("❌ Could not connect to billing service.")
+        return
+    wallet = res.get("wallet", {})
+    print("\n💳 \033[1mOpenModal Multi-Tenant Cloud Billing\033[0m")
+    print("=" * 65)
+    print(f"  • Organization:   \033[36m{wallet.get('org_id')}\033[0m")
+    bal = wallet.get('balance_usd', 0.0)
+    bal_color = "\033[32m" if bal > 0 else "\033[31m"
+    print(f"  • Wallet Balance: {bal_color}${bal:.2f} USD\033[0m")
+    print(f"  • Total Spent:    ${wallet.get('total_spent_usd', 0.0):.4f} USD")
+    print("-" * 65)
+    txs = res.get("recent_transactions", [])
+    if txs:
+        print(f"Recent Transactions ({len(txs)}):")
+        for tx in txs[:5]:
+            sign = "+" if tx.get("type") == "TOPUP" else "-"
+            print(f"  • [{tx.get('type')}] {sign}${tx.get('amount_usd', 0.0):.4f} | {tx.get('description', '')}")
+    print("=" * 65 + "\n")
+
+def billing_topup(amount: float, org_id: str = "default-org"):
+    res = api_request("/v1/billing/topup", method="POST", data={"amount_usd": amount, "org_id": org_id})
+    if res and res.get("status") == "TOPPED_UP":
+        print(f"\033[32m✔ Wallet topped up successfully!\033[0m Added: +${amount:.2f} USD | New Balance: \033[1;32m${res['new_balance_usd']:.2f} USD\033[0m")
+
+def llm_list():
+    res = api_request("/v1/models")
+    models = res.get("data", []) if res else []
+    print(f"\n🤖 \033[1mOpenModal OpenAI-Compatible Models ({len(models)})\033[0m")
+    print(f"{'MODEL ID':<45} {'OBJECT':<10} {'OWNED BY'}")
+    print("-" * 70)
+    for m in models:
+        print(f"\033[36m{m['id']:<45}\033[0m {m.get('object', 'model'):<10} {m.get('owned_by', 'openmodal')}")
+    print("=" * 70)
+    print("Point OpenAI SDK to: \033[32mbase_url='http://localhost:8080/v1'\033[0m\n")
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -881,6 +938,20 @@ def main():
     clust_sub = clust_parser.add_subparsers(dest="clust_cmd")
     clust_sub.add_parser("ha", help="Show control plane HA clustering status and leader election")
 
+    # openmodal billing
+    bill_parser = subparsers.add_parser("billing", help="Manage cloud credits and multi-tenant wallet")
+    bill_sub = bill_parser.add_subparsers(dest="billing_cmd")
+    bill_status_p = bill_sub.add_parser("status", help="Show wallet balance and recent transactions")
+    bill_status_p.add_argument("--org", default="default-org", help="Organization ID")
+    bill_topup_p = bill_sub.add_parser("topup", help="Add credits to wallet")
+    bill_topup_p.add_argument("amount", type=float, help="Amount in USD to top up")
+    bill_topup_p.add_argument("--org", default="default-org", help="Organization ID")
+
+    # openmodal llm
+    llm_parser = subparsers.add_parser("llm", help="Manage OpenAI-compatible LLM serving engines")
+    llm_sub = llm_parser.add_subparsers(dest="llm_cmd")
+    llm_sub.add_parser("list", help="List registered LLM models")
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
@@ -953,6 +1024,20 @@ def main():
             cluster_ha_status()
         else:
             clust_parser.print_help()
+
+    elif args.command == "billing":
+        if args.billing_cmd == "status":
+            billing_status(args.org)
+        elif args.billing_cmd == "topup":
+            billing_topup(args.amount, org_id=args.org)
+        else:
+            bill_parser.print_help()
+
+    elif args.command == "llm":
+        if args.llm_cmd == "list":
+            llm_list()
+        else:
+            llm_parser.print_help()
 
     elif args.command == "run":
         run_script(args.target, unknown)

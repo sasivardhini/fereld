@@ -41,6 +41,8 @@ async def get_system_status():
     artifacts = Database.list_artifacts()
     workflows = Database.list_workflows(limit=25)
     ha_nodes = Database.list_ha_nodes()
+    wallet = Database.get_wallet("default-org")
+    llms = Database.list_registered_llms()
 
     return {
         "workers": [w.dict() for w in state.workers.values()],
@@ -56,6 +58,8 @@ async def get_system_status():
         "artifacts": artifacts,
         "workflows": workflows,
         "ha_nodes": ha_nodes,
+        "wallet": wallet,
+        "llms": llms,
         "total_workers": len(state.workers),
         "total_tasks": len(state.tasks),
         "total_endpoints": len(state.web_endpoints),
@@ -65,7 +69,8 @@ async def get_system_status():
         "total_volumes": len(volumes_list),
         "total_keys": len(api_keys),
         "total_artifacts": len(artifacts),
-        "total_workflows": len(workflows)
+        "total_workflows": len(workflows),
+        "total_llms": len(llms)
     }
 
 @router.get("/", response_class=HTMLResponse)
@@ -109,15 +114,15 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.4.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.5.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • Streaming SSE • Zero-Copy Plasma • Model Artifacts • Memory Snapshots • Workflows</p>
+                <p class="text-xs text-slate-400">BYOC Serverless Python • OpenAI Gateway • Metered SaaS Billing • Continuous Batching LLM • Plasma Object Store</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
             <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-400 border border-emerald-800">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                HA Clustering Ready
+                Wallet: <span id="header-wallet-balance" class="font-bold ml-1">$50.00</span>
             </span>
             <div class="text-xs text-slate-400 border-l border-slate-800 pl-4">
                 API Key: <code class="text-cyan-400 font-mono">dev-secret-key</code>
@@ -546,6 +551,12 @@ async def dashboard_ui():
             document.getElementById('stat-savings').innerText = `$${(data.telemetry.estimated_cloud_savings_usd || 0).toFixed(2)}`;
             document.getElementById('stat-cpu-time').innerText = `${(data.telemetry.total_cpu_seconds || 0).toFixed(1)}s`;
             document.getElementById('stat-gpu-time').innerText = `${(data.telemetry.total_gpu_seconds || 0).toFixed(1)}s`;
+          }
+
+          // Multi-Tenant Billing Wallet
+          if (data.wallet) {
+            const wEl = document.getElementById('header-wallet-balance');
+            if (wEl) wEl.innerText = `$${(data.wallet.balance_usd || 0).toFixed(2)}`;
           }
 
           // Keys Table

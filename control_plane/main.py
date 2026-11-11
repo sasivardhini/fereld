@@ -1,7 +1,7 @@
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai
 from .scheduler import scheduler
 from .autoscaler import autoscaler
 from .database import init_db
@@ -9,7 +9,7 @@ from .database import init_db
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.4.0"
+    version="1.5.0"
 )
 
 # Enable CORS for dashboard and external clients
@@ -39,6 +39,8 @@ app.include_router(metrics.router)
 app.include_router(autoscaler_route.router)
 app.include_router(artifacts.router)
 app.include_router(cluster_ha.router)
+app.include_router(billing.router)
+app.include_router(openai.router)
 
 @app.on_event("startup")
 async def startup_services():
@@ -47,7 +49,7 @@ async def startup_services():
     autoscaler.start()
     banner = """
     ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ OpenModal Control Plane v1.4.0 - Online & Ready           ║
+    ║       ⚡ OpenModal Control Plane v1.5.0 - Online & Ready           ║
     ║                                                                    ║
     ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
     ║   • API Documentation: http://localhost:8080/docs                   ║

@@ -41,7 +41,7 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
         results.append((script_name, elapsed, passed, res.stderr or res.stdout))
 
         status_str = "\033[32m✔ PASS\033[0m" if passed else "\033[31m✖ FAIL\033[0m"
-        print(f"[{idx:02d}] {script_name:<40} {elapsed:>6.2f}s     {status_str}")
+        print(f"[{idx:02d}] {script_name:<40} {elapsed:>6.2f}s     {status_str}", flush=True)
 
         if not passed and stop_on_fail:
             print("\n\033[31m[Test Failure Detail]:\033[0m")

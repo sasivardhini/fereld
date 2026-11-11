@@ -50,6 +50,19 @@ async def shell_websocket(
         try:
             while True:
                 msg = await websocket.receive_text()
+                if msg.startswith('{"type": "resize"'):
+                    try:
+                        p = json.loads(msg)
+                        await worker_ws.send_json({
+                            "type": "SHELL_RESIZE",
+                            "session_id": session_id,
+                            "rows": p.get("rows", 24),
+                            "cols": p.get("cols", 80)
+                        })
+                        continue
+                    except Exception:
+                        pass
+
                 await worker_ws.send_json({
                     "type": "SHELL_INPUT",
                     "session_id": session_id,

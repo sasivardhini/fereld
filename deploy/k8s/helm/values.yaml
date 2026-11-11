@@ -1,0 +1,50 @@
+# OpenModal Helm Values Configuration
+global:
+  clusterName: "openmodal-prod"
+
+controlPlane:
+  replicaCount: 2
+  image:
+    repository: "openmodal/control-plane"
+    tag: "1.5.0"
+    pullPolicy: "IfNotPresent"
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: true
+    className: "nginx"
+    hosts:
+      - host: "openmodal.internal"
+        paths:
+          - path: "/"
+            pathType: "Prefix"
+  resources:
+    limits:
+      cpu: "2"
+      memory: "4Gi"
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+  env:
+    OPENMODAL_API_KEY: "dev-secret-key"
+    OPENMODAL_DATABASE_URL: "sqlite:////data/openmodal.db"
+
+workerDaemonSet:
+  enabled: true
+  image:
+    repository: "openmodal/worker-agent"
+    tag: "1.5.0"
+  resources:
+    limits:
+      nvidia.com/gpu: 1
+      memory: "16Gi"
+    requests:
+      cpu: "4"
+      memory: "8Gi"
+  nodeSelector:
+    accelerator: "nvidia-gpu"
+  tolerations:
+    - key: "nvidia.com/gpu"
+      operator: "Exists"
+      effect: "NoSchedule"

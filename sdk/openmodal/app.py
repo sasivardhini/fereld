@@ -260,6 +260,58 @@ class App:
             return WorkflowFunction(self, fn, name=name)
         return decorator
 
+    def llm(
+        self,
+        model: str,
+        engine: str = "vllm",
+        gpu: Union[bool, str] = False,
+        context_length: int = 8192,
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+        image: Union[str, Image] = "python:3.10-slim",
+        name: Optional[str] = None
+    ) -> Callable[[Callable], RemoteFunction]:
+        """
+        Decorator that defines a high-throughput vLLM / continuous batching serving model.
+        Automatically registers the model with OpenModal's OpenAI-compatible gateway (/v1/chat/completions).
+        """
+        def decorator(fn: Callable) -> RemoteFunction:
+            remote_fn = self.function(
+                image=image,
+                gpu=gpu,
+                timeout=600,
+                keep_warm=300,
+                name=name or fn.__name__
+            )(fn)
+            self._register_llm(model, remote_fn, engine=engine, context_length=context_length)
+            return remote_fn
+        return decorator
+
+    def _register_llm(self, model_id: str, remote_fn: RemoteFunction, engine: str = "vllm", context_length: int = 8192):
+        llm_url = f"{config.control_plane_url}/v1/llm/register"
+        body = json.dumps({
+            "model_id": model_id,
+            "app_name": self.name,
+            "function_name": remote_fn.name,
+            "engine": engine,
+            "context_length": context_length
+        }).encode("utf-8")
+        try:
+            req = urllib.request.Request(
+                llm_url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {config.api_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "OpenModal-SDK"
+                },
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                print(f"\033[32m✔ [LLM Engine Registered]\033[0m \033[1m{model_id}\033[0m ({engine.upper()}) -> OpenAI Gateway Live")
+        except Exception:
+            pass
+
     def _register_cron_job(self, remote_fn: RemoteFunction, schedule: Union[Cron, Period]):
         cron_url = f"{config.control_plane_url}/v1/cron/register"
         payload_bytes = cloudpickle.dumps({

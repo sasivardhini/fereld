@@ -298,6 +298,16 @@ class OpenModalWorker:
                                         self.active_shells[session_id]["sock"]._sock.send(msg.get("data", "").encode())
                                     except Exception:
                                         pass
+                            elif msg_type == "SHELL_RESIZE":
+                                session_id = msg.get("session_id")
+                                rows = msg.get("rows", 24)
+                                cols = msg.get("cols", 80)
+                                if session_id in self.active_shells:
+                                    try:
+                                        c = self.active_shells[session_id]["container"]
+                                        c.resize(height=rows, width=cols)
+                                    except Exception:
+                                        pass
                             elif msg_type == "STOP_SHELL":
                                 session_id = msg.get("session_id")
                                 item = self.active_shells.pop(session_id, None)

@@ -248,6 +248,46 @@ def init_db():
     )
     """)
 
+    # Multi-Tenant Billing Wallets & Micro-Metering
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS billing_wallets (
+        org_id TEXT PRIMARY KEY,
+        balance_usd REAL DEFAULT 50.0,
+        total_spent_usd REAL DEFAULT 0.0,
+        auto_recharge INTEGER DEFAULT 0,
+        created_at REAL,
+        updated_at REAL,
+        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+    )
+    """)
+
+    # Billing Credit & Usage Transactions Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS billing_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        transaction_id TEXT UNIQUE,
+        org_id TEXT,
+        amount_usd REAL,
+        type TEXT, -- 'TOPUP', 'TASK_DEDUCTION', 'STRIPE_CHARGE'
+        description TEXT,
+        task_id TEXT,
+        created_at REAL,
+        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+    )
+    """)
+
+    # Registered LLM Engines (vLLM / Continuous Batching)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS registered_llms (
+        model_id TEXT PRIMARY KEY,
+        app_name TEXT,
+        function_name TEXT,
+        engine TEXT, -- 'vllm', 'transformers', 'mps', 'sglang'
+        context_length INTEGER,
+        created_at REAL
+    )
+    """)
+
     # Seed Default Organization & Root Admin Key if not present
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
@@ -256,6 +296,12 @@ def init_db():
     cursor.execute("SELECT COUNT(*) as cnt FROM api_keys")
     if cursor.fetchone()["cnt"] == 0:
         cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", "dev-secret-key", "admin", time.time()))
+
+    # Seed Default Organization Wallet with $50.00 Credit
+    cursor.execute("SELECT COUNT(*) as cnt FROM billing_wallets WHERE org_id = 'default-org'")
+    if cursor.fetchone()["cnt"] == 0:
+        now = time.time()
+        cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", ("default-org", 50.0, 0.0, 0, now, now))
 
     conn.commit()
     conn.close()
@@ -695,6 +741,8 @@ class Database:
             return {"key_id": row["key_id"], "org_id": row["org_id"], "name": row["name"], "role": row["role"]}
         return None
 
+    get_api_key_by_token = validate_token
+
     # Compute Telemetry & Cost Metering
     @staticmethod
     def record_compute_telemetry(task: dict):
@@ -962,4 +1010,113 @@ class Database:
         cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER', last_heartbeat = ?, is_active = 1 WHERE node_id = ?", (time.time(), node_id))
         conn.commit()
         conn.close()
+
+    # ---------------- Billing & Micro-Metering Methods ----------------
+    @staticmethod
+    def get_wallet(org_id: str = "default-org") -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+        row = cursor.fetchone()
+        if not row:
+            now = time.time()
+            init_bal = 50.0 if org_id == "default-org" else 0.0
+            cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, init_bal, 0.0, 0, now, now))
+            conn.commit()
+            cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+            row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else {"org_id": org_id, "balance_usd": 0.0, "total_spent_usd": 0.0}
+
+    @staticmethod
+    def topup_wallet(org_id: str, amount_usd: float, description: str = "Wallet Top-Up") -> dict:
+        import uuid
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        # Ensure wallet exists
+        cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 0.0, 0.0, 0, now, now))
+        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, now, org_id))
+        
+        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
+        cursor.execute("""
+        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
+        VALUES (?, ?, ?, 'TOPUP', ?, NULL, ?)
+        """, (tx_id, org_id, amount_usd, description, now))
+        conn.commit()
+        
+        cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+        updated = dict(cursor.fetchone())
+        conn.close()
+        return updated
+
+    @staticmethod
+    def deduct_wallet(org_id: str, amount_usd: float, task_id: Optional[str] = None, description: str = "Compute Usage") -> bool:
+        import uuid
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
+        row = cursor.fetchone()
+        if not row:
+            # Seed wallet with $50 credit
+            cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 50.0, 0.0, 0, now, now))
+            conn.commit()
+            cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
+            row = cursor.fetchone()
+        
+        bal = row["balance_usd"]
+        if bal < amount_usd:
+            conn.close()
+            return False  # Insufficient funds
+        
+        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd - ?, total_spent_usd = total_spent_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, amount_usd, now, org_id))
+        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
+        cursor.execute("""
+        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
+        VALUES (?, ?, ?, 'TASK_DEDUCTION', ?, ?, ?)
+        """, (tx_id, org_id, amount_usd, description, task_id, now))
+        conn.commit()
+        conn.close()
+        return True
+
+    @staticmethod
+    def list_transactions(org_id: str = "default-org", limit: int = 50) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM billing_transactions WHERE org_id = ? ORDER BY created_at DESC LIMIT ?", (org_id, limit))
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    # ---------------- Registered LLM Engines Methods ----------------
+    @staticmethod
+    def save_registered_llm(model_id: str, app_name: str, function_name: str, engine: str = "vllm", context_length: int = 8192):
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("""
+        INSERT OR REPLACE INTO registered_llms (model_id, app_name, function_name, engine, context_length, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (model_id, app_name, function_name, engine, context_length, now))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def list_registered_llms() -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM registered_llms ORDER BY created_at DESC")
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def get_registered_llm(model_id: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM registered_llms WHERE model_id = ?", (model_id,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
 

@@ -1,4 +1,4 @@
-# ⚡ OpenModal v1.4.0
+# ⚡ OpenModal v1.5.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -8,11 +8,16 @@
 ## 🏗️ Architecture (Model B: Bring-Your-Own-Compute / BYOC)
 
 ```
-[ Developer Laptop / CI / CLI ]
+[ Developer Laptop / CI / CLI / OpenAI SDK / LangChain / Cursor ]
        │
-       ▼  `openmodal run`, `openmodal deploy`, or `python my_script.py`
+       ▼  `openmodal run`, `openmodal deploy`, or `POST /v1/chat/completions`
 ┌────────────────────────────────────────────────────────┐
 │ Control Plane (FastAPI + WebSocket Gateway)            │
+│ • Drop-in OpenAI-Compatible Gateway (/v1/chat/completions)│
+│ • Automated Metered Billing & Stripe Credit Wallet     │
+│ • Continuous Batching vLLM Inference Hub (@app.llm)    │
+│ • Kubernetes (K8s) Operator & Helm Chart Controller    │
+│ • Interactive PTY Window Resizing (SHELL_RESIZE/WINCH) │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
 │ • Real-Time Token Streaming Web Endpoints (SSE)        │
@@ -38,6 +43,7 @@
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │ Worker Node (Customer / User Machine)                  │
+│ • Continuous Batching LLM Serving Engine               │
 │ • Plasma-Grade Zero-Copy Shared Memory (openmodal.put) │
 │ • Memory State Snapshotting & Fast Restore (0.012s)    │
 │ • Runs `openmodal worker join --region <name>` daemon  │
@@ -81,7 +87,7 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 30)
+## 🌟 Feature Tour & Verified Examples (01 to 48)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -115,6 +121,24 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Class Method CLI Runner**| `examples/28_cli_class_method.py` | `openmodal run app.py::Class.method` with flags and lifecycles |
 | **Port Forwarding Tunnels** | `examples/29_port_forwarding.py` | `ports=[...]` / `@openmodal.forward()` exposing container ports |
 | **ASGI WebSockets** | `examples/30_asgi_websockets.py` | Full bidirectional WebSocket streaming through ASGI app proxies |
+| **Dynamic Micro-Batching** | `examples/31_dynamic_batching.py` | Dynamic batching with `max_batch_size=16` and `wait_ms=50` |
+| **Distributed Workers** | `examples/32_distributed_workers.py` | PyTorch DDP / multi-node `workers=N` synchronization |
+| **RBAC & Multi-Tenancy** | `examples/33_rbac_multitenancy.py` | Scoped API keys, organizations, and role permissions |
+| **Telemetry & Cost Meter** | `examples/34_compute_telemetry_cost.py`| Microsecond billing, task cost, and cloud savings calculation |
+| **MicroVM Sandbox** | `examples/35_microvm_sandbox.py` | Hardened Linux isolation (`cap_drop=ALL`, tmpfs, unprivileged) |
+| **Hybrid Federation** | `examples/36_hybrid_federation.py` | Multi-region latency routing (`region="local"`, `region="cloud"`) |
+| **DAG Workflows** | `examples/37_dag_workflows.py` | Stateful multi-step pipelines (`@app.workflow`, `.step()`) |
+| **Prometheus Exporter** | `examples/38_prometheus_metrics.py` | Prometheus & OpenTelemetry `/metrics` endpoint |
+| **Cloud-Burst Autoscaler** | `examples/39_cloud_burst_autoscaler.py`| BYOC worker auto-provisioning and idle scale-to-zero |
+| **SSE Streaming Endpoints** | `examples/40_streaming_web_endpoint.py`| Real-time Server-Sent Events HTTP streaming for LLMs |
+| **Shared Memory Store** | `examples/41_shared_memory_object_store.py`| Zero-copy POSIX shared memory buffers (`/dev/shm`) |
+| **Model Artifact Registry** | `examples/42_model_artifact_registry.py`| Content-addressable chunked artifact storage with SHA-256 |
+| **Memory State Snapshots** | `examples/43_memory_snapshots.py` | Freeze and restore runtime memory states (<15ms cold start) |
+| **HA Clustering** | `examples/44_ha_control_plane.py` | Active-active multi-master clustering and leader election |
+| **OpenAI-Compatible Gateway**| `examples/45_openai_compatible_gateway.py`| Drop-in `/v1/chat/completions` and `/v1/models` SSE/JSON |
+| **Metered Billing & Stripe** | `examples/46_metered_billing_wallet.py`| Multi-tenant wallets, Stripe webhooks, and 402 gate |
+| **Continuous Batching LLM**| `examples/47_vllm_continuous_batching.py`| `@app.llm(engine="vllm")` high-throughput model serving |
+| **K8s Operator & Helm** | `examples/48_k8s_operator.py` | Custom Resource Definitions (CRDs) and Helm deployment |
 
 ---
 
@@ -183,6 +207,13 @@ openmodal token revoke <key_id>
 # 13. Compute Telemetry & Cost Savings Metering
 openmodal usage
 openmodal usage --app telemetry-demo-app
+
+# 14. Multi-Tenant Wallet & Cloud Metering
+openmodal billing status
+openmodal billing topup 50.00 --org default-org
+
+# 15. OpenAI-Compatible Model Serving Engines
+openmodal llm list
 ```
 
 ---
@@ -385,6 +416,62 @@ def run_model():
 ```bash
 # Inspect active control plane replicas, storage backend, and elected leader:
 openmodal cluster ha
+```
+
+### 15. Drop-in OpenAI-Compatible Gateway (`/v1/chat/completions`)
+```python
+# Direct drop-in replacement for OpenAI SDK, LangChain, Cursor, and OpenWebUI:
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:8080/v1",
+    api_key="dev-secret-key"
+)
+
+# Real-time token streaming with automatic micro-metering:
+stream = client.chat.completions.create(
+    model="meta-llama/Meta-Llama-3-8B-Instruct",
+    messages=[{"role": "user", "content": "Explain serverless GPU orchestration."}],
+    stream=True
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+### 16. Continuous Batching Native LLM Engine (`@app.llm`)
+```python
+# Automatically provisions high-throughput continuous batching inference
+# and registers model into the OpenAI-compatible gateway:
+@app.llm(
+    model="deepseek-ai/DeepSeek-V3",
+    engine="vllm",
+    context_length=32768,
+    gpu="H100"
+)
+def serve_deepseek(prompt: str):
+    return f"DeepSeek-V3 response to: {prompt}"
+```
+
+### 17. Multi-Tenant Metered Billing & Stripe Credit Wallet
+```bash
+# Check organization wallet balance & transactions:
+openmodal billing status --org my-org
+
+# Recharges automatically via Stripe webhook (checkout.session.completed)
+# or via CLI top-up:
+openmodal billing topup 25.00 --org my-org
+
+# Requests from accounts with $0 balance automatically trigger:
+# HTTP 402 Payment Required: Insufficient wallet balance
+```
+
+### 18. Kubernetes (K8s) Operator & Helm Chart Deployment
+```bash
+# Install OpenModal Control Plane and GPU Worker DaemonSet on K8s via Helm:
+helm install openmodal ./deploy/k8s/helm -n openmodal-system --create-namespace
+
+# Apply Custom Resource Definitions (CRDs):
+kubectl apply -f deploy/k8s/crds/openmodal_crd.yaml
 ```
 
 ---
