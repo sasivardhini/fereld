@@ -1,5 +1,7 @@
 import asyncio
 import time
+import base64
+import cloudpickle
 from typing import Dict, List, Optional, Any, Union
 from fastapi import WebSocket
 from pydantic import BaseModel, Field
@@ -31,6 +33,7 @@ class WebEndpointRecord(BaseModel):
     keep_warm: int = 0
     auth: bool = False
     is_asgi: bool = False
+    stream: bool = False
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0
@@ -75,6 +78,7 @@ class SystemState:
         self.web_endpoints: Dict[str, WebEndpointRecord] = {}
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
         self.task_wait_events: Dict[str, asyncio.Event] = {}
+        self.task_yield_queues: Dict[str, asyncio.Queue] = {}
         self.pending_queue: List[str] = []
         self.lock = asyncio.Lock()
         self._load_from_db()
@@ -252,6 +256,15 @@ class SystemState:
 
     async def broadcast_yield(self, task_id: str, data_b64: str):
         """Broadcasts yielded generator token directly to subscribers."""
+        if task_id in self.task_yield_queues:
+            try:
+                import cloudpickle
+                chunk_bytes = base64.b64decode(data_b64)
+                chunk_val = cloudpickle.loads(chunk_bytes)
+                self.task_yield_queues[task_id].put_nowait(chunk_val)
+            except Exception:
+                self.task_yield_queues[task_id].put_nowait(data_b64)
+
         subscribers = self.client_subscribers.get(task_id, [])
         dead_subs = []
         for ws in subscribers:
@@ -279,6 +292,9 @@ class SystemState:
         # Trigger event for web endpoint waiter if any
         if task_id in self.task_wait_events:
             self.task_wait_events[task_id].set()
+
+        if task_id in self.task_yield_queues:
+            self.task_yield_queues[task_id].put_nowait(None)
 
         subscribers = self.client_subscribers.get(task_id, [])
         for ws in subscribers:
@@ -330,6 +346,9 @@ class SystemState:
         # Trigger event for web endpoint waiter
         if task_id in self.task_wait_events:
             self.task_wait_events[task_id].set()
+
+        if task_id in self.task_yield_queues:
+            self.task_yield_queues[task_id].put_nowait(None)
 
         subscribers = self.client_subscribers.get(task_id, [])
         for ws in subscribers:

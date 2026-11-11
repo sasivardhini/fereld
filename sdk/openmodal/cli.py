@@ -657,6 +657,63 @@ def autoscale_check():
     print(f"  • Workers Reaped: {res.get('workers_reaped') or 'None'}")
     print()
 
+def artifact_list():
+    res = api_request("/v1/artifacts")
+    arts = res.get("artifacts", [])
+    print(f"\n📦 \033[1mOpenModal Model Artifact Registry ({len(arts)})\033[0m")
+    print(f"{'ARTIFACT NAME':<25} {'VERSION':<10} {'SIZE':<12} {'CREATED'}")
+    print("-" * 65)
+    for a in arts:
+        sz_mb = a.get("total_bytes", 0) / (1024 * 1024)
+        c_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(a.get("created_at", time.time())))
+        print(f"{a['name']:<25} {a['version']:<10} {sz_mb:>8.2f} MB   {c_time}")
+    print()
+
+def artifact_show(name: str, version: str = "latest"):
+    art = api_request(f"/v1/artifacts/{name}/{version}")
+    if not art:
+        print(f"❌ Artifact '{name}' not found.")
+        return
+    print(f"\n📦 \033[1mArtifact: {art['name']}\033[0m (version: {art['version']})")
+    sz_mb = art.get("total_bytes", 0) / (1024 * 1024)
+    print(f"  • Total Size: {sz_mb:.2f} MB")
+    print(f"  • Files ({len(art.get('manifest', {}))}):")
+    for fname, meta in art.get("manifest", {}).items():
+        f_kb = meta.get("size_bytes", 0) / 1024
+        sha = meta.get("sha256", "")[:12]
+        print(f"    - \033[36m{fname:<30}\033[0m {f_kb:>8.1f} KB  [sha256: {sha}...]")
+    print()
+
+def artifact_upload(name: str, local_path: str, version: str = "v1"):
+    from .artifact import Artifact
+    art = Artifact(name=name, version=version)
+    if os.path.isdir(local_path):
+        art.upload_dir(local_path)
+    else:
+        art.upload_file(local_path)
+    print(f"\033[32m✔ Artifact '{name}' (version {version}) uploaded & indexed successfully!\033[0m")
+
+def cluster_ha_status():
+    res = api_request("/v1/cluster/ha/status")
+    if not res:
+        print("❌ Could not connect to cluster HA manager.")
+        return
+    print("\n🏛 \033[1mOpenModal Distributed Control Plane High Availability (HA)\033[0m")
+    print("=" * 65)
+    print(f"  • Storage Engine Backend: \033[36m{res.get('backend', 'sqlite').upper()}\033[0m")
+    print(f"  • Local Node ID:          \033[1m{res.get('current_node_id')}\033[0m ({'Leader' if res.get('is_leader') else 'Follower'})")
+    print(f"  • Active Cluster Nodes:   {res.get('active_nodes_count', 0)}")
+    leader = res.get("leader")
+    if leader:
+        print(f"  • Elected Leader:         \033[32m{leader.get('node_id')}\033[0m ({leader.get('host')}:{leader.get('port')})")
+    print("-" * 65)
+    print(f"{'NODE ID':<25} {'ADDRESS':<18} {'ROLE':<10} {'STATUS'}")
+    for n in res.get("nodes", []):
+        st = "\033[32mACTIVE\033[0m" if n.get("is_active") else "\033[90mINACTIVE\033[0m"
+        role_color = "\033[32m" if n.get("role") == "LEADER" else "\033[34m"
+        print(f"{n['node_id']:<25} {n['host']}:{n['port']:<12} {role_color}{n.get('role', 'FOLLOWER'):<10}\033[0m {st}")
+    print("=" * 65 + "\n")
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -807,6 +864,23 @@ def main():
     as_sub.add_parser("status", help="Show autoscaler status and cloud workers")
     as_sub.add_parser("trigger", help="Trigger an immediate scaling evaluation")
 
+    # openmodal artifact
+    art_parser = subparsers.add_parser("artifact", help="Manage content-addressable model artifacts")
+    art_sub = art_parser.add_subparsers(dest="art_cmd")
+    art_sub.add_parser("list", help="List registered model artifacts")
+    art_show_p = art_sub.add_parser("show", help="Show artifact files and metadata")
+    art_show_p.add_argument("name", help="Artifact name")
+    art_show_p.add_argument("--version", default="latest", help="Artifact version")
+    art_up_p = art_sub.add_parser("upload", help="Upload a file or directory into artifact hub")
+    art_up_p.add_argument("name", help="Artifact name")
+    art_up_p.add_argument("path", help="Local file or directory path")
+    art_up_p.add_argument("--version", default="v1", help="Artifact version tag")
+
+    # openmodal cluster
+    clust_parser = subparsers.add_parser("cluster", help="Manage cluster and high-availability nodes")
+    clust_sub = clust_parser.add_subparsers(dest="clust_cmd")
+    clust_sub.add_parser("ha", help="Show control plane HA clustering status and leader election")
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
@@ -863,6 +937,22 @@ def main():
             autoscale_check()
         else:
             as_parser.print_help()
+
+    elif args.command == "artifact":
+        if args.art_cmd == "list":
+            artifact_list()
+        elif args.art_cmd == "show":
+            artifact_show(args.name, version=args.version)
+        elif args.art_cmd == "upload":
+            artifact_upload(args.name, args.path, version=args.version)
+        else:
+            art_parser.print_help()
+
+    elif args.command == "cluster":
+        if args.clust_cmd == "ha":
+            cluster_ha_status()
+        else:
+            clust_parser.print_help()
 
     elif args.command == "run":
         run_script(args.target, unknown)

@@ -447,6 +447,14 @@ fn(*args, **kwargs)
 
         # 2. Setup Persistent Volumes with S3 Sync Down
         volume_mounts = {}
+        shm_host_dir = "/tmp/openmodal_shm"
+        os.makedirs(shm_host_dir, exist_ok=True)
+        volume_mounts[shm_host_dir] = {"bind": "/tmp/openmodal_shm", "mode": "rw"}
+
+        snap_host_dir = "/tmp/openmodal_snapshots"
+        os.makedirs(snap_host_dir, exist_ok=True)
+        volume_mounts[snap_host_dir] = {"bind": "/tmp/openmodal_snapshots", "mode": "rw"}
+
         for container_path, vol_meta in volumes_cfg.items():
             vol_name = vol_meta.get("name", "default")
             host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")

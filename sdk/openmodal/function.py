@@ -191,6 +191,7 @@ class RemoteFunction:
         world_size: int = 1,
         region: Optional[str] = None,
         sandbox: str = "docker",
+        snapshot: bool = False,
         name: Optional[str] = None
     ):
         self.app = app
@@ -222,6 +223,7 @@ class RemoteFunction:
         self.world_size = world_size if world_size > 1 else workers
         self.region = region
         self.sandbox = sandbox
+        self.snapshot = snapshot
         self.name = name or fn.__name__
 
         if self.batched:
@@ -313,6 +315,7 @@ class RemoteFunction:
             "args": args,
             "kwargs": kwargs,
             "name": self.name,
+            "snapshot": self.snapshot
         })
         payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
 

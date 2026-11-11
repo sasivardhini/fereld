@@ -214,6 +214,40 @@ def init_db():
     )
     """)
 
+    # Model Artifacts Table (Content-Addressable Model Hub)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS artifacts (
+        name TEXT,
+        version TEXT,
+        manifest TEXT,
+        total_bytes INTEGER,
+        created_at REAL,
+        PRIMARY KEY (name, version)
+    )
+    """)
+
+    # Model Artifact Blobs (Content-Addressable Deduplicated Storage)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS artifact_blobs (
+        sha256 TEXT PRIMARY KEY,
+        size_bytes INTEGER,
+        path TEXT,
+        created_at REAL
+    )
+    """)
+
+    # High-Availability Control Plane Clustering Nodes
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS ha_cluster_nodes (
+        node_id TEXT PRIMARY KEY,
+        host TEXT,
+        port INTEGER,
+        role TEXT, -- 'LEADER', 'FOLLOWER'
+        last_heartbeat REAL,
+        is_active INTEGER DEFAULT 1
+    )
+    """)
+
     # Seed Default Organization & Root Admin Key if not present
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
@@ -816,4 +850,116 @@ class Database:
             wf["steps"] = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return workflows
+
+    # ---------------- Artifact Registry Methods ----------------
+    @staticmethod
+    def save_artifact(name: str, version: str, manifest: dict, total_bytes: int):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO artifacts (name, version, manifest, total_bytes, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, (name, version, json.dumps(manifest), total_bytes, time.time()))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_artifact(name: str, version: Optional[str] = None):
+        conn = get_db()
+        cursor = conn.cursor()
+        if version and version != "latest":
+            cursor.execute("SELECT * FROM artifacts WHERE name = ? AND version = ?", (name, version))
+            row = cursor.fetchone()
+        else:
+            # Get latest version by created_at
+            cursor.execute("SELECT * FROM artifacts WHERE name = ? ORDER BY created_at DESC LIMIT 1", (name,))
+            row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        res = dict(row)
+        res["manifest"] = json.loads(res["manifest"]) if res["manifest"] else {}
+        return res
+
+    @staticmethod
+    def list_artifacts():
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, version, total_bytes, created_at FROM artifacts ORDER BY name ASC, created_at DESC")
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def delete_artifact(name: str, version: Optional[str] = None):
+        conn = get_db()
+        cursor = conn.cursor()
+        if version:
+            cursor.execute("DELETE FROM artifacts WHERE name = ? AND version = ?", (name, version))
+        else:
+            cursor.execute("DELETE FROM artifacts WHERE name = ?", (name,))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def save_artifact_blob(sha256: str, size_bytes: int, path: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO artifact_blobs (sha256, size_bytes, path, created_at)
+        VALUES (?, ?, ?, ?)
+        """, (sha256, size_bytes, path, time.time()))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_artifact_blob(sha256: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM artifact_blobs WHERE sha256 = ?", (sha256,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+
+    # ---------------- HA Cluster Replication Methods ----------------
+    @staticmethod
+    def register_ha_node(node_id: str, host: str, port: int, role: str = "FOLLOWER"):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO ha_cluster_nodes (node_id, host, port, role, last_heartbeat, is_active)
+        VALUES (?, ?, ?, ?, ?, 1)
+        """, (node_id, host, port, role, time.time()))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def heartbeat_ha_node(node_id: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE ha_cluster_nodes SET last_heartbeat = ?, is_active = 1 WHERE node_id = ?", (time.time(), node_id))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def list_ha_nodes():
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        # Mark inactive if missed heartbeat > 15 seconds
+        cursor.execute("UPDATE ha_cluster_nodes SET is_active = 0 WHERE ? - last_heartbeat > 15.0", (now,))
+        conn.commit()
+        cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY role ASC, last_heartbeat DESC")
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
+    @staticmethod
+    def elect_ha_leader(node_id: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
+        cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER', last_heartbeat = ?, is_active = 1 WHERE node_id = ?", (time.time(), node_id))
+        conn.commit()
+        conn.close()
 

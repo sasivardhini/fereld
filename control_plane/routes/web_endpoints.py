@@ -5,6 +5,7 @@ import asyncio
 import cloudpickle
 import inspect
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
@@ -24,6 +25,7 @@ class WebEndpointRegisterRequest(BaseModel):
     keep_warm: int = 0
     auth: bool = False
     is_asgi: bool = False
+    stream: bool = False
     payload_b64: str
 
 @router.post("/v1/web/register")
@@ -41,6 +43,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
         keep_warm=req.keep_warm,
         auth=req.auth,
         is_asgi=req.is_asgi,
+        stream=req.stream,
         payload_b64=req.payload_b64
     )
     state.web_endpoints[key] = record
@@ -48,7 +51,8 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest):
     return {
         "status": "REGISTERED",
         "endpoint_url": f"/web/{req.app_name}/{req.function_name}",
-        "is_asgi": req.is_asgi
+        "is_asgi": req.is_asgi,
+        "stream": req.stream
     }
 
 @router.get("/v1/web/list")
@@ -200,7 +204,33 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         "payload_b64": runtime_payload_b64
     })
 
-    # 4. Wait for execution to finish
+    # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
+    if endpoint.stream or "text/event-stream" in request.headers.get("accept", ""):
+        import json
+        q = asyncio.Queue()
+        state.task_yield_queues[task_id] = q
+
+        async def sse_generator():
+            try:
+                while True:
+                    try:
+                        item = await asyncio.wait_for(q.get(), timeout=endpoint.timeout)
+                    except asyncio.TimeoutError:
+                        break
+                    if item is None:
+                        yield "data: [DONE]\n\n"
+                        break
+                    if isinstance(item, (dict, list)):
+                        yield f"data: {json.dumps(item)}\n\n"
+                    else:
+                        yield f"data: {json.dumps({'text': str(item)})}\n\n"
+            finally:
+                state.task_yield_queues.pop(task_id, None)
+                state.task_wait_events.pop(task_id, None)
+
+        return StreamingResponse(sse_generator(), media_type="text/event-stream")
+
+    # 4b. Wait for standard execution to finish
     try:
         await asyncio.wait_for(wait_event.wait(), timeout=endpoint.timeout)
     except asyncio.TimeoutError:
