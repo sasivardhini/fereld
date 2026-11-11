@@ -186,6 +186,34 @@ def init_db():
     )
     """)
 
+    # Workflows Table (DAG Pipelines)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS workflows (
+        workflow_id TEXT PRIMARY KEY,
+        name TEXT,
+        app_name TEXT,
+        status TEXT, -- 'RUNNING', 'COMPLETED', 'FAILED'
+        created_at REAL,
+        completed_at REAL
+    )
+    """)
+
+    # Workflow Steps Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS workflow_steps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workflow_id TEXT,
+        step_name TEXT,
+        task_id TEXT,
+        status TEXT, -- 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED'
+        duration_seconds REAL,
+        result_json TEXT,
+        error TEXT,
+        updated_at REAL,
+        FOREIGN KEY (workflow_id) REFERENCES workflows(workflow_id)
+    )
+    """)
+
     # Seed Default Organization & Root Admin Key if not present
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
@@ -720,4 +748,72 @@ class Database:
             "estimated_cloud_savings_usd": saved_usd,
             "apps": apps_breakdown
         }
+
+    @staticmethod
+    def save_workflow(wf: dict):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO workflows (workflow_id, name, app_name, status, created_at, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            wf["workflow_id"],
+            wf.get("name", "workflow"),
+            wf.get("app_name", "default"),
+            wf.get("status", "RUNNING"),
+            wf.get("created_at", time.time()),
+            wf.get("completed_at")
+        ))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def update_workflow_step(workflow_id: str, step_name: str, task_id: Optional[str], status: str, duration_seconds: float = 0.0, result_json: str = "", error: Optional[str] = None):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM workflow_steps WHERE workflow_id = ? AND step_name = ?", (workflow_id, step_name))
+        existing = cursor.fetchone()
+        now = time.time()
+        if existing:
+            cursor.execute("""
+            UPDATE workflow_steps
+            SET task_id = COALESCE(?, task_id), status = ?, duration_seconds = ?, result_json = ?, error = ?, updated_at = ?
+            WHERE workflow_id = ? AND step_name = ?
+            """, (task_id, status, duration_seconds, result_json, error, now, workflow_id, step_name))
+        else:
+            cursor.execute("""
+            INSERT INTO workflow_steps (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, now))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def get_workflow(workflow_id: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? || '%' LIMIT 1", (workflow_id, workflow_id))
+        wf_row = cursor.fetchone()
+        if not wf_row:
+            conn.close()
+            return None
+        exact_id = wf_row["workflow_id"]
+        cursor.execute("SELECT * FROM workflow_steps WHERE workflow_id = ? ORDER BY id ASC", (exact_id,))
+        steps = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        res = dict(wf_row)
+        res["steps"] = steps
+        return res
+
+    @staticmethod
+    def list_workflows(limit: int = 50):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ?", (limit,))
+        workflows = [dict(r) for r in cursor.fetchall()]
+        for wf in workflows:
+            cursor.execute("SELECT step_name, status, duration_seconds FROM workflow_steps WHERE workflow_id = ?", (wf["workflow_id"],))
+            wf["steps"] = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return workflows
 

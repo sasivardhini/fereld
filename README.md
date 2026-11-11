@@ -1,4 +1,4 @@
-# ⚡ OpenModal v1.2.0
+# ⚡ OpenModal v1.3.0
 
 > **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
 > Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
@@ -15,6 +15,9 @@
 │ Control Plane (FastAPI + WebSocket Gateway)            │
 │ • Manages user API keys & cluster worker tokens        │
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
+│ • DAG Workflow Orchestrator (@app.workflow, DAG steps) │
+│ • Prometheus & OpenTelemetry Engine (/metrics exporter)│
+│ • Cloud-Bursting Autoscaler (auto-spawning & reaper)   │
 │ • Cross-Region Hybrid Federation (latency routing)     │
 │ • Scale-to-Zero Webhooks, ASGI Apps & WebSocket Bridges│
 │ • Dispatches tasks & relays real-time log & token streams│
@@ -285,6 +288,38 @@ def process_local_stream(data: bytes):
 @app.function(region="us-east-1", gpu="4090")
 def cloud_heavy_inference(batch: list):
     ...
+```
+
+### 7. DAG Workflow Pipeline Orchestration (`@app.workflow`)
+```python
+@app.workflow()
+def ml_pipeline(dataset_name: str):
+    raw = fetch_data.step(dataset_name)
+    cleaned = preprocess.step(raw)
+    metrics = train_model.step(cleaned)
+    return metrics
+
+# Automatically resolves DAG dependencies, executes ready nodes topologically,
+# pipes outputs between steps, and handles step-level retries:
+res = ml_pipeline.run("customer_churn_q3")
+```
+
+### 8. Prometheus & OpenTelemetry Metrics Engine (`/metrics`)
+```bash
+# Query live Prometheus exposition format:
+curl http://localhost:8080/metrics
+
+# CLI terminal dashboard:
+openmodal metrics
+```
+
+### 9. Cloud-Bursting BYOC Autoscaler
+```bash
+# View live queue pressure, cloud workers, and scaling events:
+openmodal autoscale status
+
+# Trigger immediate queue drain check:
+openmodal autoscale trigger
 ```
 
 ---

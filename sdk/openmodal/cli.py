@@ -580,6 +580,83 @@ def token_revoke(key_id: str):
     if res and res.get("status") == "revoked":
         print(f"\033[33m✔ API Key '{key_id}' revoked.\033[0m")
 
+def show_metrics():
+    url = f"{config.control_plane_url}/metrics"
+    req = urllib.request.Request(url, headers={"User-Agent": "OpenModal-CLI"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            content = res.read().decode("utf-8")
+            print("\n📊 \033[1mOpenModal Prometheus & OpenTelemetry Metrics\033[0m")
+            print("=" * 65)
+            for line in content.splitlines():
+                if line.startswith("#"):
+                    print(f"\033[90m{line}\033[0m")
+                elif line.strip():
+                    parts = line.split(" ", 1)
+                    if len(parts) == 2:
+                        k, v = parts
+                        print(f"  \033[36m{k}\033[0m \033[33m{v}\033[0m")
+                    else:
+                        print(f"  {line}")
+            print("=" * 65)
+    except Exception as e:
+        print(f"❌ Error fetching /metrics: {e}")
+
+def workflow_list():
+    res = api_request("/v1/workflows")
+    wfs = res.get("workflows", [])
+    print(f"\n🔄 \033[1mOpenModal DAG Workflows ({len(wfs)})\033[0m")
+    print(f"{'WORKFLOW ID':<15} {'NAME':<25} {'STATUS':<15} {'STEPS'}")
+    print("-" * 65)
+    for wf in wfs:
+        st_color = "\033[32m" if wf["status"] == "COMPLETED" else "\033[33m"
+        st_str = f"{st_color}{wf['status']}\033[0m"
+        step_names = ", ".join(s["step_name"] for s in wf.get("steps", []))
+        print(f"{wf['workflow_id'][:12]:<15} {wf['name']:<25} {st_str:<24} {step_names}")
+    print()
+
+def workflow_show(workflow_id: str):
+    wf = api_request(f"/v1/workflows/{workflow_id}")
+    if not wf:
+        print(f"❌ Workflow '{workflow_id}' not found.")
+        return
+    print(f"\n🔄 \033[1mWorkflow: {wf['name']}\033[0m [{wf['workflow_id']}]")
+    print(f"  • App:      {wf.get('app_name')}")
+    print(f"  • Status:   {wf.get('status')}")
+    print(f"  • Steps ({len(wf.get('steps', []))}):")
+    for s in wf.get("steps", []):
+        icon = "✔" if s["status"] == "COMPLETED" else "⏳"
+        dur = f"{s.get('duration_seconds', 0.0):.2f}s"
+        print(f"    {icon} \033[1m{s['step_name']}\033[0m [{s['status']}] ({dur})")
+    print()
+
+def autoscale_status():
+    res = api_request("/v1/autoscaler/status")
+    if not res:
+        print("❌ Could not connect to autoscaler.")
+        return
+    print("\n🚀 \033[1mOpenModal Cloud-Bursting Autoscaler\033[0m")
+    print("=" * 60)
+    print(f"  • Enabled:            {'✔ Yes' if res.get('enabled') else '❌ No'}")
+    print(f"  • Queue Depth:        {res.get('queue_depth', 0)} task(s)")
+    print(f"  • Available Capacity: {res.get('total_available_capacity', 0)} slots")
+    print(f"  • Cloud Workers:      {res.get('active_cloud_workers_count', 0)} / {res.get('max_cloud_workers', 4)} max")
+    print(f"  • Idle Timeout:       {res.get('idle_timeout_seconds', 4.0)}s (Scale-to-zero)")
+    events = res.get("recent_events", [])
+    if events:
+        print(f"  • Recent Scaling Events ({len(events)}):")
+        for ev in events[-5:]:
+            ev_type = f"\033[32m{ev['type']}\033[0m" if ev['type'] == "SCALE_UP" else f"\033[36m{ev['type']}\033[0m"
+            print(f"    - [{ev_type}] Worker: {ev.get('worker_id', 'unknown')} | {ev.get('reason', '')}")
+    print("=" * 60)
+
+def autoscale_check():
+    res = api_request("/v1/autoscaler/check", method="POST")
+    print("\n🚀 \033[1mCloud-Burst Autoscaler Evaluation Triggered\033[0m")
+    print(f"  • New Worker: {res.get('new_worker_provisioned') or 'None (Queue capacity healthy)'}")
+    print(f"  • Workers Reaped: {res.get('workers_reaped') or 'None'}")
+    print()
+
 def main():
     parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
@@ -714,6 +791,22 @@ def main():
     jupyter_parser.add_argument("--gpu", default="apple", help="GPU hardware device (apple, 4090, a100, true, false)")
     jupyter_parser.add_argument("--image", default="python:3.10-slim", help="Container base image")
 
+    # openmodal workflow
+    wf_parser = subparsers.add_parser("workflow", help="Inspect DAG workflows and pipeline runs")
+    wf_sub = wf_parser.add_subparsers(dest="wf_cmd")
+    wf_sub.add_parser("list", help="List all workflow pipeline executions")
+    wf_show = wf_sub.add_parser("show", help="Inspect a specific workflow execution")
+    wf_show.add_argument("workflow_id", help="Workflow ID to inspect")
+
+    # openmodal metrics
+    subparsers.add_parser("metrics", help="Display live Prometheus and OpenTelemetry cluster metrics")
+
+    # openmodal autoscale
+    as_parser = subparsers.add_parser("autoscale", help="Manage cloud-bursting autoscaler")
+    as_sub = as_parser.add_subparsers(dest="autoscale_cmd")
+    as_sub.add_parser("status", help="Show autoscaler status and cloud workers")
+    as_sub.add_parser("trigger", help="Trigger an immediate scaling evaluation")
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
@@ -751,6 +844,25 @@ def main():
             launch_jupyter(port=args.port, gpu=args.gpu, image=args.image)
         else:
             launch_parser.print_help()
+
+    elif args.command == "workflow":
+        if args.wf_cmd == "list":
+            workflow_list()
+        elif args.wf_cmd == "show":
+            workflow_show(args.workflow_id)
+        else:
+            wf_parser.print_help()
+
+    elif args.command == "metrics":
+        show_metrics()
+
+    elif args.command == "autoscale":
+        if args.autoscale_cmd == "status":
+            autoscale_status()
+        elif args.autoscale_cmd == "trigger":
+            autoscale_check()
+        else:
+            as_parser.print_help()
 
     elif args.command == "run":
         run_script(args.target, unknown)

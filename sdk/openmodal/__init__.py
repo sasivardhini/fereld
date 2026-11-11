@@ -14,6 +14,7 @@ from .dict import Dict
 from .queue import Queue
 from .cron import Cron, Period
 from .cls import enter, exit, method
+from .workflow import Workflow, StepNode, WorkflowFunction
 from .config import config
 
 def asgi_app(label_or_fn: Optional[Union[Callable, str]] = None):
@@ -49,7 +50,7 @@ def forward(port: int):
         return fn
     return decorator
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 __all__ = [
     "App",
     "RemoteFunction",
@@ -66,6 +67,9 @@ __all__ = [
     "Queue",
     "Cron",
     "Period",
+    "Workflow",
+    "StepNode",
+    "WorkflowFunction",
     "enter",
     "exit",
     "method",

@@ -276,6 +276,11 @@ class RemoteFunction:
         task_id = self._submit_task(*args, **kwargs)
         return FunctionCall(task_id=task_id, app_name=self.app.name, function_name=self.name)
 
+    def step(self, *args, **kwargs) -> Any:
+        """Creates a StepNode for inclusion in an @app.workflow DAG."""
+        from .workflow import StepNode
+        return StepNode(func=self, args=args, kwargs=kwargs, name=self.name, retries=self.retries)
+
     def remote_gen(self, *args, **kwargs) -> Generator[Any, None, None]:
         """
         Executes a generator function remotely, streaming yielded values (LLM tokens, batches)

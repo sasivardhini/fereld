@@ -101,7 +101,7 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.2.0</span>
+                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.3.0</span>
                 </h1>
                 <p class="text-xs text-slate-400">BYOC Serverless Python • Dynamic Micro-Batching • Distributed Multi-Worker • RBAC • Compute Telemetry</p>
             </div>

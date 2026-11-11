@@ -105,3 +105,4 @@ if __name__ == "__main__":
         print("✔ Secondary 'us-east-1' worker terminated cleanly.")
 
     print("\n🎉 Example 36 (Cross-Region Hybrid Federation) PASSED successfully!")
+

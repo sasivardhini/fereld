@@ -245,6 +245,17 @@ class App:
             return remote_fn
         return decorator
 
+    def workflow(self, name: Optional[str] = None):
+        """
+        Decorator that defines a multi-step DAG workflow pipeline.
+        Steps created with fn.step(...) are orchestrated topologically with automatic
+        dependency resolution and step-level retries.
+        """
+        from .workflow import WorkflowFunction
+        def decorator(fn: Callable):
+            return WorkflowFunction(self, fn, name=name)
+        return decorator
+
     def _register_cron_job(self, remote_fn: RemoteFunction, schedule: Union[Cron, Period]):
         cron_url = f"{config.control_plane_url}/v1/cron/register"
         payload_bytes = cloudpickle.dumps({

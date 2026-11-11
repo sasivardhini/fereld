@@ -1,0 +1,74 @@
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any
+import time
+from ..database import Database
+from ..auth import verify_api_key
+
+router = APIRouter(prefix="/v1/workflows", tags=["workflows"])
+
+class WorkflowCreateRequest(BaseModel):
+    workflow_id: str
+    name: str
+    app_name: str = "default"
+    status: str = "RUNNING"
+    created_at: float = Field(default_factory=time.time)
+
+class WorkflowStepUpdateRequest(BaseModel):
+    task_id: Optional[str] = None
+    status: str  # 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED'
+    duration_seconds: float = 0.0
+    result_json: str = ""
+    error: Optional[str] = None
+
+class WorkflowCompleteRequest(BaseModel):
+    status: str = "COMPLETED"  # 'COMPLETED', 'FAILED'
+    completed_at: float = Field(default_factory=time.time)
+
+@router.post("")
+async def create_workflow(req: WorkflowCreateRequest, key_info: dict = Depends(verify_api_key)):
+    Database.save_workflow(req.dict())
+    return {"status": "created", "workflow_id": req.workflow_id}
+
+@router.patch("/{workflow_id}/steps/{step_name}")
+async def update_step(
+    workflow_id: str,
+    step_name: str,
+    req: WorkflowStepUpdateRequest,
+    key_info: dict = Depends(verify_api_key)
+):
+    Database.update_workflow_step(
+        workflow_id=workflow_id,
+        step_name=step_name,
+        task_id=req.task_id,
+        status=req.status,
+        duration_seconds=req.duration_seconds,
+        result_json=req.result_json,
+        error=req.error
+    )
+    return {"status": "updated", "workflow_id": workflow_id, "step_name": step_name}
+
+@router.patch("/{workflow_id}/complete")
+async def complete_workflow(
+    workflow_id: str,
+    req: WorkflowCompleteRequest,
+    key_info: dict = Depends(verify_api_key)
+):
+    wf = Database.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    wf["status"] = req.status
+    wf["completed_at"] = req.completed_at
+    Database.save_workflow(wf)
+    return {"status": "completed", "workflow_id": workflow_id}
+
+@router.get("/{workflow_id}")
+async def get_workflow(workflow_id: str, key_info: dict = Depends(verify_api_key)):
+    wf = Database.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return wf
+
+@router.get("")
+async def list_workflows(limit: int = 50, key_info: dict = Depends(verify_api_key)):
+    return {"workflows": Database.list_workflows(limit=limit)}
