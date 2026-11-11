@@ -208,6 +208,50 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
             _verify_stripe_signature(payload, f"t={ts},v1=deadbeef", secret)
         self.assertEqual(ctx2.exception.status_code, 401)
 
+    def test_volume_path_traversal_protection(self):
+        from fastapi import HTTPException
+        from control_plane.routes.volumes import _get_vol_path
+
+        # Normal valid volume and subpath
+        path = _get_vol_path("myvol", "sub/file.txt")
+        self.assertTrue(path.endswith("myvol/sub/file.txt"))
+
+        # Traversal in volume name
+        with self.assertRaises(HTTPException) as ctx:
+            _get_vol_path("../../etc", "passwd")
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        # Traversal in subpath
+        with self.assertRaises(HTTPException) as ctx2:
+            _get_vol_path("myvol", "../../etc/passwd")
+        self.assertEqual(ctx2.exception.status_code, 400)
+
+    def test_snapshot_path_traversal_protection(self):
+        from sdk.openmodal.snapshot import Snapshot
+
+        # Valid snapshot id
+        self.assertEqual(Snapshot._validate_snapshot_id("my-model-weights_v1"), "my-model-weights_v1")
+
+        # Traversal attempts
+        with self.assertRaises(ValueError):
+            Snapshot._validate_snapshot_id("../../../etc/shadow")
+        with self.assertRaises(ValueError):
+            Snapshot._validate_snapshot_id("foo/bar")
+
+    def test_timing_safe_auth_verification(self):
+        from control_plane.auth import verify_cluster_token, _resolve_token
+        from fastapi import HTTPException
+
+        self.assertTrue(verify_cluster_token("cluster-secret-token"))
+        self.assertFalse(verify_cluster_token("invalid-token"))
+
+        res = _resolve_token("dev-secret-key")
+        self.assertEqual(res["role"], "admin")
+
+        with self.assertRaises(HTTPException) as ctx:
+            _resolve_token("wrong-secret-token")
+        self.assertEqual(ctx.exception.status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

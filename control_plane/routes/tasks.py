@@ -196,27 +196,44 @@ async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_ap
 
     # 2. Forward execution order to the worker node over WebSocket
     ws = state.worker_sockets.get(worker.worker_id)
+    dispatch_ok = False
     if ws:
-        await ws.send_json({
-            "type": "RUN_TASK",
+        try:
+            await ws.send_json({
+                "type": "RUN_TASK",
+                "task_id": task_id,
+                "app_name": req.app_name,
+                "function_name": req.function_name,
+                "image": req.image,
+                "image_recipe": req.image_recipe,
+                "volumes": req.volumes,
+                "gpu": req.gpu,
+                "cpu": req.cpu,
+                "memory": req.memory,
+                "timeout": req.timeout,
+                "keep_warm": req.keep_warm,
+                "ports": req.ports or [],
+                "env": resolved_env,
+                "mounts": req.mounts or [],
+                "region": req.region,
+                "sandbox": req.sandbox,
+                "payload_b64": req.payload_b64
+            })
+            dispatch_ok = True
+        except Exception:
+            dispatch_ok = False
+
+    if not dispatch_ok:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        task.status = "QUEUED"
+        task.worker_id = None
+        Database.save_task(task.dict())
+        state.pending_queue.append(task_id)
+        return {
             "task_id": task_id,
-            "app_name": req.app_name,
-            "function_name": req.function_name,
-            "image": req.image,
-            "image_recipe": req.image_recipe,
-            "volumes": req.volumes,
-            "gpu": req.gpu,
-            "cpu": req.cpu,
-            "memory": req.memory,
-            "timeout": req.timeout,
-            "keep_warm": req.keep_warm,
-            "ports": req.ports or [],
-            "env": resolved_env,
-            "mounts": req.mounts or [],
-            "region": req.region,
-            "sandbox": req.sandbox,
-            "payload_b64": req.payload_b64
-        })
+            "worker_id": "queued",
+            "status": "QUEUED"
+        }
 
     return {
         "task_id": task_id,
@@ -416,28 +433,34 @@ async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Quer
         state.client_subscribers[task_id] = []
     state.client_subscribers[task_id].append(websocket)
 
-    # Replay any logs already buffered
-    if task_id in state.tasks:
-        for past_log in state.tasks[task_id].logs:
-            await websocket.send_json({"type": "log", "data": past_log})
-
-        # Check if already finished
-        if state.tasks[task_id].status == "COMPLETED":
-            await websocket.send_json({
-                "type": "done",
-                "result_b64": state.tasks[task_id].result_b64
-            })
-            return
-        elif state.tasks[task_id].status == "FAILED":
-            await websocket.send_json({
-                "type": "error",
-                "error": state.tasks[task_id].error
-            })
-            return
-
     try:
+        # Replay any logs already buffered
+        if task_id in state.tasks:
+            for past_log in state.tasks[task_id].logs:
+                await websocket.send_json({"type": "log", "data": past_log})
+
+            # Check if already finished
+            if state.tasks[task_id].status == "COMPLETED":
+                await websocket.send_json({
+                    "type": "done",
+                    "result_b64": state.tasks[task_id].result_b64
+                })
+                await websocket.close()
+                return
+            elif state.tasks[task_id].status == "FAILED":
+                err_data = {"type": "error", "error": state.tasks[task_id].error}
+                if state.tasks[task_id].debug_context:
+                    err_data["debug_context"] = state.tasks[task_id].debug_context
+                await websocket.send_json(err_data)
+                await websocket.close()
+                return
+
         while True:
             await websocket.receive_text()
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
         if task_id in state.client_subscribers and websocket in state.client_subscribers[task_id]:
             state.client_subscribers[task_id].remove(websocket)
+            if not state.client_subscribers[task_id]:
+                del state.client_subscribers[task_id]

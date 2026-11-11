@@ -412,3 +412,8 @@ class TestV16CompleteFeatures(unittest.TestCase):
         html = html_raw.decode("utf-8")
         self.assertIn("/ws/shell?token=", html)
         self.assertNotIn("Simulate interactive shell output", html)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

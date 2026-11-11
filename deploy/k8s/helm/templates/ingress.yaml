@@ -1,0 +1,29 @@
+{{- if .Values.controlPlane.ingress.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "openmodal.fullname" . }}
+  labels:
+    {{- include "openmodal.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/websocket-services: {{ include "openmodal.fullname" . }}-control-plane
+spec:
+  ingressClassName: {{ .Values.controlPlane.ingress.className | quote }}
+  rules:
+    {{- range .Values.controlPlane.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "openmodal.fullname" $ }}-control-plane
+                port:
+                  number: 8080
+          {{- end }}
+    {{- end }}
+{{- end }}

@@ -183,21 +183,28 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     # 3. Dispatch to worker
     ws = state.worker_sockets.get(worker.worker_id)
     if not ws:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.task_wait_events.pop(task_id, None)
         raise HTTPException(status_code=503, detail="Worker socket disconnected.")
 
-    await ws.send_json({
-        "type": "RUN_TASK",
-        "task_id": task_id,
-        "app_name": endpoint.app_name,
-        "function_name": endpoint.function_name,
-        "image": endpoint.image,
-        "image_recipe": endpoint.image_recipe,
-        "volumes": endpoint.volumes,
-        "gpu": endpoint.gpu,
-        "timeout": endpoint.timeout,
-        "keep_warm": endpoint.keep_warm,
-        "payload_b64": runtime_payload_b64
-    })
+    try:
+        await ws.send_json({
+            "type": "RUN_TASK",
+            "task_id": task_id,
+            "app_name": endpoint.app_name,
+            "function_name": endpoint.function_name,
+            "image": endpoint.image,
+            "image_recipe": endpoint.image_recipe,
+            "volumes": endpoint.volumes,
+            "gpu": endpoint.gpu,
+            "timeout": endpoint.timeout,
+            "keep_warm": endpoint.keep_warm,
+            "payload_b64": runtime_payload_b64
+        })
+    except Exception as e:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.task_wait_events.pop(task_id, None)
+        raise HTTPException(status_code=503, detail=f"Failed to dispatch to worker: {e}")
 
     # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
     if endpoint.stream or "text/event-stream" in request.headers.get("accept", ""):

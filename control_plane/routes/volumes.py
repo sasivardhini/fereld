@@ -10,11 +10,17 @@ router = APIRouter()
 VOLUMES_DIR = "/tmp/openmodal_volumes"
 
 def _get_vol_path(vol_name: str, subpath: str = "") -> str:
-    base = os.path.abspath(os.path.join(VOLUMES_DIR, vol_name))
+    root_vol_dir = os.path.abspath(VOLUMES_DIR)
+    clean_vol = vol_name.strip()
+    if not clean_vol or "/" in clean_vol or "\\" in clean_vol or ".." in clean_vol:
+        raise HTTPException(status_code=400, detail="Invalid volume name")
+    base = os.path.abspath(os.path.join(root_vol_dir, clean_vol))
+    if not (base == root_vol_dir or base.startswith(root_vol_dir + os.sep)):
+        raise HTTPException(status_code=400, detail="Invalid volume name traversal")
     if not subpath:
         return base
     target = os.path.abspath(os.path.join(base, subpath.lstrip("/")))
-    if not target.startswith(base):
+    if not (target == base or target.startswith(base + os.sep)):
         raise HTTPException(status_code=400, detail="Invalid volume path traversal")
     return target
 

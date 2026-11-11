@@ -15,13 +15,17 @@ async def test_shell():
         msg = await ws.recv()
         print(f"Shell Banner: {msg.strip()}")
 
+        # Wait for container to be ready
+        ready_chunk = await asyncio.wait_for(ws.recv(), timeout=60.0)
+        print(f"Container: {ready_chunk.strip()}")
+
         # Send command
         await ws.send("uname -a && python --version && exit\n")
 
         received = ""
         while True:
             try:
-                chunk = await asyncio.wait_for(ws.recv(), timeout=4.0)
+                chunk = await asyncio.wait_for(ws.recv(), timeout=8.0)
                 print(f"[RECV]: {repr(chunk)}")
                 received += chunk
                 if "Linux" in received or "Python" in received:

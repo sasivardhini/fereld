@@ -296,8 +296,9 @@ class OpenModalWorker:
             print("🎮 GPUs Detected: None (CPU Mode)")
         print(f"🔗 Connecting to Control Plane: {self.server_url} ...")
 
-        # Start background warm container reaper
+        # Start background warm container reaper & image pre-caching
         asyncio.create_task(self._reap_warm_containers())
+        asyncio.create_task(self._precache_base_images())
 
         retry_delay = 2
         while True:
@@ -341,16 +342,16 @@ class OpenModalWorker:
                                 asyncio.create_task(self._start_shell(ws, msg))
                             elif msg_type == "SHELL_INPUT":
                                 session_id = msg.get("session_id")
-                                for _ in range(20):
+                                for _ in range(250):
                                     if session_id in self.active_shells:
                                         break
-                                    await asyncio.sleep(0.05)
+                                    await asyncio.sleep(0.1)
 
                                 if session_id in self.active_shells:
                                     try:
                                         self.active_shells[session_id]["sock"]._sock.send(msg.get("data", "").encode())
-                                    except Exception:
-                                        pass
+                                    except Exception as e:
+                                        print(f"⚠️ [Shell Input Send Error]: {e}")
                             elif msg_type == "SHELL_RESIZE":
                                 session_id = msg.get("session_id")
                                 rows = msg.get("rows", 24)
@@ -403,6 +404,29 @@ class OpenModalWorker:
                 await ws.send(json.dumps({"type": "HEARTBEAT", "timestamp": time.time()}))
             except Exception:
                 break
+
+    async def _precache_base_images(self):
+        """Asynchronously pre-caches standard baseline images (e.g. python:3.10-slim) in local Docker cache."""
+        precache_env = os.getenv("OPENMODAL_PRECACHE_IMAGES", "python:3.10-slim")
+        target_images = [img.strip() for img in precache_env.split(",") if img.strip()]
+        loop = asyncio.get_running_loop()
+
+        for img_name in target_images:
+            def _check_and_pull():
+                try:
+                    self.docker_client.images.get(img_name)
+                    return True
+                except Exception:
+                    try:
+                        print(f"📦 [Image Pre-cache] Pulling base image {img_name} in background...")
+                        self.docker_client.images.pull(img_name)
+                        print(f"✔ [Image Pre-cache] Successfully cached {img_name}")
+                        return True
+                    except Exception as err:
+                        print(f"⚠️  [Image Pre-cache Warning] Could not pull {img_name}: {err}")
+                        return False
+
+            await loop.run_in_executor(None, _check_and_pull)
 
     async def _reap_warm_containers(self):
         """Periodically checks and shuts down idle keep-warm containers and expired sandboxes."""
@@ -966,7 +990,7 @@ fn(*args, **kwargs)
             # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
             if keep_warm <= 0 and container:
                 try:
-                    await loop.run_in_executor(None, container.remove, True)
+                    await loop.run_in_executor(None, lambda: container.remove(force=True))
                 except Exception:
                     pass
                 if not held_for_debug and workdir and os.path.exists(workdir):
@@ -979,33 +1003,44 @@ fn(*args, **kwargs)
         use_gpu = msg.get("gpu", False)
         loop = asyncio.get_running_loop()
 
-        device_requests = []
-        if use_gpu and self.specs["gpus"]:
-            has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
-            if has_nvidia:
-                device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
+        try:
+            device_requests = []
+            if use_gpu and self.specs["gpus"]:
+                has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
+                if has_nvidia:
+                    device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
 
-        def _spawn_shell():
-            c = self.docker_client.containers.run(
-                image=image,
-                command=["/bin/sh"],
-                stdin_open=True,
-                tty=True,
-                detach=True,
-                device_requests=device_requests
-            )
-            sock = c.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
-            return c, sock
+            def _spawn_shell():
+                c = self.docker_client.containers.run(
+                    image=image,
+                    command=["/bin/sh"],
+                    stdin_open=True,
+                    tty=True,
+                    detach=True,
+                    device_requests=device_requests
+                )
+                sock = c.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
+                return c, sock
 
-        container, sock = await loop.run_in_executor(None, _spawn_shell)
-        self.active_shells[session_id] = {"container": container, "sock": sock}
-        print(f"🖥️  [Interactive Shell] Spawned session {session_id} on container {container.short_id}")
+            container, sock = await loop.run_in_executor(None, _spawn_shell)
+            self.active_shells[session_id] = {"container": container, "sock": sock}
+            print(f"🖥️  [Interactive Shell] Spawned session {session_id} on container {container.short_id}", flush=True)
 
-        await ws.send(json.dumps({
-            "type": "SHELL_OUTPUT",
-            "session_id": session_id,
-            "data": f"\r\n\033[32m✔ [Container {container.short_id} Online]\033[0m\r\n# "
-        }))
+            await ws.send(json.dumps({
+                "type": "SHELL_OUTPUT",
+                "session_id": session_id,
+                "data": f"\r\n\033[32m✔ [Container {container.short_id} Online]\033[0m\r\n# "
+            }))
+        except Exception as e:
+            import traceback
+            print(f"❌ [Shell Spawn Error]: {e}", flush=True)
+            traceback.print_exc()
+            await ws.send(json.dumps({
+                "type": "SHELL_OUTPUT",
+                "session_id": session_id,
+                "data": f"\r\n\033[31m✖ [Container Spawn Failed: {e}]\033[0m\r\n"
+            }))
+            return
 
         def _read_pty():
             import threading

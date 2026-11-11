@@ -9,4 +9,8 @@ build/
 *.egg-info/
 logs/
 .openmodal.pids
+*.db-wal
+*.db-shm
+*.snap
+
 

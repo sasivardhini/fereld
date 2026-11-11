@@ -84,11 +84,19 @@ if __name__ == "__main__":
 
     try:
         # Give worker a moment to connect and handshake
-        time.sleep(2.0)
+        east_res = None
+        for attempt in range(12):
+            try:
+                time.sleep(1.0)
+                east_res = process_on_us_east.remote("federated-cloud-payload")
+                break
+            except RuntimeError as e:
+                if "503" in str(e) and attempt < 11:
+                    continue
+                raise
 
         # 4. Dispatch task targeted to region='us-east-1'
         print("👉 4. Dispatching workload targeted to region='us-east-1'...")
-        east_res = process_on_us_east.remote("federated-cloud-payload")
         print(f"✔ Task routed to us-east-1 worker: {east_res}")
         assert east_res["status"] == "US_EAST_OK"
         assert east_res["processed"] == "FEDERATED-CLOUD-PAYLOAD"

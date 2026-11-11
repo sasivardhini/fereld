@@ -34,7 +34,7 @@ for i in {1..30}; do
 done
 
 # 2. Start Worker Agent
-nohup python agent/worker.py --server http://localhost:8080 --token "${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}" > "$DIR/logs/agent.log" 2>&1 &
+nohup python -u agent/worker.py --server http://localhost:8080 --token "${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}" > "$DIR/logs/agent.log" 2>&1 &
 WORKER_PID=$!
 
 echo "$CP_PID $WORKER_PID" > "$PID_FILE"

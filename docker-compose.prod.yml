@@ -1,0 +1,49 @@
+version: "3.8"
+
+services:
+  control-plane:
+    image: python:3.10-slim
+    restart: unless-stopped
+    command: >
+      sh -c "pip install -r control_plane/requirements.txt &&
+             python -m uvicorn control_plane.main:app --host 0.0.0.0 --port 8080"
+    working_dir: /app
+    volumes:
+      - .:/app
+      - openmodal-data:/tmp/openmodal_runs
+      - openmodal-volumes:/tmp/openmodal_volumes
+    environment:
+      - OPENMODAL_PORT=8080
+      - OPENMODAL_HOST=0.0.0.0
+      - OPENMODAL_API_KEY=${OPENMODAL_API_KEY:-prod-secret-admin-key}
+      - OPENMODAL_CLUSTER_TOKEN=${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}
+      - OPENMODAL_DB_PATH=/tmp/openmodal_runs/openmodal.db
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/docs"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  worker-node:
+    image: python:3.10-slim
+    restart: unless-stopped
+    command: >
+      sh -c "pip install -r agent/requirements.txt &&
+             python -u agent/worker.py --server http://control-plane:8080 --token ${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token} --region cloud"
+    working_dir: /app
+    volumes:
+      - .:/app
+      - /var/run/docker.sock:/var/run/docker.sock
+      - openmodal-volumes:/tmp/openmodal_volumes
+      - openmodal-data:/tmp/openmodal_runs
+    depends_on:
+      - control-plane
+    environment:
+      - OPENMODAL_CLUSTER_TOKEN=${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}
+      - OPENMODAL_PRECACHE_IMAGES=python:3.10-slim
+
+volumes:
+  openmodal-data:
+  openmodal-volumes:

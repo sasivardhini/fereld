@@ -1,3 +1,4 @@
+import hmac
 from fastapi import Header, HTTPException
 from typing import Optional
 from .config import ADMIN_API_KEY, CLUSTER_TOKEN
@@ -18,7 +19,7 @@ def _resolve_token(token: str, required_role: str = "member", allow_cluster_toke
     if not token:
         raise HTTPException(status_code=401, detail="Missing Authorization Bearer token")
 
-    if token == ADMIN_API_KEY or (allow_cluster_token and token == CLUSTER_TOKEN):
+    if hmac.compare_digest(token, ADMIN_API_KEY) or (allow_cluster_token and hmac.compare_digest(token, CLUSTER_TOKEN)):
         return {"key_id": "root-admin", "name": "root-admin", "role": "admin", "org_id": "default-org"}
 
     key_info = Database.validate_token(token)
@@ -58,7 +59,7 @@ def verify_ws_token(token: Optional[str], required_role: str = "member", allow_c
 
 def verify_cluster_token(token: Optional[str]) -> bool:
     """Validates a worker cluster join token."""
-    return bool(token and token == CLUSTER_TOKEN)
+    return bool(token and hmac.compare_digest(token, CLUSTER_TOKEN))
 
 
 def verify_api_key(authorization: Optional[str] = Header(None)) -> dict:

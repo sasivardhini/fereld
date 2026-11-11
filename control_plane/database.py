@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Any
 from .config import DB_PATH, ADMIN_API_KEY
 
 def get_db():
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -14,6 +14,11 @@ def init_db():
     """Initializes persistent SQLite schema."""
     conn = get_db()
     cursor = conn.cursor()
+    try:
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+    except Exception:
+        pass
 
     # Tasks Table
     cursor.execute("""

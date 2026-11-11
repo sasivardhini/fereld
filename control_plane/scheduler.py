@@ -237,19 +237,27 @@ class CronScheduler:
 
         ws = state.worker_sockets.get(worker.worker_id)
         if ws:
-            print(f"⏰ [Cron Dispatched] {job_key} -> Task {task_id[:8]} on worker {worker.worker_id[:8]}")
-            await ws.send_json({
-                "type": "RUN_TASK",
-                "task_id": task_id,
-                "app_name": app_name,
-                "function_name": fn_name,
-                "image": job["image"],
-                "image_recipe": job.get("image_recipe"),
-                "volumes": job.get("volumes", {}),
-                "gpu": job.get("gpu", False),
-                "timeout": job.get("timeout", 300),
-                "payload_b64": job["payload_b64"]
-            })
+            try:
+                print(f"⏰ [Cron Dispatched] {job_key} -> Task {task_id[:8]} on worker {worker.worker_id[:8]}")
+                await ws.send_json({
+                    "type": "RUN_TASK",
+                    "task_id": task_id,
+                    "app_name": app_name,
+                    "function_name": fn_name,
+                    "image": job["image"],
+                    "image_recipe": job.get("image_recipe"),
+                    "volumes": job.get("volumes", {}),
+                    "gpu": job.get("gpu", False),
+                    "timeout": job.get("timeout", 300),
+                    "payload_b64": job["payload_b64"]
+                })
+            except Exception as e:
+                worker.active_tasks = max(0, worker.active_tasks - 1)
+                task.status = "FAILED"
+                task.error = f"Failed to dispatch cron task: {e}"
+                Database.save_task(task.dict())
+        else:
+            worker.active_tasks = max(0, worker.active_tasks - 1)
 
 scheduler = CronScheduler()
 

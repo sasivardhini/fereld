@@ -1,0 +1,57 @@
+{{- if .Values.workerDaemonSet.enabled -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "openmodal.fullname" . }}-worker-daemon
+  labels:
+    {{- include "openmodal.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  selector:
+    matchLabels:
+      {{- include "openmodal.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "openmodal.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      hostPID: true
+      {{- with .Values.workerDaemonSet.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.workerDaemonSet.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: "{{ .Values.workerDaemonSet.image.repository }}:{{ .Values.workerDaemonSet.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - "python"
+            - "-u"
+            - "agent/worker.py"
+            - "--server"
+            - "http://{{ include "openmodal.fullname" . }}-control-plane:8080"
+            - "--token"
+            - "$(OPENMODAL_CLUSTER_TOKEN)"
+            - "--region"
+            - "k8s-cloud"
+          env:
+            - name: OPENMODAL_CLUSTER_TOKEN
+              value: "cluster-secret-token"
+          securityContext:
+            privileged: true
+          resources:
+            {{- toYaml .Values.workerDaemonSet.resources | nindent 12 }}
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /var/run/docker.sock
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+{{- end }}
