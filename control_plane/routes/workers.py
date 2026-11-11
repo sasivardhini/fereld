@@ -81,12 +81,18 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
 
             elif msg_type == "TASK_FAILED":
                 error_text = data.get("error", "Execution failed")
-                await state.notify_task_failed(task_id, error_text)
+                debug_ctx = data.get("debug_context")
+                await state.notify_task_failed(task_id, error_text, debug_context=debug_ctx)
 
             elif msg_type == "SANDBOX_RESPONSE":
                 req_id = data.get("request_id")
                 if req_id:
                     state.set_sandbox_response(req_id, data)
+
+            elif msg_type == "DEBUG_RESPONSE":
+                req_id = data.get("request_id")
+                if req_id:
+                    state.set_debug_response(req_id, data)
 
     except WebSocketDisconnect:
         if worker_id:

@@ -338,6 +338,72 @@ async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))
         raise HTTPException(status_code=404, detail="Task not found")
     return task
 
+class DebugEvalRequest(BaseModel):
+    expression: str
+    frame_index: int = -1
+
+@router.get("/v1/tasks/{task_id}/debug")
+async def get_task_debug_context(task_id: str, auth: dict = Depends(require_role("read_only"))):
+    task = _find_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return {
+        "task_id": task.task_id,
+        "status": task.status,
+        "error": task.error,
+        "debug_context": task.debug_context,
+    }
+
+@router.post("/v1/tasks/{task_id}/debug/eval")
+async def eval_in_task_debug(task_id: str, req: DebugEvalRequest, auth: dict = Depends(verify_api_key)):
+    task = _find_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    ws = state.worker_sockets.get(task.worker_id) if task.worker_id else None
+    if ws:
+        req_id = f"dbg-{uuid.uuid4().hex[:8]}"
+        await ws.send_json({
+            "type": "DEBUG_EVAL",
+            "request_id": req_id,
+            "task_id": task.task_id,
+            "expression": req.expression,
+            "frame_index": req.frame_index,
+        })
+        resp = await state.await_debug_response(req_id, timeout=15.0)
+        if resp and resp.get("status") == "OK":
+            return resp
+
+    # Fallback: read-only inspect against captured frame locals from debug_context
+    dbg = task.debug_context or {}
+    frames = dbg.get("frames") or []
+    if not frames:
+        raise HTTPException(status_code=404, detail="No debug context available for this task")
+    try:
+        frame = frames[req.frame_index]
+    except IndexError:
+        frame = frames[-1]
+    expr = req.expression.strip()
+    locals_map = frame.get("locals") or {}
+    if expr in locals_map:
+        return {"status": "OK", "source": "captured_locals", "result": locals_map[expr]}
+    if expr == "locals()":
+        return {"status": "OK", "source": "captured_locals", "result": locals_map}
+    raise HTTPException(status_code=400, detail=f"Live container not held; variable '{expr}' not in captured locals")
+
+@router.post("/v1/tasks/{task_id}/debug/release")
+async def release_task_debug(task_id: str, auth: dict = Depends(verify_api_key)):
+    task = _find_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+    ws = state.worker_sockets.get(task.worker_id) if task.worker_id else None
+    if ws:
+        try:
+            await ws.send_json({"type": "DEBUG_RELEASE", "task_id": task.task_id})
+        except Exception:
+            pass
+    return {"status": "RELEASED", "task_id": task.task_id}
+
 @router.websocket("/v1/tasks/{task_id}/stream")
 async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
     if not verify_ws_token(token, required_role="read_only"):

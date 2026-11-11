@@ -13,6 +13,7 @@ class LoRARegisterRequest(BaseModel):
     app_name: str = "default-app"
     adapter_path: str = ""
     config_json: str = "{}"
+    payload_b64: str = ""
 
 @router.post("/register")
 async def register_lora(req: LoRARegisterRequest, auth=Depends(verify_api_key)):
@@ -21,7 +22,8 @@ async def register_lora(req: LoRARegisterRequest, auth=Depends(verify_api_key)):
         base_model=req.base_model,
         app_name=req.app_name,
         adapter_path=req.adapter_path,
-        config_json=req.config_json
+        config_json=req.config_json,
+        payload_b64=req.payload_b64,
     )
     return {
         "status": "REGISTERED",

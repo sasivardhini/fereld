@@ -69,6 +69,13 @@ async def get_workflow(workflow_id: str, key_info: dict = Depends(verify_api_key
         raise HTTPException(status_code=404, detail="Workflow not found")
     return wf
 
+@router.post("/{workflow_id}/recover")
+async def recover_workflow(workflow_id: str, key_info: dict = Depends(verify_api_key)):
+    wf = Database.recover_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return {"status": "RECOVERED", "workflow": wf}
+
 @router.get("")
 async def list_workflows(limit: int = 50, key_info: dict = Depends(verify_api_key)):
     return {"workflows": Database.list_workflows(limit=limit)}

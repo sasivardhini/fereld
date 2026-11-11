@@ -69,9 +69,10 @@ class FunctionCall:
         ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream?token={config.api_key}"
         result_payload = None
         error_msg = None
+        debug_context = None
 
         async def _stream():
-            nonlocal result_payload, error_msg
+            nonlocal result_payload, error_msg, debug_context
             async with websockets.connect(ws_url) as ws:
                 while True:
                     msg_raw = await ws.recv()
@@ -92,6 +93,7 @@ class FunctionCall:
 
                     elif event_type == "error":
                         error_msg = msg.get("error", "Unknown remote error occurred")
+                        debug_context = msg.get("debug_context")
                         break
 
         try:
@@ -104,10 +106,66 @@ class FunctionCall:
 
         if error_msg:
             if os.environ.get("OPENMODAL_DEBUG") == "1":
+                if not debug_context:
+                    try:
+                        dbg_req = urllib.request.Request(
+                            f"{config.control_plane_url}/v1/tasks/{self.task_id}/debug",
+                            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                        )
+                        with urllib.request.urlopen(dbg_req, timeout=5) as r:
+                            debug_context = json.loads(r.read().decode("utf-8")).get("debug_context")
+                    except Exception:
+                        debug_context = None
+
                 print(f"\n\033[1;31m🚨 [OpenModal Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
                 print(f"\033[36m⚡ [Debug Session Attached]\033[0m Inspecting remote execution context for task {self.task_id[:8]}...")
-                print("   • Container State: PAUSED for post-mortem analysis")
-                print("   • Traceback captured & symbols resolved.")
+                if debug_context:
+                    frames = debug_context.get("frames") or []
+                    print(f"   • Exception: {debug_context.get('exception_type', 'Error')}: {debug_context.get('exception_message', error_msg)}")
+                    print(f"   • Captured Stack Frames ({len(frames)}):")
+                    for idx, fr in enumerate(frames):
+                        print(f"     [{idx}] {fr.get('filename')}:{fr.get('lineno')} in {fr.get('function')}()")
+                        locs = fr.get("locals") or {}
+                        if locs:
+                            loc_summary = ", ".join(f"{k}={v}" for k, v in list(locs.items())[:8])
+                            print(f"         locals: {{{loc_summary}}}")
+                    if os.environ.get("OPENMODAL_DEBUG_INTERACTIVE") == "1" and sys.stdin.isatty():
+                        print("   • Interactive Eval Mode (`c` or `q` to exit debugger):")
+                        while True:
+                            try:
+                                expr = input("   om-pdb> ").strip()
+                            except EOFError:
+                                break
+                            if not expr or expr in ("c", "continue", "q", "quit", "exit"):
+                                break
+                            try:
+                                eval_req = urllib.request.Request(
+                                    f"{config.control_plane_url}/v1/tasks/{self.task_id}/debug/eval",
+                                    data=json.dumps({"expression": expr, "frame_index": -1}).encode("utf-8"),
+                                    headers={
+                                        "Authorization": f"Bearer {config.api_key}",
+                                        "Content-Type": "application/json",
+                                        "User-Agent": "OpenModal-SDK",
+                                    },
+                                    method="POST",
+                                )
+                                with urllib.request.urlopen(eval_req, timeout=10) as er:
+                                    eval_res = json.loads(er.read().decode("utf-8"))
+                                    print(f"   => {eval_res.get('result')}")
+                            except Exception as ee:
+                                print(f"   ! eval error: {ee}")
+                        try:
+                            rel_req = urllib.request.Request(
+                                f"{config.control_plane_url}/v1/tasks/{self.task_id}/debug/release",
+                                data=b"{}",
+                                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                                method="POST",
+                            )
+                            urllib.request.urlopen(rel_req, timeout=3).read()
+                        except Exception:
+                            pass
+                else:
+                    print("   • No traceback frames were emitted by worker before exit.")
             raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
 
         return result_payload
@@ -331,6 +389,14 @@ class RemoteFunction:
         image_recipe = self.image.to_dict() if isinstance(self.image, Image) else None
         volumes_dict = {mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()}
         all_secrets = list(self.secrets) + list(extra_secrets)
+        debug_env = {}
+        if os.environ.get("OPENMODAL_DEBUG") == "1":
+            debug_env["OPENMODAL_DEBUG"] = "1"
+        if os.environ.get("OPENMODAL_DEBUG_HOLD_SECONDS"):
+            debug_env["OPENMODAL_DEBUG_HOLD_SECONDS"] = os.environ["OPENMODAL_DEBUG_HOLD_SECONDS"]
+        secrets_payload = [s.to_dict() for s in all_secrets]
+        if debug_env:
+            secrets_payload.append({"env_vars": debug_env})
 
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
@@ -353,7 +419,7 @@ class RemoteFunction:
             "timeout": self.timeout,
             "keep_warm": self.keep_warm,
             "ports": self.ports,
-            "secrets": [s.to_dict() for s in all_secrets],
+            "secrets": secrets_payload,
             "mounts": [m.to_dict() for m in self.mounts],
             "region": self.region,
             "sandbox": self.sandbox,

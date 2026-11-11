@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from ..database import Database
-from ..auth import verify_api_key
+from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
@@ -31,12 +31,13 @@ class ElectLeaderRequest(BaseModel):
     node_id: str
 
 @router.get("/status")
-async def get_ha_status():
-    nodes = Database.list_ha_nodes()
+async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
+    nodes = Database.list_ha_nodes(ttl_seconds=15.0)
     leader = next((n for n in nodes if n["role"] == "LEADER" and n["is_active"] == 1), None)
     return {
         "status": "HEALTHY",
         "backend": DB_BACKEND,
+        "lease_ttl_seconds": 15.0,
         "current_node_id": CURRENT_NODE_ID,
         "is_leader": leader["node_id"] == CURRENT_NODE_ID if leader else False,
         "active_nodes_count": len([n for n in nodes if n["is_active"] == 1]),

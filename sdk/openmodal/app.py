@@ -289,12 +289,27 @@ class App:
 
     def _register_llm(self, model_id: str, remote_fn: RemoteFunction, engine: str = "vllm", context_length: int = 8192):
         llm_url = f"{config.control_plane_url}/v1/llm/register"
+        payload_bytes = cloudpickle.dumps({
+            "func": remote_fn.fn,
+            "args": (),
+            "kwargs": {},
+            "name": remote_fn.name,
+        })
+        payload_b64 = base64.b64encode(payload_bytes).decode("utf-8")
+        image_name = remote_fn.image if isinstance(remote_fn.image, str) else remote_fn.image.tag
+        image_recipe = remote_fn.image.to_dict() if isinstance(remote_fn.image, Image) else None
         body = json.dumps({
             "model_id": model_id,
             "app_name": self.name,
             "function_name": remote_fn.name,
             "engine": engine,
-            "context_length": context_length
+            "context_length": context_length,
+            "payload_b64": payload_b64,
+            "image": image_name,
+            "image_recipe": image_recipe,
+            "gpu": remote_fn.gpu,
+            "keep_warm": remote_fn.keep_warm,
+            "timeout": remote_fn.timeout,
         }).encode("utf-8")
         try:
             req = urllib.request.Request(
@@ -325,18 +340,27 @@ class App:
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = self.function(name=fn.__name__)(fn)
-            self._register_lora(base_model, adapter_name, path=path, adapter_config=config or {})
+            self._register_lora(base_model, adapter_name, path=path, adapter_config=config or {}, remote_fn=remote_fn)
             return remote_fn
         return decorator
 
-    def _register_lora(self, base_model: str, adapter_name: str, path: str = "", adapter_config: dict = None):
+    def _register_lora(self, base_model: str, adapter_name: str, path: str = "", adapter_config: dict = None, remote_fn: Optional[RemoteFunction] = None):
         lora_url = f"{config.control_plane_url}/v1/lora/register"
+        payload_b64 = ""
+        if remote_fn is not None:
+            payload_b64 = base64.b64encode(cloudpickle.dumps({
+                "func": remote_fn.fn,
+                "args": (),
+                "kwargs": {},
+                "name": remote_fn.name,
+            })).decode("utf-8")
         body = json.dumps({
             "adapter_id": adapter_name,
             "base_model": base_model,
             "app_name": self.name,
             "adapter_path": path,
-            "config_json": json.dumps(adapter_config or {})
+            "config_json": json.dumps(adapter_config or {}),
+            "payload_b64": payload_b64,
         }).encode("utf-8")
         try:
             req = urllib.request.Request(

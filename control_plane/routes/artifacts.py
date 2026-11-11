@@ -1,13 +1,22 @@
 import os
+import re
 import hashlib
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
 from ..database import Database
-from ..auth import verify_api_key
+from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+def _validate_sha256(sha256: str) -> str:
+    clean = sha256.lower().strip()
+    if not _SHA256_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Invalid SHA-256 digest format")
+    return clean
 
 ARTIFACTS_DIR = os.getenv("OPENMODAL_ARTIFACTS_DIR", "/tmp/openmodal_artifacts")
 BLOBS_DIR = os.path.join(ARTIFACTS_DIR, "blobs")
@@ -31,66 +40,69 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
     }
 
 @router.get("/blobs/{sha256}/check")
-async def check_blob_exists(sha256: str):
-    blob_path = os.path.join(BLOBS_DIR, sha256)
-    existing = Database.get_artifact_blob(sha256)
+async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read_only"))):
+    sha_clean = _validate_sha256(sha256)
+    blob_path = os.path.join(BLOBS_DIR, sha_clean)
+    existing = Database.get_artifact_blob(sha_clean)
     if existing and os.path.exists(blob_path):
-        return {"exists": True, "sha256": sha256, "size_bytes": existing["size_bytes"]}
-    return {"exists": False, "sha256": sha256}
+        return {"exists": True, "sha256": sha_clean, "size_bytes": existing["size_bytes"]}
+    return {"exists": False, "sha256": sha_clean}
 
 @router.post("/blobs/{sha256}")
 async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key)):
-    blob_path = os.path.join(BLOBS_DIR, sha256)
+    sha_clean = _validate_sha256(sha256)
+    blob_path = os.path.join(BLOBS_DIR, sha_clean)
     data = await request.body()
     
     # Check deduplication
-    existing = Database.get_artifact_blob(sha256)
+    existing = Database.get_artifact_blob(sha_clean)
     if existing and os.path.exists(blob_path):
         return {
             "status": "EXISTS",
-            "sha256": sha256,
+            "sha256": sha_clean,
             "deduplicated": True,
             "size_bytes": existing["size_bytes"]
         }
     actual_sha = hashlib.sha256(data).hexdigest()
-    if actual_sha != sha256:
-        raise HTTPException(status_code=400, detail=f"SHA256 checksum mismatch: expected {sha256}, got {actual_sha}")
+    if actual_sha != sha_clean:
+        raise HTTPException(status_code=400, detail=f"SHA256 checksum mismatch: expected {sha_clean}, got {actual_sha}")
 
     with open(blob_path, "wb") as f:
         f.write(data)
 
     size_bytes = len(data)
-    Database.save_artifact_blob(sha256, size_bytes, blob_path)
+    Database.save_artifact_blob(sha_clean, size_bytes, blob_path)
     return {
         "status": "UPLOADED",
-        "sha256": sha256,
+        "sha256": sha_clean,
         "deduplicated": False,
         "size_bytes": size_bytes
     }
 
 @router.get("/blobs/{sha256}")
-async def get_blob(sha256: str):
-    blob_path = os.path.join(BLOBS_DIR, sha256)
+async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
+    sha_clean = _validate_sha256(sha256)
+    blob_path = os.path.join(BLOBS_DIR, sha_clean)
     if not os.path.exists(blob_path):
         raise HTTPException(status_code=404, detail="Blob not found")
     return FileResponse(blob_path, media_type="application/octet-stream")
 
 @router.get("")
 @router.get("/list")
-async def list_artifacts():
+async def list_artifacts(auth: dict = Depends(require_role("read_only"))):
     return {
         "artifacts": Database.list_artifacts()
     }
 
 @router.get("/{name}")
-async def get_artifact_details(name: str):
+async def get_artifact_details(name: str, auth: dict = Depends(require_role("read_only"))):
     art = Database.get_artifact(name, "latest")
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' not found")
     return art
 
 @router.get("/{name}/{version}")
-async def get_artifact_version(name: str, version: str):
+async def get_artifact_version(name: str, version: str, auth: dict = Depends(require_role("read_only"))):
     art = Database.get_artifact(name, version)
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")

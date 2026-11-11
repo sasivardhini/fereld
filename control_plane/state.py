@@ -68,6 +68,7 @@ class TaskRecord(BaseModel):
     logs: List[str] = Field(default_factory=list)
     result_b64: Optional[str] = None
     error: Optional[str] = None
+    debug_context: Optional[Dict[str, Any]] = None
 
 class SystemState:
     def __init__(self):
@@ -81,9 +82,27 @@ class SystemState:
         self.task_yield_queues: Dict[str, asyncio.Queue] = {}
         self.sandbox_wait_events: Dict[str, asyncio.Event] = {}
         self.sandbox_responses: Dict[str, Any] = {}
+        self.debug_wait_events: Dict[str, asyncio.Event] = {}
+        self.debug_responses: Dict[str, Any] = {}
         self.pending_queue: List[str] = []
         self.lock = asyncio.Lock()
         self._load_from_db()
+
+    def set_debug_response(self, req_id: str, data: Any):
+        self.debug_responses[req_id] = data
+        if req_id in self.debug_wait_events:
+            self.debug_wait_events[req_id].set()
+
+    async def await_debug_response(self, req_id: str, timeout: float = 15.0) -> Optional[Any]:
+        ev = asyncio.Event()
+        self.debug_wait_events[req_id] = ev
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=timeout)
+            return self.debug_responses.pop(req_id, None)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self.debug_wait_events.pop(req_id, None)
 
     def set_sandbox_response(self, req_id: str, data: Any):
         self.sandbox_responses[req_id] = data
@@ -304,8 +323,8 @@ class SystemState:
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
-                Database.save_task(task.dict())
-                Database.record_compute_telemetry(task.dict())
+                Database.save_task(task.model_dump())
+                Database.record_compute_telemetry(task.model_dump())
 
         # Trigger event for web endpoint waiter if any
         if task_id in self.task_wait_events:
@@ -323,7 +342,7 @@ class SystemState:
 
         asyncio.create_task(self.dispatch_next_pending())
 
-    async def notify_task_failed(self, task_id: str, error: str):
+    async def notify_task_failed(self, task_id: str, error: str, debug_context: Optional[Dict[str, Any]] = None):
         task = self.tasks.get(task_id)
         if not task:
             return
@@ -331,6 +350,9 @@ class SystemState:
         async with self.lock:
             if task.worker_id and task.worker_id in self.workers:
                 self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+
+            if debug_context:
+                task.debug_context = debug_context
 
             # Check if task has retries remaining
             if task.retries_remaining > 0:
@@ -371,7 +393,10 @@ class SystemState:
         subscribers = self.client_subscribers.get(task_id, [])
         for ws in subscribers:
             try:
-                await ws.send_json({"type": "error", "error": error})
+                err_msg = {"type": "error", "error": error}
+                if task.debug_context:
+                    err_msg["debug_context"] = task.debug_context
+                await ws.send_json(err_msg)
             except Exception:
                 pass
 

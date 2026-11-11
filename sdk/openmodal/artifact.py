@@ -31,7 +31,10 @@ class Artifact:
 
         # 1. Check if blob already exists on control plane (CAS Deduplication)
         check_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}/check"
-        check_req = urllib.request.Request(check_url, headers={"User-Agent": "OpenModal-SDK"})
+        check_req = urllib.request.Request(
+            check_url,
+            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+        )
         blob_exists = False
         try:
             with urllib.request.urlopen(check_req, timeout=5) as res:
@@ -112,7 +115,7 @@ class Artifact:
         url = f"{config.control_plane_url}/v1/artifacts/{self.name}/{self.version}"
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "OpenModal-SDK"}
+            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"}
         )
         with urllib.request.urlopen(req, timeout=10) as res:
             data = json.loads(res.read().decode())
@@ -131,7 +134,10 @@ class Artifact:
             os.makedirs(os.path.dirname(out_file), exist_ok=True)
 
             blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
-            req = urllib.request.Request(blob_url, headers={"User-Agent": "OpenModal-SDK"})
+            req = urllib.request.Request(
+                blob_url,
+                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+            )
             with urllib.request.urlopen(req, timeout=30) as res:
                 content = res.read()
 

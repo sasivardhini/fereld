@@ -1,8 +1,10 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
 import time
 from ..database import Database
+from ..auth import verify_api_key, require_role
+from ..scheduler import next_cron_time
 
 router = APIRouter(prefix="/v1/cron")
 
@@ -19,9 +21,21 @@ class CronRegisterRequest(BaseModel):
     payload_b64: str
 
 @router.post("/register")
-async def register_cron_job(req: CronRegisterRequest):
+async def register_cron_job(req: CronRegisterRequest, auth: dict = Depends(verify_api_key)):
     now = time.time()
-    next_run = now + (float(req.schedule_expr) if req.schedule_type == "PERIOD" else 60)
+    if req.schedule_type == "PERIOD":
+        try:
+            period_s = float(req.schedule_expr)
+            if period_s <= 0:
+                raise ValueError("Period must be > 0")
+            next_run = now + period_s
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid period schedule '{req.schedule_expr}': {e}")
+    else:
+        try:
+            next_run = next_cron_time(req.schedule_expr, after_ts=now)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid cron expression '{req.schedule_expr}': {e}")
 
     job_data = {
         "job_key": f"{req.app_name}/{req.function_name}",
@@ -48,7 +62,14 @@ async def register_cron_job(req: CronRegisterRequest):
     }
 
 @router.get("/list")
-async def list_cron_jobs():
+async def list_cron_jobs(auth: dict = Depends(require_role("read_only"))):
     jobs = Database.load_cron_jobs()
     return {"jobs": jobs}
+
+@router.delete("/{app_name}/{function_name}")
+async def delete_cron_job(app_name: str, function_name: str, auth: dict = Depends(verify_api_key)):
+    deleted = Database.delete_cron_job(f"{app_name}/{function_name}")
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Cron job not found")
+    return {"status": "DELETED", "job_key": f"{app_name}/{function_name}"}
 

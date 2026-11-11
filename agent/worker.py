@@ -133,8 +133,57 @@ def main():
 
         sys.exit(0)
     except Exception as e:
+        import json as _json
         print("\\n[Container Exception Caught]:", file=sys.stderr)
+        tb_str = traceback.format_exc()
         traceback.print_exc(file=sys.stderr)
+        try:
+            tb_obj = sys.exc_info()[2]
+            frames = []
+            last_picklable_locals = {}
+            cur = tb_obj
+            while cur is not None:
+                f = cur.tb_frame
+                loc_reprs = {}
+                cur_picklable = {}
+                for lk, lv in list(f.f_locals.items())[:30]:
+                    if lk.startswith("__") and lk.endswith("__"):
+                        continue
+                    try:
+                        loc_reprs[str(lk)] = repr(lv)[:300]
+                    except Exception:
+                        loc_reprs[str(lk)] = "<unrepresentable>"
+                    try:
+                        cloudpickle.dumps(lv)
+                        cur_picklable[str(lk)] = lv
+                    except Exception:
+                        pass
+                frames.append({
+                    "filename": f.f_code.co_filename,
+                    "function": f.f_code.co_name,
+                    "lineno": cur.tb_lineno,
+                    "locals": loc_reprs,
+                })
+                last_picklable_locals = cur_picklable
+                cur = cur.tb_next
+
+            with open("/workspace/debug_context.json", "w") as df:
+                _json.dump({
+                    "exception_type": type(e).__name__,
+                    "exception_message": str(e),
+                    "traceback": tb_str,
+                    "frames": frames,
+                }, df)
+
+            hold_sec = float(os.environ.get("OPENMODAL_DEBUG_HOLD_SECONDS", "0") or 0)
+            if hold_sec > 0:
+                try:
+                    with open("/workspace/debug_locals.pkl", "wb") as lf:
+                        cloudpickle.dump({"locals": last_picklable_locals, "frames": frames}, lf)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         sys.exit(1)
 
 if __name__ == "__main__":
@@ -222,8 +271,10 @@ class OpenModalWorker:
         self.active_shells: Dict[str, Dict[str, Any]] = {}
         # Active task containers: task_id -> container
         self.active_tasks: Dict[str, Any] = {}
-        # Active sandboxes: sandbox_id -> container
+        # Active sandboxes: sandbox_id -> {container, expires_at, timeout}
         self.active_sandboxes: Dict[str, Any] = {}
+        # Held failed workspaces for interactive post-mortem debugging: task_id -> {workdir, image, expires_at}
+        self.held_debug_sessions: Dict[str, Dict[str, Any]] = {}
 
     @property
     def ws_url(self) -> str:
@@ -325,6 +376,13 @@ class OpenModalWorker:
                                 asyncio.create_task(self._exec_sandbox(ws, msg))
                             elif msg_type == "TERMINATE_SANDBOX":
                                 asyncio.create_task(self._terminate_sandbox(ws, msg))
+                            elif msg_type == "DEBUG_EVAL":
+                                asyncio.create_task(self._debug_eval(ws, msg))
+                            elif msg_type == "DEBUG_RELEASE":
+                                tid = msg.get("task_id")
+                                entry = self.held_debug_sessions.pop(tid, None)
+                                if entry and entry.get("workdir"):
+                                    shutil.rmtree(entry["workdir"], ignore_errors=True)
                     finally:
                         heartbeat_task.cancel()
 
@@ -347,9 +405,9 @@ class OpenModalWorker:
                 break
 
     async def _reap_warm_containers(self):
-        """Periodically checks and shuts down idle keep-warm containers."""
+        """Periodically checks and shuts down idle keep-warm containers and expired sandboxes."""
         while True:
-            await asyncio.sleep(3)
+            await asyncio.sleep(2)
             now = time.time()
             for pool_key, item in list(self.warm_pool.items()):
                 idle_seconds = now - item["last_used"]
@@ -364,10 +422,34 @@ class OpenModalWorker:
                     shutil.rmtree(item["workdir"], ignore_errors=True)
                     del self.warm_pool[pool_key]
 
+            for sb_id, entry in list(self.active_sandboxes.items()):
+                expires_at = entry.get("expires_at") if isinstance(entry, dict) else None
+                if expires_at and now >= expires_at:
+                    container = entry.get("container") if isinstance(entry, dict) else entry
+                    self.active_sandboxes.pop(sb_id, None)
+                    print(f"⏱️  [Sandbox Expired] TTL reached for {sb_id[:8]}. Cleaning up container...")
+                    if container is not None:
+                        try:
+                            container.stop(timeout=1)
+                            container.remove(force=True)
+                        except Exception as e:
+                            print(f"⚠️  [Sandbox Cleanup Error]: {e}")
+
+            for dbg_tid, dbg_entry in list(self.held_debug_sessions.items()):
+                if now >= dbg_entry.get("expires_at", 0):
+                    self.held_debug_sessions.pop(dbg_tid, None)
+                    shutil.rmtree(dbg_entry.get("workdir", ""), ignore_errors=True)
+                    print(f"🐛 [Debug Hold Expired] Released workspace for {dbg_tid[:8]}")
+
     @staticmethod
-    def _build_resource_kwargs(cpu_val, mem_val) -> dict:
-        """Converts CPU and memory limits into Docker container run keyword arguments."""
-        extra_run_kwargs = {}
+    def _build_resource_kwargs(cpu_val, mem_val, allow_network: bool = True) -> dict:
+        """Converts CPU, memory, and baseline isolation limits into Docker container run keyword arguments."""
+        extra_run_kwargs = {
+            "pids_limit": int(os.getenv("OPENMODAL_CONTAINER_PIDS_LIMIT", "512")),
+            "security_opt": ["no-new-privileges:true"],
+        }
+        if not allow_network:
+            extra_run_kwargs["network_mode"] = "none"
         if cpu_val is not None:
             try:
                 extra_run_kwargs["nano_cpus"] = int(float(cpu_val) * 1_000_000_000)
@@ -724,6 +806,7 @@ fn(*args, **kwargs)
         container = None
         workdir = None
         is_warm_execution = False
+        held_for_debug = False
         ctx = {"container": None, "workdir": None, "is_warm": False}
         self.active_tasks[task_id] = None
 
@@ -815,12 +898,40 @@ fn(*args, **kwargs)
                 if keep_warm > 0 and pool_key in self.warm_pool:
                     self.warm_pool[pool_key]["last_used"] = time.time()
             else:
-                await ws.send(json.dumps({
+                dbg_ctx = None
+                err_msg = "Execution exited without writing result.pkl"
+                debug_file = os.path.join(workdir, "debug_context.json") if workdir else None
+                if debug_file and os.path.exists(debug_file):
+                    try:
+                        with open(debug_file, "r") as df:
+                            dbg_ctx = json.load(df)
+                        exc_t = dbg_ctx.get("exception_type")
+                        exc_m = dbg_ctx.get("exception_message")
+                        if exc_t:
+                            err_msg = f"{exc_t}: {exc_m}"
+                    except Exception:
+                        dbg_ctx = None
+
+                hold_sec = float((task_data.get("env") or {}).get("OPENMODAL_DEBUG_HOLD_SECONDS", 0) or 0)
+                if hold_sec > 0 and dbg_ctx is not None and workdir:
+                    held_for_debug = True
+                    self.held_debug_sessions[task_id] = {
+                        "workdir": workdir,
+                        "image": task_data.get("image", "python:3.10-slim"),
+                        "expires_at": time.time() + min(hold_sec, 600.0),
+                    }
+                    dbg_ctx["held_for_eval"] = True
+
+                fail_payload = {
                     "type": "TASK_FAILED",
                     "task_id": task_id,
-                    "error": "Execution exited without writing result.pkl"
-                }))
-                print(f"❌ [Task Failed] {task_id[:8]} (No result output)")
+                    "error": err_msg,
+                }
+                if dbg_ctx is not None:
+                    fail_payload["debug_context"] = dbg_ctx
+
+                await ws.send(json.dumps(fail_payload))
+                print(f"❌ [Task Failed] {task_id[:8]} ({err_msg})")
 
         except Exception as e:
             self._refresh_docker_if_needed(e)
@@ -852,13 +963,13 @@ fn(*args, **kwargs)
                 if os.path.exists(host_vol_dir):
                     sync_volume_up(vol_meta, host_vol_dir)
 
-            # If not keep-warm, cleanup container and workspace immediately
+            # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
             if keep_warm <= 0 and container:
                 try:
                     await loop.run_in_executor(None, container.remove, True)
                 except Exception:
                     pass
-                if workdir and os.path.exists(workdir):
+                if not held_for_debug and workdir and os.path.exists(workdir):
                     shutil.rmtree(workdir, ignore_errors=True)
 
     async def _start_shell(self, ws, msg: dict):
@@ -932,7 +1043,8 @@ fn(*args, **kwargs)
         req_id = msg.get("request_id")
         sandbox_id = msg.get("sandbox_id")
         image = msg.get("image", "python:3.10-slim")
-        extra_run_kwargs = self._build_resource_kwargs(msg.get("cpu"), msg.get("memory"))
+        allow_network = msg.get("allow_network", True)
+        extra_run_kwargs = self._build_resource_kwargs(msg.get("cpu"), msg.get("memory"), allow_network=allow_network)
         loop = asyncio.get_running_loop()
 
         def _boot():
@@ -954,14 +1066,19 @@ fn(*args, **kwargs)
 
         try:
             container = await loop.run_in_executor(None, _boot)
-            self.active_sandboxes[sandbox_id] = container
+            ttl_s = float(msg.get("timeout", 600) or 600)
+            self.active_sandboxes[sandbox_id] = {
+                "container": container,
+                "expires_at": (time.time() + ttl_s) if ttl_s > 0 else None,
+                "timeout": ttl_s,
+            }
             await ws.send(json.dumps({
                 "type": "SANDBOX_RESPONSE",
                 "request_id": req_id,
                 "status": "CREATED",
                 "sandbox_id": sandbox_id
             }))
-            print(f"📦 [Sandbox Created] {sandbox_id[:8]} ({image})")
+            print(f"📦 [Sandbox Created] {sandbox_id[:8]} ({image}, ttl={int(ttl_s)}s)")
         except Exception as e:
             self._refresh_docker_if_needed(e)
             try:
@@ -981,13 +1098,25 @@ fn(*args, **kwargs)
         workdir = msg.get("workdir")
         loop = asyncio.get_running_loop()
 
-        container = self.active_sandboxes.get(sandbox_id)
+        entry = self.active_sandboxes.get(sandbox_id)
+        container = entry.get("container") if isinstance(entry, dict) else entry
+        expires_at = entry.get("expires_at") if isinstance(entry, dict) else None
+        if expires_at and time.time() >= expires_at:
+            self.active_sandboxes.pop(sandbox_id, None)
+            if container is not None:
+                try:
+                    container.stop(timeout=1)
+                    container.remove(force=True)
+                except Exception:
+                    pass
+            container = None
+
         if not container:
             await ws.send(json.dumps({
                 "type": "SANDBOX_RESPONSE",
                 "request_id": req_id,
                 "status": "ERROR",
-                "error": f"Sandbox {sandbox_id} not found on this worker"
+                "error": f"Sandbox {sandbox_id} not found or expired on this worker"
             }))
             return
 
@@ -1019,7 +1148,8 @@ fn(*args, **kwargs)
     async def _terminate_sandbox(self, ws, msg: dict):
         req_id = msg.get("request_id")
         sandbox_id = msg.get("sandbox_id")
-        container = self.active_sandboxes.pop(sandbox_id, None)
+        entry = self.active_sandboxes.pop(sandbox_id, None)
+        container = entry.get("container") if isinstance(entry, dict) else entry
         if container:
             try:
                 container.stop(timeout=1)
@@ -1033,6 +1163,59 @@ fn(*args, **kwargs)
             "status": "TERMINATED",
             "sandbox_id": sandbox_id
         }))
+
+    async def _debug_eval(self, ws, msg: dict):
+        req_id = msg.get("request_id")
+        task_id = msg.get("task_id")
+        expr = msg.get("expression", "")
+        entry = self.held_debug_sessions.get(task_id)
+        if not entry or not os.path.exists(os.path.join(entry["workdir"], "debug_locals.pkl")):
+            await ws.send(json.dumps({
+                "type": "DEBUG_RESPONSE",
+                "request_id": req_id,
+                "status": "ERROR",
+                "error": "No held debug workspace found on worker",
+            }))
+            return
+
+        eval_script = (
+            "import sys\n"
+            "sys.path.insert(0, '/workspace')\n"
+            "import cloudpickle\n"
+            "data = cloudpickle.load(open('/workspace/debug_locals.pkl', 'rb'))\n"
+            "ns = data.get('locals', {})\n"
+            "val = eval(sys.argv[1], {'__builtins__': __builtins__}, ns)\n"
+            "print(repr(val))\n"
+        )
+        loop = asyncio.get_running_loop()
+
+        def _run_eval():
+            out = self.docker_client.containers.run(
+                image=entry["image"],
+                command=["python", "-c", eval_script, expr],
+                volumes={entry["workdir"]: {"bind": "/workspace", "mode": "ro"}},
+                remove=True,
+                stdout=True,
+                stderr=True,
+            )
+            return out.decode("utf-8", errors="replace").strip()
+
+        try:
+            res_str = await loop.run_in_executor(None, _run_eval)
+            await ws.send(json.dumps({
+                "type": "DEBUG_RESPONSE",
+                "request_id": req_id,
+                "status": "OK",
+                "source": "worker_container",
+                "result": res_str,
+            }))
+        except Exception as e:
+            await ws.send(json.dumps({
+                "type": "DEBUG_RESPONSE",
+                "request_id": req_id,
+                "status": "ERROR",
+                "error": str(e),
+            }))
 
 def main():
     parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")

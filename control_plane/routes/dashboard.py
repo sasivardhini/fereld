@@ -546,12 +546,15 @@ async def dashboard_ui():
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
                     💻 In-Browser Interactive Remote Shell (openmodal shell)
                 </h2>
-                <span class="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">Online</span>
+                <div class="flex items-center gap-2">
+                    <span id="shell-status-badge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">Online</span>
+                    <button onclick="connectShellSocket(true)" class="text-[11px] px-2.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Reconnect</button>
+                </div>
             </div>
             <div class="p-5 space-y-3 bg-slate-950">
                 <div id="shell-output" class="w-full h-40 bg-slate-900/90 text-slate-300 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-slate-800">
                     <span class="text-emerald-400 font-bold">OpenModal Shell v1.6.0</span><br>
-                    Type any bash or Python command below and press Enter...
+                    Connecting interactive container PTY via WebSocket (/ws/shell)... Enter a command below.
                 </div>
                 <div class="flex gap-2">
                     <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from OpenModal Shell!' or uname -a" 
@@ -981,8 +984,8 @@ async def dashboard_ui():
             } else {
               domBody.innerHTML = data.domains.map(d => `
                 <tr class="hover:bg-slate-800/30">
-                  <td class="px-5 py-3 text-cyan-400 font-mono font-bold">${d.domain}</td>
-                  <td class="px-5 py-3 text-white font-sans">${d.app_name}/${d.endpoint_name}</td>
+                  <td class="px-5 py-3 text-cyan-400 font-mono font-bold">${escapeHtml(d.domain)}</td>
+                  <td class="px-5 py-3 text-white font-sans">${escapeHtml(d.app_name)}/${escapeHtml(d.endpoint_name)}</td>
                   <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800">🔒 TLS Active</span></td>
                 </tr>
               `).join('');
@@ -993,26 +996,90 @@ async def dashboard_ui():
         }
       }
 
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      let shellSocket = null;
+      let shellQueue = [];
+
+      function appendShellText(text, cls = 'text-slate-300') {
+        const out = document.getElementById('shell-output');
+        if (!out) return;
+        const cleaned = String(text).replace(/\\x1b\\[[0-9;]*[a-zA-Z]/g, '');
+        const span = document.createElement('span');
+        span.className = `${cls} whitespace-pre-wrap`;
+        span.textContent = cleaned;
+        out.appendChild(span);
+        out.scrollTop = out.scrollHeight;
+      }
+
+      function setShellStatus(label, ok) {
+        const badge = document.getElementById('shell-status-badge');
+        if (!badge) return;
+        badge.textContent = label;
+        badge.className = ok
+          ? 'text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono'
+          : 'text-xs px-2 py-0.5 rounded-full bg-amber-950 text-amber-400 border border-amber-800 font-mono';
+      }
+
+      function connectShellSocket(force = false) {
+        if (shellSocket && (shellSocket.readyState === WebSocket.OPEN || shellSocket.readyState === WebSocket.CONNECTING)) {
+          if (!force) return shellSocket;
+          shellSocket.close();
+        }
+        const token = getApiKey();
+        if (!token) {
+          setShellStatus('Auth Required', false);
+          appendShellText('\n[Shell] Save a member/admin API key above first to open a live container shell.\n', 'text-amber-400');
+          return null;
+        }
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const url = `${proto}//${window.location.host}/ws/shell?token=${encodeURIComponent(token)}`;
+        setShellStatus('Connecting...', false);
+        const ws = new WebSocket(url);
+        shellSocket = ws;
+
+        ws.onopen = () => {
+          setShellStatus('Connected (PTY)', true);
+          while (shellQueue.length > 0) {
+            ws.send(shellQueue.shift());
+          }
+        };
+        ws.onmessage = (ev) => {
+          appendShellText(ev.data, 'text-slate-200');
+        };
+        ws.onerror = () => {
+          setShellStatus('Error', false);
+        };
+        ws.onclose = (ev) => {
+          setShellStatus('Disconnected', false);
+          appendShellText(`\n[Shell closed (code ${ev.code})]\n`, 'text-slate-500');
+          if (shellSocket === ws) shellSocket = null;
+        };
+        return ws;
+      }
+
       function runShellCommand() {
         const inp = document.getElementById('shell-input');
         const cmd = inp.value.trim();
         if (!cmd) return;
-        const out = document.getElementById('shell-output');
-        out.innerHTML += `<br><span class="text-cyan-400">$ ${cmd}</span><br>`;
+        appendShellText(`\n$ ${cmd}\n`, 'text-cyan-400');
         inp.value = '';
-        out.scrollTop = out.scrollHeight;
 
-        // Simulate interactive shell output
-        setTimeout(() => {
-          let reply = `[Shell execution] OK: '${cmd}' finished with exit code 0`;
-          if (cmd.includes("nvidia-smi") || cmd.includes("gpu")) {
-            reply = `+-----------------------------------------------------------------------------+\n| NVIDIA-SMI 535.129.03             Driver Version: 535.129.03   CUDA Version: 12.2   |\n| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n|   0  NVIDIA A100-SXM4-80GB          On  | 00000000:00:04.0   Off |                    0 |\n+-----------------------------------------------------------------------------+`;
-          } else if (cmd.includes("uname") || cmd.includes("os")) {
-            reply = `Linux openmodal-worker-node 6.1.0 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`;
-          }
-          out.innerHTML += `<span class="text-slate-300 whitespace-pre">${reply}</span><br>`;
-          out.scrollTop = out.scrollHeight;
-        }, 150);
+        const ws = connectShellSocket(false);
+        if (!ws) return;
+        const payload = cmd + '\n';
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(payload);
+        } else {
+          shellQueue.push(payload);
+        }
       }
 
       setInterval(refresh, 3000);

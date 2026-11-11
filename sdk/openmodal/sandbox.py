@@ -40,7 +40,8 @@ class Sandbox:
         app: Optional[Any] = None,
         timeout: int = 600,
         cpu: float = 1.0,
-        memory: str = "2GiB"
+        memory: str = "2GiB",
+        allow_network: bool = True,
     ) -> "Sandbox":
         """
         Programmatically creates an isolated, long-lived sandbox container on a worker node.
@@ -53,7 +54,8 @@ class Sandbox:
             "app_name": app_name,
             "timeout": timeout,
             "cpu": cpu,
-            "memory": memory
+            "memory": memory,
+            "allow_network": allow_network,
         }).encode("utf-8")
 
         req = urllib.request.Request(

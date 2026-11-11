@@ -76,6 +76,16 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # ACME HTTP-01 Challenge Tokens Table
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS acme_challenges (
+        token TEXT PRIMARY KEY,
+        domain TEXT,
+        key_authorization TEXT,
+        created_at REAL
+    )
+    """)
+
     # Web Endpoints Table
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS web_endpoints (
@@ -326,6 +336,26 @@ def init_db():
     )
     """)
 
+    # Incremental migrations for v1.6.x features (after all CREATE TABLE IF NOT EXISTS statements)
+    migrations = [
+        ("tasks", "debug_context", "TEXT"),
+        ("registered_llms", "payload_b64", "TEXT"),
+        ("registered_llms", "image", "TEXT"),
+        ("registered_llms", "image_recipe", "TEXT"),
+        ("registered_llms", "gpu", "TEXT DEFAULT '0'"),
+        ("registered_llms", "keep_warm", "INTEGER DEFAULT 0"),
+        ("registered_llms", "timeout", "INTEGER DEFAULT 300"),
+        ("lora_adapters", "payload_b64", "TEXT"),
+        ("custom_domains", "cert_path", "TEXT"),
+        ("custom_domains", "key_path", "TEXT"),
+        ("custom_domains", "cert_fingerprint", "TEXT"),
+    ]
+    for table_name, col_name, col_def in migrations:
+        try:
+            cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
+        except sqlite3.OperationalError:
+            pass
+
     # Seed Default Organization & Root Admin Key if not present
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
@@ -362,8 +392,8 @@ class Database:
         INSERT OR REPLACE INTO tasks (
             task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout, keep_warm,
             cpu, memory, retries, retry_count, concurrency_limit,
-            status, worker_id, created_at, started_at, completed_at, logs, result_b64, error
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, worker_id, created_at, started_at, completed_at, logs, result_b64, error, debug_context
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task["task_id"], task.get("app_name"), task.get("function_name"), task.get("image"),
             json.dumps(task.get("image_recipe")), json.dumps(task.get("volumes")),
@@ -373,7 +403,8 @@ class Database:
             task.get("status", "QUEUED"),
             task.get("worker_id"), task.get("created_at"), task.get("started_at"),
             task.get("completed_at"), json.dumps(task.get("logs", [])),
-            task.get("result_b64"), task.get("error")
+            task.get("result_b64"), task.get("error"),
+            json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None
         ))
         conn.commit()
         conn.close()
@@ -386,6 +417,12 @@ class Database:
         rows = cursor.fetchall()
         tasks = []
         for r in rows:
+            keys = r.keys()
+            dbg_raw = r["debug_context"] if "debug_context" in keys else None
+            try:
+                dbg_val = json.loads(dbg_raw) if dbg_raw else None
+            except Exception:
+                dbg_val = None
             tasks.append({
                 "task_id": r["task_id"],
                 "app_name": r["app_name"],
@@ -395,11 +432,11 @@ class Database:
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
                 "gpu": r["gpu"],
                 "timeout": r["timeout"],
-                "keep_warm": r["keep_warm"] if "keep_warm" in r.keys() else 0,
-                "cpu": r["cpu"] if "cpu" in r.keys() else None,
-                "memory": r["memory"] if "memory" in r.keys() else None,
-                "retries": r["retries"] if "retries" in r.keys() else 0,
-                "retry_count": r["retry_count"] if "retry_count" in r.keys() else 0,
+                "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
+                "cpu": r["cpu"] if "cpu" in keys else None,
+                "memory": r["memory"] if "memory" in keys else None,
+                "retries": r["retries"] if "retries" in keys else 0,
+                "retry_count": r["retry_count"] if "retry_count" in keys else 0,
                 "status": r["status"],
                 "worker_id": r["worker_id"],
                 "created_at": r["created_at"],
@@ -407,10 +444,47 @@ class Database:
                 "completed_at": r["completed_at"],
                 "logs": json.loads(r["logs"]) if r["logs"] else [],
                 "result_b64": r["result_b64"],
-                "error": r["error"]
+                "error": r["error"],
+                "debug_context": dbg_val
             })
         conn.close()
         return tasks
+
+    @staticmethod
+    def save_task_debug_context(task_id: str, debug_context: dict):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE tasks SET debug_context = ? WHERE task_id = ?",
+            (json.dumps(debug_context), task_id)
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def mark_orphaned_tasks_failed(reason: str = "Control plane restarted before task completed") -> int:
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute(
+            """
+            UPDATE tasks
+            SET status = 'FAILED', completed_at = COALESCE(completed_at, ?), error = COALESCE(error, ?)
+            WHERE status IN ('RUNNING', 'QUEUED')
+            """,
+            (now, reason),
+        )
+        changed = cursor.rowcount
+        cursor.execute(
+            """
+            UPDATE workflows
+            SET status = 'INTERRUPTED'
+            WHERE status = 'RUNNING'
+            """
+        )
+        conn.commit()
+        conn.close()
+        return changed
 
     @staticmethod
     def save_endpoint(ep: dict):
@@ -615,6 +689,16 @@ class Database:
         """, (last_run, next_run, job_key))
         conn.commit()
         conn.close()
+
+    @staticmethod
+    def delete_cron_job(job_key: str) -> bool:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM cron_jobs WHERE job_key = ?", (job_key,))
+        changed = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return changed
 
     # Secrets Management (openmodal.Secret)
     @staticmethod
@@ -937,6 +1021,40 @@ class Database:
         conn.close()
         return workflows
 
+    @staticmethod
+    def recover_workflow(workflow_id: str) -> Optional[dict]:
+        """Resets failed/interrupted steps of a workflow back to PENDING for server-side recovery."""
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? || '%' LIMIT 1", (workflow_id, workflow_id))
+        wf_row = cursor.fetchone()
+        if not wf_row:
+            conn.close()
+            return None
+        exact_id = wf_row["workflow_id"]
+        now = time.time()
+        cursor.execute(
+            "UPDATE workflows SET status = 'RUNNING', completed_at = NULL WHERE workflow_id = ?",
+            (exact_id,),
+        )
+        cursor.execute(
+            """
+            UPDATE workflow_steps
+            SET status = 'PENDING', error = NULL, updated_at = ?
+            WHERE workflow_id = ? AND status IN ('FAILED', 'RUNNING', 'INTERRUPTED')
+            """,
+            (now, exact_id),
+        )
+        reset_count = cursor.rowcount
+        conn.commit()
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ?", (exact_id,))
+        wf = dict(cursor.fetchone())
+        cursor.execute("SELECT * FROM workflow_steps WHERE workflow_id = ? ORDER BY id ASC", (exact_id,))
+        wf["steps"] = [dict(r) for r in cursor.fetchall()]
+        wf["steps_reset"] = reset_count
+        conn.close()
+        return wf
+
     # ---------------- Artifact Registry Methods ----------------
     @staticmethod
     def save_artifact(name: str, version: str, manifest: dict, total_bytes: int):
@@ -1028,13 +1146,37 @@ class Database:
         conn.close()
 
     @staticmethod
-    def list_ha_nodes():
+    def expire_stale_ha_nodes(ttl_seconds: float = 15.0) -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
-        # Mark inactive if missed heartbeat > 15 seconds
-        cursor.execute("UPDATE ha_cluster_nodes SET is_active = 0 WHERE ? - last_heartbeat > 15.0", (now,))
+        cursor.execute(
+            "UPDATE ha_cluster_nodes SET is_active = 0 WHERE is_active = 1 AND (? - last_heartbeat) > ?",
+            (now, ttl_seconds),
+        )
+        expired_count = cursor.rowcount
+        # If no active LEADER remains, automatically fail over to the healthiest active FOLLOWER
+        cursor.execute("SELECT node_id FROM ha_cluster_nodes WHERE role = 'LEADER' AND is_active = 1 LIMIT 1")
+        active_leader = cursor.fetchone()
+        promoted_leader = None
+        if not active_leader:
+            cursor.execute(
+                "SELECT node_id FROM ha_cluster_nodes WHERE is_active = 1 ORDER BY last_heartbeat DESC LIMIT 1"
+            )
+            candidate = cursor.fetchone()
+            if candidate:
+                promoted_leader = candidate["node_id"]
+                cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
+                cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER' WHERE node_id = ?", (promoted_leader,))
         conn.commit()
+        conn.close()
+        return {"expired_count": expired_count, "promoted_leader": promoted_leader}
+
+    @staticmethod
+    def list_ha_nodes(ttl_seconds: float = 15.0):
+        Database.expire_stale_ha_nodes(ttl_seconds=ttl_seconds)
+        conn = get_db()
+        cursor = conn.cursor()
         cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY role ASC, last_heartbeat DESC")
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
@@ -1129,23 +1271,67 @@ class Database:
 
     # ---------------- Registered LLM Engines Methods ----------------
     @staticmethod
-    def save_registered_llm(model_id: str, app_name: str, function_name: str, engine: str = "vllm", context_length: int = 8192):
+    def _decode_gpu_val(raw):
+        if raw in (None, "", "0", 0, False, "False", "false"):
+            return False
+        if raw in ("1", 1, True, "True", "true"):
+            return True
+        return str(raw)
+
+    @staticmethod
+    def save_registered_llm(
+        model_id: str,
+        app_name: str,
+        function_name: str,
+        engine: str = "vllm",
+        context_length: int = 8192,
+        payload_b64: str = "",
+        image: str = "python:3.10-slim",
+        image_recipe: Optional[dict] = None,
+        gpu: Any = False,
+        keep_warm: int = 0,
+        timeout: int = 300,
+    ):
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
+        if isinstance(gpu, bool):
+            gpu_str = "1" if gpu else "0"
+        elif gpu:
+            gpu_str = str(gpu)
+        else:
+            gpu_str = "0"
         cursor.execute("""
-        INSERT OR REPLACE INTO registered_llms (model_id, app_name, function_name, engine, context_length, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """, (model_id, app_name, function_name, engine, context_length, now))
+        INSERT OR REPLACE INTO registered_llms (
+            model_id, app_name, function_name, engine, context_length, created_at,
+            payload_b64, image, image_recipe, gpu, keep_warm, timeout
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            model_id, app_name, function_name, engine, context_length, now,
+            payload_b64 or "", image or "python:3.10-slim",
+            json.dumps(image_recipe) if image_recipe else None,
+            gpu_str, int(keep_warm or 0), int(timeout or 300)
+        ))
         conn.commit()
         conn.close()
+
+    @staticmethod
+    def _hydrate_llm_row(row) -> dict:
+        d = dict(row)
+        d["gpu"] = Database._decode_gpu_val(d.get("gpu"))
+        recipe_raw = d.get("image_recipe")
+        try:
+            d["image_recipe"] = json.loads(recipe_raw) if recipe_raw else None
+        except Exception:
+            d["image_recipe"] = None
+        return d
 
     @staticmethod
     def list_registered_llms() -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM registered_llms ORDER BY created_at DESC")
-        rows = [dict(r) for r in cursor.fetchall()]
+        rows = [Database._hydrate_llm_row(r) for r in cursor.fetchall()]
         conn.close()
         return rows
 
@@ -1156,7 +1342,7 @@ class Database:
         cursor.execute("SELECT * FROM registered_llms WHERE model_id = ?", (model_id,))
         row = cursor.fetchone()
         conn.close()
-        return dict(row) if row else None
+        return Database._hydrate_llm_row(row) if row else None
 
     # ---------------- Programmatic Sandboxes Methods ----------------
     @staticmethod
@@ -1221,16 +1407,29 @@ class Database:
         conn.close()
         return rows
 
+    @staticmethod
+    def list_expired_running_sandboxes(now: Optional[float] = None) -> List[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        ts = now if now is not None else time.time()
+        cursor.execute(
+            "SELECT * FROM sandboxes WHERE status = 'RUNNING' AND timeout > 0 AND (created_at + timeout) <= ?",
+            (ts,),
+        )
+        rows = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+        return rows
+
     # ---------------- Dynamic LoRA Adapters Methods ----------------
     @staticmethod
-    def save_lora_adapter(adapter_id: str, base_model: str, app_name: str, adapter_path: str = "", config_json: str = "{}") -> dict:
+    def save_lora_adapter(adapter_id: str, base_model: str, app_name: str, adapter_path: str = "", config_json: str = "{}", payload_b64: str = "") -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
         cursor.execute("""
-        INSERT OR REPLACE INTO lora_adapters (adapter_id, base_model, app_name, adapter_path, config_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """, (adapter_id, base_model, app_name, adapter_path, config_json, now))
+        INSERT OR REPLACE INTO lora_adapters (adapter_id, base_model, app_name, adapter_path, config_json, created_at, payload_b64)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (adapter_id, base_model, app_name, adapter_path, config_json, now, payload_b64 or ""))
         conn.commit()
         conn.close()
         return {
@@ -1264,25 +1463,62 @@ class Database:
 
     # ---------------- Custom Vanity Domains Methods ----------------
     @staticmethod
-    def add_custom_domain(domain: str, app_name: str, endpoint_name: str, ssl_status: str = "ACTIVE") -> dict:
+    def add_custom_domain(
+        domain: str,
+        app_name: str,
+        endpoint_name: str,
+        ssl_status: str = "ACTIVE",
+        cert_path: Optional[str] = None,
+        key_path: Optional[str] = None,
+        cert_fingerprint: Optional[str] = None,
+        cert_expires_at: Optional[float] = None,
+    ) -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
-        expires_at = now + 90 * 86400  # 90 days validity
+        expires_at = cert_expires_at if cert_expires_at is not None else (now + 90 * 86400)
+        dom_clean = domain.lower().strip()
         cursor.execute("""
-        INSERT OR REPLACE INTO custom_domains (domain, app_name, endpoint_name, ssl_status, cert_expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """, (domain.lower().strip(), app_name, endpoint_name, ssl_status, expires_at, now))
+        INSERT OR REPLACE INTO custom_domains (
+            domain, app_name, endpoint_name, ssl_status, cert_expires_at, created_at,
+            cert_path, key_path, cert_fingerprint
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (dom_clean, app_name, endpoint_name, ssl_status, expires_at, now, cert_path, key_path, cert_fingerprint))
         conn.commit()
         conn.close()
         return {
-            "domain": domain.lower().strip(),
+            "domain": dom_clean,
             "app_name": app_name,
             "endpoint_name": endpoint_name,
             "ssl_status": ssl_status,
+            "cert_path": cert_path,
+            "key_path": key_path,
+            "cert_fingerprint": cert_fingerprint,
             "cert_expires_at": expires_at,
             "created_at": now
         }
+
+    @staticmethod
+    def save_acme_challenge(token: str, domain: str, key_authorization: str) -> dict:
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute(
+            "INSERT OR REPLACE INTO acme_challenges (token, domain, key_authorization, created_at) VALUES (?, ?, ?, ?)",
+            (token, domain.lower().strip(), key_authorization, now),
+        )
+        conn.commit()
+        conn.close()
+        return {"token": token, "domain": domain.lower().strip(), "key_authorization": key_authorization, "created_at": now}
+
+    @staticmethod
+    def get_acme_challenge(token: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM acme_challenges WHERE token = ?", (token,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
 
     @staticmethod
     def get_custom_domain(domain: str) -> Optional[dict]:

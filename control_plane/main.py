@@ -1,3 +1,5 @@
+import os
+from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -5,30 +7,81 @@ from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores
 from .scheduler import scheduler
 from .autoscaler import autoscaler
 from .database import init_db, Database
+from .state import state
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    orphaned = Database.mark_orphaned_tasks_failed()
+    if orphaned:
+        print(f"🧹 [Startup Recovery] Marked {orphaned} orphaned task(s) from previous run as FAILED")
+        state._load_from_db()
+    scheduler.start()
+    autoscaler.start()
+    banner = """
+    ╔════════════════════════════════════════════════════════════════════╗
+    ║       ⚡ OpenModal Control Plane v1.6.0 - Online & Ready           ║
+    ║                                                                    ║
+    ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
+    ║   • API Documentation: http://localhost:8080/docs                   ║
+    ║   • OpenAI Gateway:   http://localhost:8080/v1/chat/completions    ║
+    ║   • Sandboxes API:    http://localhost:8080/v1/sandboxes           ║
+    ║   • LoRA Adapters:    http://localhost:8080/v1/lora                ║
+    ║   • Custom Domains:   http://localhost:8080/v1/domains             ║
+    ║   • Scale-to-Zero:    http://localhost:8080/web/{app}/{fn}        ║
+    ║   • Storage:          Persistent SQLite (openmodal.db)             ║
+    ╚════════════════════════════════════════════════════════════════════╝
+    """
+    print(banner)
+    try:
+        yield
+    finally:
+        autoscaler.stop()
+        scheduler.stop()
 
 app = FastAPI(
     title="OpenModal Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.6.0"
+    version="1.6.0",
+    lifespan=lifespan,
 )
 
-# Custom Vanity Domain Routing Middleware
-@app.middleware("http")
-async def custom_domain_middleware(request: Request, call_next):
-    host_header = request.headers.get("host", "").split(":")[0].lower()
-    if host_header and host_header not in ("localhost", "127.0.0.1", "0.0.0.0") and not host_header.startswith("openmodal"):
-        dom = Database.get_custom_domain(host_header)
-        if dom:
-            # Route request to mapped web endpoint if requesting root
-            if request.scope.get("path") in ("/", ""):
-                request.scope["path"] = f"/web/{dom['app_name']}/{dom['endpoint_name']}"
-    return await call_next(request)
+class CustomDomainMiddleware:
+    """Routes custom vanity domain requests directly to their registered app endpoint."""
 
-# Enable CORS for dashboard and external clients
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            headers = dict(scope.get("headers") or [])
+            host_raw = headers.get(b"host", b"").decode("latin1")
+            host_header = host_raw.split(":")[0].lower().strip()
+            if host_header and host_header not in ("localhost", "127.0.0.1", "0.0.0.0") and not host_header.startswith("openmodal"):
+                dom = Database.get_custom_domain(host_header)
+                if dom:
+                    req_path = scope.get("path", "/")
+                    if not req_path.startswith("/.well-known/"):
+                        base_target = f"/web/{dom['app_name']}/{dom['endpoint_name']}"
+                        if req_path in ("/", ""):
+                            new_path = base_target
+                        else:
+                            new_path = f"{base_target}/{req_path.lstrip('/')}"
+                        scope = dict(scope)
+                        scope["path"] = new_path
+                        scope["raw_path"] = new_path.encode("latin1")
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(CustomDomainMiddleware)
+
+# Enable CORS for dashboard and configured external origins
+_cors_origins_env = os.getenv("OPENMODAL_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
+_cors_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=("*" not in _cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -56,32 +109,6 @@ app.include_router(openai.router)
 app.include_router(sandboxes.router)
 app.include_router(lora.router)
 app.include_router(domains.router)
-
-@app.on_event("startup")
-async def startup_services():
-    init_db()
-    scheduler.start()
-    autoscaler.start()
-    banner = """
-    ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ OpenModal Control Plane v1.6.0 - Online & Ready           ║
-    ║                                                                    ║
-    ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
-    ║   • API Documentation: http://localhost:8080/docs                   ║
-    ║   • OpenAI Gateway:   http://localhost:8080/v1/chat/completions    ║
-    ║   • Sandboxes API:    http://localhost:8080/v1/sandboxes           ║
-    ║   • LoRA Adapters:    http://localhost:8080/v1/lora                ║
-    ║   • Custom Domains:   http://localhost:8080/v1/domains             ║
-    ║   • Scale-to-Zero:    http://localhost:8080/web/{app}/{fn}        ║
-    ║   • Storage:          Persistent SQLite (openmodal.db)             ║
-    ╚════════════════════════════════════════════════════════════════════╝
-    """
-    print(banner)
-
-@app.on_event("shutdown")
-async def shutdown_services():
-    autoscaler.stop()
-    scheduler.stop()
 
 def start():
     uvicorn.run("control_plane.main:app", host="0.0.0.0", port=8080, reload=False)

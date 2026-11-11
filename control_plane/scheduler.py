@@ -1,9 +1,133 @@
 import asyncio
 import time
 import uuid
-from typing import Dict, Any
+from datetime import datetime, timedelta
+from typing import Dict, Any, Optional, Set
 from .database import Database
 from .state import state, TaskRecord
+
+_MONTH_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_DOW_NAMES = {
+    "sun": 0, "mon": 1, "tue": 2, "wed": 3, "thu": 4, "fri": 5, "sat": 6,
+}
+_CRON_MACROS = {
+    "@yearly": "0 0 1 1 *",
+    "@annually": "0 0 1 1 *",
+    "@monthly": "0 0 1 * *",
+    "@weekly": "0 0 * * 0",
+    "@daily": "0 0 * * *",
+    "@midnight": "0 0 * * *",
+    "@hourly": "0 * * * *",
+}
+
+
+def _parse_cron_token(val: str, min_v: int, max_v: int, names: Optional[Dict[str, int]] = None) -> int:
+    low = val.strip().lower()
+    if names and low in names:
+        return names[low]
+    num = int(low)
+    if max_v == 6 and num == 7:  # POSIX 7 == Sunday == 0
+        return 0
+    if num < min_v or num > max_v:
+        raise ValueError(f"Cron value {num} out of bounds [{min_v}, {max_v}]")
+    return num
+
+
+def _parse_cron_field(field: str, min_v: int, max_v: int, names: Optional[Dict[str, int]] = None) -> Set[int]:
+    result: Set[int] = set()
+    for part in field.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"Empty cron field segment in '{field}'")
+        if "/" in part:
+            base, step_str = part.split("/", 1)
+            step = int(step_str)
+            if step <= 0:
+                raise ValueError(f"Invalid cron step '{step}'")
+        else:
+            base, step = part, 1
+
+        if base == "*":
+            start, end = min_v, max_v
+            for v in range(start, end + 1, step):
+                result.add(0 if (max_v == 6 and v == 7) else v)
+        elif "-" in base:
+            a_str, b_str = base.split("-", 1)
+            start = _parse_cron_token(a_str, min_v, max_v, names)
+            end = _parse_cron_token(b_str, min_v, max_v, names)
+            if start > end:
+                raise ValueError(f"Cron range {start}-{end} inverted")
+            for v in range(start, end + 1, step):
+                result.add(0 if (max_v == 6 and v == 7) else v)
+        else:
+            v = _parse_cron_token(base, min_v, max_v, names)
+            if "/" in part:
+                for x in range(v, max_v + 1, step):
+                    result.add(0 if (max_v == 6 and x == 7) else x)
+            else:
+                result.add(v)
+    return result
+
+
+def next_cron_time(expr: str, after_ts: Optional[float] = None) -> float:
+    """Computes the next UTC/local timestamp matching a standard 5-field POSIX cron expression."""
+    cleaned = (expr or "").strip()
+    cleaned = _CRON_MACROS.get(cleaned.lower(), cleaned)
+    parts = cleaned.split()
+    if len(parts) != 5:
+        raise ValueError(f"Expected 5 cron fields (min hour dom mon dow), got {len(parts)}: '{expr}'")
+
+    min_f, hour_f, dom_f, mon_f, dow_f = parts
+    minutes = _parse_cron_field(min_f, 0, 59)
+    hours = _parse_cron_field(hour_f, 0, 23)
+    doms = _parse_cron_field(dom_f, 1, 31)
+    months = _parse_cron_field(mon_f, 1, 12, _MONTH_NAMES)
+    dows = _parse_cron_field(dow_f, 0, 6, _DOW_NAMES)
+
+    dom_wild = dom_f.strip() == "*"
+    dow_wild = dow_f.strip() == "*"
+
+    base_ts = time.time() if after_ts is None else after_ts
+    # Advance to start of the next whole minute
+    dt = datetime.fromtimestamp(base_ts).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    limit = dt + timedelta(days=366)
+
+    while dt <= limit:
+        if dt.month not in months:
+            # Fast-forward to 1st of next month
+            if dt.month == 12:
+                dt = dt.replace(year=dt.year + 1, month=1, day=1, hour=0, minute=0)
+            else:
+                dt = dt.replace(month=dt.month + 1, day=1, hour=0, minute=0)
+            continue
+
+        # Convert Python weekday() (Mon=0..Sun=6) -> POSIX (Sun=0..Sat=6)
+        posix_dow = (dt.weekday() + 1) % 7
+        dom_match = dt.day in doms
+        dow_match = posix_dow in dows
+        if not dom_wild and not dow_wild:
+            day_ok = dom_match or dow_match
+        else:
+            day_ok = dom_match and dow_match
+
+        if not day_ok:
+            dt = (dt + timedelta(days=1)).replace(hour=0, minute=0)
+            continue
+
+        if dt.hour not in hours:
+            dt = (dt + timedelta(hours=1)).replace(minute=0)
+            continue
+
+        if dt.minute in minutes:
+            return dt.timestamp()
+
+        dt += timedelta(minutes=1)
+
+    raise ValueError(f"No matching cron execution within 366 days for '{expr}'")
+
 
 class CronScheduler:
     def __init__(self):
@@ -20,6 +144,24 @@ class CronScheduler:
         if self.task:
             self.task.cancel()
 
+    async def _reap_expired_sandboxes(self, now: float):
+        expired = Database.list_expired_running_sandboxes(now=now)
+        for sb in expired:
+            sb_id = sb["sandbox_id"]
+            worker_id = sb.get("worker_id")
+            ws = state.worker_sockets.get(worker_id) if worker_id else None
+            if ws:
+                try:
+                    await ws.send_json({
+                        "type": "TERMINATE_SANDBOX",
+                        "request_id": f"ttl-{uuid.uuid4().hex[:8]}",
+                        "sandbox_id": sb_id,
+                    })
+                except Exception:
+                    pass
+            Database.update_sandbox_status(sb_id, "TERMINATED", terminated=True)
+            print(f"⏱️  [Sandbox TTL Expired] Reaped sandbox {sb_id[:8]} (timeout={sb.get('timeout')}s)")
+
     async def _loop(self):
         while self.is_running:
             try:
@@ -27,7 +169,13 @@ class CronScheduler:
                 # 1. Evict any dead workers with heartbeat timeouts
                 await state.check_evict_dead_workers(timeout_seconds=30.0)
 
-                # 2. Check and trigger scheduled cron jobs
+                # 2. Enforce Sandbox TTL expirations
+                await self._reap_expired_sandboxes(now)
+
+                # 3. Enforce HA control-plane lease expirations & auto-failover
+                Database.expire_stale_ha_nodes(ttl_seconds=15.0)
+
+                # 4. Check and trigger scheduled cron jobs
                 jobs = Database.load_cron_jobs()
                 for job in jobs:
                     if not job.get("is_active", True):
@@ -35,7 +183,6 @@ class CronScheduler:
 
                     next_run = job.get("next_run_at", 0)
                     if now >= next_run:
-                        # Time to trigger job!
                         await self._trigger_job(job)
             except Exception as e:
                 print(f"Error in scheduler loop: {e}")
@@ -55,9 +202,11 @@ class CronScheduler:
         if sched_type == "PERIOD":
             period_seconds = float(sched_expr)
             next_run = now + period_seconds
-        else: # CRON
-            # Simplified interval or standard 60s step
-            next_run = now + 60
+        else:  # CRON
+            try:
+                next_run = next_cron_time(sched_expr, after_ts=now)
+            except Exception:
+                next_run = now + 60
 
         Database.update_cron_run(job_key, last_run=now, next_run=next_run)
 
