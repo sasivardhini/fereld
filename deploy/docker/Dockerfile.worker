@@ -1,0 +1,25 @@
+# OpenModal Worker Agent Production Dockerfile
+FROM python:3.10-slim
+
+WORKDIR /app
+
+# Install system dependencies (curl, ca-certificates)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install python dependencies
+COPY agent/requirements.txt /app/agent/requirements.txt
+COPY sdk /app/sdk
+RUN pip install --no-cache-dir -r /app/agent/requirements.txt && \
+    pip install --no-cache-dir -e /app/sdk
+
+# Copy application code
+COPY agent /app/agent
+
+ENV PYTHONUNBUFFERED=1
+
+ENTRYPOINT ["python", "-u", "agent/worker.py"]
+CMD ["--server", "http://control-plane:8080", "--region", "cloud"]
+
