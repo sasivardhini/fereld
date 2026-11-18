@@ -1,16 +1,22 @@
 import uuid
 import time
+import json
 import base64
 import asyncio
-import cloudpickle
-import inspect
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database
-from ..auth import verify_token, verify_api_key, require_role
+from ..auth import (
+    verify_token,
+    verify_api_key,
+    require_role,
+    verify_ws_token,
+    extract_bearer_token,
+    enforce_org_ownership,
+)
 
 router = APIRouter()
 
@@ -32,7 +38,12 @@ class WebEndpointRegisterRequest(BaseModel):
 @router.post("/v1/web/register")
 async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
     key = f"{req.app_name}/{req.function_name}"
+    existing = state.web_endpoints.get(key)
+    if existing:
+        enforce_org_ownership(existing.org_id, auth, "Web endpoint")
+    org_id = auth.get("org_id", "default-org")
     record = WebEndpointRecord(
+        org_id=org_id,
         app_name=req.app_name,
         function_name=req.function_name,
         method=req.method.upper(),
@@ -45,12 +56,14 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = De
         auth=req.auth,
         is_asgi=req.is_asgi,
         stream=req.stream,
+        invocation_meta={"mode": "asgi" if req.is_asgi else "web", "method": req.method.upper()},
         payload_b64=req.payload_b64
     )
     state.web_endpoints[key] = record
     Database.save_endpoint(record.dict())
     return {
         "status": "REGISTERED",
+        "org_id": org_id,
         "endpoint_url": f"/web/{req.app_name}/{req.function_name}",
         "is_asgi": req.is_asgi,
         "stream": req.stream
@@ -58,8 +71,12 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = De
 
 @router.get("/v1/web/list")
 async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
+    org_id = auth.get("org_id", "default-org")
     return {
-        "endpoints": [ep.dict() for ep in state.web_endpoints.values()]
+        "endpoints": [
+            ep.dict() for ep in state.web_endpoints.values()
+            if (ep.org_id or "default-org") == org_id
+        ]
     }
 
 @router.api_route("/web/{app_name}/{function_name}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
@@ -79,42 +96,27 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)
 
-    # 1. Prepare runtime execution payload
+    # 1. Build structured JSON invocation (template payload stays opaque on control plane)
     if endpoint.is_asgi:
         raw_body = await request.body()
-        headers_list = [(k.lower().encode("latin1"), v.encode("latin1")) for k, v in request.headers.items()]
+        headers_list = [[k.lower(), v] for k, v in request.headers.items()]
         path_val = "/" + subpath.lstrip("/")
-        asgi_req_data = {
-            "method": request.method,
-            "path": path_val,
-            "query_string": request.url.query.encode("utf-8"),
-            "headers": headers_list,
-            "body": raw_body,
-            "root_path": f"/web/{app_name}/{function_name}"
+        invocation = {
+            "mode": "asgi_http",
+            "function_name": endpoint.function_name,
+            "asgi_request": {
+                "method": request.method,
+                "path": path_val,
+                "query_string_b64": base64.b64encode(request.url.query.encode("utf-8")).decode("ascii"),
+                "headers": headers_list,
+                "body_b64": base64.b64encode(raw_body).decode("ascii"),
+                "root_path": f"/web/{app_name}/{function_name}",
+            },
         }
-
-        try:
-            template_bytes = base64.b64decode(endpoint.payload_b64)
-            template_data = cloudpickle.loads(template_bytes)
-            target_fn = template_data["func"]
-
-            runtime_payload = cloudpickle.dumps({
-                "func": target_fn,
-                "args": (),
-                "kwargs": {},
-                "name": endpoint.function_name,
-                "is_asgi": True,
-                "asgi_request": asgi_req_data
-            })
-            runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to prepare ASGI payload: {str(e)}")
     else:
-        # Check HTTP method if not wildcard
         if endpoint.method != "*" and request.method != endpoint.method:
             raise HTTPException(status_code=405, detail=f"Method {request.method} not allowed for endpoint {key}")
 
-        # Extract incoming HTTP arguments
         kwargs = {}
         if request.method in ["POST", "PUT", "PATCH"]:
             try:
@@ -126,31 +128,11 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         else:
             kwargs = dict(request.query_params)
 
-        try:
-            template_bytes = base64.b64decode(endpoint.payload_b64)
-            template_data = cloudpickle.loads(template_bytes)
-            target_fn = template_data["func"]
-
-            import inspect
-            sig = inspect.signature(target_fn)
-            param_names = list(sig.parameters.keys())
-            # If function expects a single dictionary parameter e.g. def fn(data: dict)
-            if len(param_names) == 1 and param_names[0] not in kwargs and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-                args = (kwargs,)
-                pass_kwargs = {}
-            else:
-                args = ()
-                pass_kwargs = kwargs
-
-            runtime_payload = cloudpickle.dumps({
-                "func": target_fn,
-                "args": args,
-                "kwargs": pass_kwargs,
-                "name": endpoint.function_name
-            })
-            runtime_payload_b64 = base64.b64encode(runtime_payload).decode("utf-8")
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to prepare web function payload: {str(e)}")
+        invocation = {
+            "mode": "web",
+            "function_name": endpoint.function_name,
+            "kwargs": kwargs,
+        }
 
     # 2. Find available worker node
     worker = state.find_available_worker(require_gpu=endpoint.gpu)
@@ -160,6 +142,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     task_id = str(uuid.uuid4())
     task = TaskRecord(
         task_id=task_id,
+        org_id=endpoint.org_id,
         app_name=endpoint.app_name,
         function_name=endpoint.function_name,
         image=endpoint.image,
@@ -168,7 +151,9 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
         keep_warm=endpoint.keep_warm,
-        payload_b64=runtime_payload_b64,
+        payload_b64=endpoint.payload_b64,
+        invocation=invocation,
+        attempt_count=1,
         status="RUNNING",
         worker_id=worker.worker_id,
         started_at=time.time()
@@ -176,11 +161,9 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     state.tasks[task_id] = task
     worker.active_tasks += 1
 
-    # Setup wait event
     wait_event = asyncio.Event()
     state.task_wait_events[task_id] = wait_event
 
-    # 3. Dispatch to worker
     ws = state.worker_sockets.get(worker.worker_id)
     if not ws:
         worker.active_tasks = max(0, worker.active_tasks - 1)
@@ -191,6 +174,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         await ws.send_json({
             "type": "RUN_TASK",
             "task_id": task_id,
+            "org_id": endpoint.org_id,
             "app_name": endpoint.app_name,
             "function_name": endpoint.function_name,
             "image": endpoint.image,
@@ -199,7 +183,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "gpu": endpoint.gpu,
             "timeout": endpoint.timeout,
             "keep_warm": endpoint.keep_warm,
-            "payload_b64": runtime_payload_b64
+            "payload_b64": endpoint.payload_b64,
+            "invocation": invocation,
         })
     except Exception as e:
         worker.active_tasks = max(0, worker.active_tasks - 1)
@@ -208,7 +193,6 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
     # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
     if endpoint.stream or "text/event-stream" in request.headers.get("accept", ""):
-        import json
         q = asyncio.Queue()
         state.task_yield_queues[task_id] = q
 
@@ -244,30 +228,34 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     if task_result.status == "FAILED":
         raise HTTPException(status_code=500, detail=task_result.error or "Remote execution failed.")
 
-    # 5. Return deserialized result
-    if task_result.result_b64:
-        result_bytes = base64.b64decode(task_result.result_b64)
-        output = cloudpickle.loads(result_bytes)
+    # 5. Return structured JSON result from worker container
+    if task_result.result_json:
+        parsed = json.loads(task_result.result_json)
+        output = parsed.get("value") if isinstance(parsed, dict) and "value" in parsed else parsed
 
-        if endpoint.is_asgi and isinstance(output, dict) and "status_code" in output and "body" in output:
+        if endpoint.is_asgi and isinstance(output, dict) and "status_code" in output:
+            body_bytes = (
+                base64.b64decode(output["body_b64"])
+                if "body_b64" in output
+                else str(output.get("body", "")).encode("utf-8")
+            )
             resp_headers = {}
             for k, v in output.get("headers", []):
                 k_lower = str(k).lower()
-                if k_lower not in ("transfer-encoding", "connection"):
+                if k_lower not in ("transfer-encoding", "connection", "content-length"):
                     resp_headers[str(k)] = str(v)
             return Response(
-                content=output["body"],
+                content=body_bytes,
                 status_code=output["status_code"],
-                headers=resp_headers
+                headers=resp_headers,
             )
 
-        if isinstance(output, (dict, list, str, int, float, bool)):
-            return output
-        return {"result": repr(output)}
+        return output
 
     return {"status": "COMPLETED"}
 
-@router.websocket("/web/{app_name}/{function_name}/ws")
+
+@router.websocket("/web/{app_name}/{function_name}")
 @router.websocket("/web/{app_name}/{function_name}/{subpath:path}")
 async def handle_asgi_websocket(
     websocket: WebSocket,
@@ -285,76 +273,169 @@ async def handle_asgi_websocket(
         await websocket.close(code=4000, reason="Endpoint is not an ASGI app")
         return
 
+    if endpoint.auth:
+        ws_token = (
+            extract_bearer_token(websocket.headers.get("authorization"))
+            or websocket.query_params.get("token")
+        )
+        if not verify_ws_token(ws_token, required_role="member"):
+            await websocket.close(code=4001, reason="Unauthorized")
+            return
+
+    worker = state.find_available_worker(require_gpu=endpoint.gpu)
+    worker_ws = state.worker_sockets.get(worker.worker_id) if worker else None
+    if not worker or not worker_ws:
+        await websocket.close(code=1013, reason="No active worker available for ASGI WebSocket")
+        return
+
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)
 
-    try:
-        template_bytes = base64.b64decode(endpoint.payload_b64)
-        template_data = cloudpickle.loads(template_bytes)
-        target_fn = template_data["func"]
-
-        asgi_app = target_fn
-        if inspect.isfunction(target_fn) or inspect.ismethod(target_fn):
-            try:
-                sig = inspect.signature(target_fn)
-                if len(sig.parameters) == 0:
-                    asgi_app = target_fn()
-                    if inspect.iscoroutine(asgi_app):
-                        asgi_app = await asgi_app
-            except Exception:
-                pass
-
-        headers_list = [(k.lower().encode("latin1"), v.encode("latin1")) for k, v in websocket.headers.items()]
-        path_val = "/" + subpath.lstrip("/")
-
-        scope = {
-            "type": "websocket",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1",
-            "scheme": "ws",
+    path_val = "/" + subpath.lstrip("/") if subpath else "/"
+    headers_list = [[k.lower(), v] for k, v in websocket.headers.items()]
+    task_id = str(uuid.uuid4())
+    invocation = {
+        "mode": "asgi_ws",
+        "function_name": endpoint.function_name,
+        "ws_scope": {
             "path": path_val,
-            "raw_path": path_val.encode("latin1"),
-            "query_string": websocket.url.query.encode("utf-8"),
+            "query_string_b64": base64.b64encode(websocket.url.query.encode("utf-8")).decode("ascii"),
             "headers": headers_list,
-            "client": (websocket.client.host, websocket.client.port) if websocket.client else ("127.0.0.1", 12345),
-            "server": (websocket.url.hostname or "127.0.0.1", websocket.url.port or 8080),
-            "subprotocols": []
-        }
+            "client": [websocket.client.host, websocket.client.port] if websocket.client else ["127.0.0.1", 12345],
+            "server": [websocket.url.hostname or "127.0.0.1", websocket.url.port or 8080],
+            "root_path": f"/web/{app_name}/{function_name}",
+        },
+    }
 
-        has_connected = False
+    out_queue: asyncio.Queue = asyncio.Queue()
+    state.asgi_ws_out_queues[task_id] = out_queue
 
-        async def receive():
-            nonlocal has_connected
-            if not has_connected:
-                has_connected = True
-                return {"type": "websocket.connect"}
+    task = TaskRecord(
+        task_id=task_id,
+        org_id=endpoint.org_id,
+        app_name=endpoint.app_name,
+        function_name=endpoint.function_name,
+        image=endpoint.image,
+        image_recipe=endpoint.image_recipe,
+        volumes=endpoint.volumes,
+        gpu=endpoint.gpu,
+        timeout=endpoint.timeout,
+        keep_warm=endpoint.keep_warm,
+        payload_b64=endpoint.payload_b64,
+        invocation=invocation,
+        attempt_count=1,
+        status="RUNNING",
+        worker_id=worker.worker_id,
+        started_at=time.time(),
+    )
+    state.tasks[task_id] = task
+    worker.active_tasks += 1
+
+    try:
+        await worker_ws.send_json({
+            "type": "RUN_TASK",
+            "task_id": task_id,
+            "org_id": endpoint.org_id,
+            "app_name": endpoint.app_name,
+            "function_name": endpoint.function_name,
+            "image": endpoint.image,
+            "image_recipe": endpoint.image_recipe,
+            "volumes": endpoint.volumes,
+            "gpu": endpoint.gpu,
+            "timeout": endpoint.timeout,
+            "keep_warm": endpoint.keep_warm,
+            "payload_b64": endpoint.payload_b64,
+            "invocation": invocation,
+        })
+    except Exception:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.asgi_ws_out_queues.pop(task_id, None)
+        await websocket.close(code=1013, reason="Failed to dispatch WebSocket to worker")
+        return
+
+    accepted_event = asyncio.Event()
+    closed_flag = False
+
+    async def _pump_worker_to_client():
+        nonlocal closed_flag
+        while True:
+            ev = await out_queue.get()
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("event") == "close":
+                closed_flag = True
+                accepted_event.set()
+                try:
+                    await websocket.close(code=int(ev.get("code", 1011)), reason=str(ev.get("reason", ""))[:120])
+                except Exception:
+                    pass
+                return
+            etype = ev.get("type")
+            if etype == "websocket.accept":
+                await websocket.accept(subprotocol=ev.get("subprotocol"))
+                accepted_event.set()
+            elif etype == "websocket.send":
+                if ev.get("text") is not None:
+                    await websocket.send_text(ev["text"])
+                elif ev.get("bytes_b64") is not None:
+                    await websocket.send_bytes(base64.b64decode(ev["bytes_b64"]))
+            elif etype == "websocket.close":
+                closed_flag = True
+                accepted_event.set()
+                try:
+                    await websocket.close(code=int(ev.get("code", 1000)))
+                except Exception:
+                    pass
+                return
+
+    async def _pump_client_to_worker():
+        await accepted_event.wait()
+        if closed_flag:
+            return
+        while True:
             try:
                 msg = await websocket.receive()
-                return msg
             except WebSocketDisconnect as e:
-                return {"type": "websocket.disconnect", "code": e.code}
+                await worker_ws.send_json({
+                    "type": "ASGI_WS_FRAME",
+                    "task_id": task_id,
+                    "frame": {"type": "websocket.disconnect", "code": e.code},
+                })
+                return
+            frame: Dict[str, Any] = {"type": msg.get("type", "websocket.receive")}
+            if msg.get("text") is not None:
+                frame["text"] = msg["text"]
+            if msg.get("bytes") is not None:
+                frame["bytes_b64"] = base64.b64encode(msg["bytes"]).decode("ascii")
+            if msg.get("code") is not None:
+                frame["code"] = msg["code"]
+            await worker_ws.send_json({"type": "ASGI_WS_FRAME", "task_id": task_id, "frame": frame})
+            if frame["type"] == "websocket.disconnect":
+                return
 
-        async def send(message):
-            mtype = message["type"]
-            if mtype == "websocket.accept":
-                await websocket.accept(subprotocol=message.get("subprotocol"))
-            elif mtype == "websocket.send":
-                if "text" in message:
-                    await websocket.send_text(message["text"])
-                elif "bytes" in message:
-                    await websocket.send_bytes(message["bytes"])
-            elif mtype == "websocket.close":
-                await websocket.close(code=message.get("code", 1000))
-
-        res = asgi_app(scope, receive, send)
-        if inspect.iscoroutine(res):
-            await res
-
-    except WebSocketDisconnect:
+    try:
+        worker_task = asyncio.create_task(_pump_worker_to_client())
+        client_task = asyncio.create_task(_pump_client_to_worker())
+        done, pending = await asyncio.wait(
+            {worker_task, client_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for p in pending:
+            p.cancel()
+    except (WebSocketDisconnect, Exception):
         pass
-    except Exception as e:
+    finally:
+        state.asgi_ws_out_queues.pop(task_id, None)
         try:
-            await websocket.close(code=1011, reason=str(e))
+            await worker_ws.send_json({"type": "CANCEL_TASK", "task_id": task_id})
         except Exception:
             pass
+        if task.status == "RUNNING":
+            async with state.lock:
+                if task.status == "RUNNING":
+                    task.status = "CANCELED"
+                    task.completed_at = time.time()
+                    w = state.workers.get(worker.worker_id)
+                    if w:
+                        w.active_tasks = max(0, w.active_tasks - 1)
 

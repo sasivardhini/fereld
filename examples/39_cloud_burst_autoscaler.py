@@ -8,6 +8,7 @@ and automatic scale-to-zero idle reaping.
 
 import time
 import urllib.request
+import urllib.error
 import json
 import openmodal
 from openmodal.config import config
@@ -45,8 +46,24 @@ if __name__ == "__main__":
     # 1. Query initial Autoscaler status
     print("\n👉 1. Inspecting initial Autoscaler status...")
     status = api_call("/v1/autoscaler/status")
-    print(f"✔ Autoscaler status: enabled={status['enabled']}, cloud_workers={status['active_cloud_workers_count']}")
-    assert status["enabled"] is True
+    print(f"✔ Autoscaler status: enabled={status['enabled']}, provider={status.get('provider')}, cloud_workers={status['active_cloud_workers_count']}")
+
+    if not status["enabled"]:
+        print("\n👉 Cloud-burst autoscaler is disabled (no real cloud provisioning provider configured).")
+        check_res = api_call("/v1/autoscaler/check", method="POST")
+        assert check_res["status"] == "disabled" and check_res["configured"] is False
+        caught_501 = False
+        try:
+            api_call("/v1/autoscaler/config", method="POST", data={"enabled": True})
+        except urllib.error.HTTPError as err:
+            if err.code == 501:
+                caught_501 = True
+                print(f"✔ Verified explicit HTTP 501 when enabling unconfigured autoscaler: {err.read().decode('utf-8')}")
+            else:
+                raise
+        assert caught_501, "Expected HTTP 501 when enabling autoscaler without a cloud provider"
+        print("\n🎉 Example 39 (Explicit Unconfigured Autoscaler Behavior) PASSED cleanly!")
+        raise SystemExit(0)
 
     # Configure short idle timeout for verification test
     api_call("/v1/autoscaler/config", method="POST", data={

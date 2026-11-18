@@ -3,10 +3,10 @@ import json
 import time
 import os
 from typing import Dict, List, Optional, Any
-from .config import DB_PATH, ADMIN_API_KEY
+from . import config
 
 def get_db():
-    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
+    conn = sqlite3.connect(str(config.DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -133,11 +133,12 @@ def init_db():
     # Distributed KV Store (openmodal.Dict)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS kv_stores (
-        dict_name TEXT,
-        key_name TEXT,
+        org_id TEXT NOT NULL DEFAULT 'default-org',
+        dict_name TEXT NOT NULL,
+        key_name TEXT NOT NULL,
         value_json TEXT,
         updated_at REAL,
-        PRIMARY KEY (dict_name, key_name)
+        PRIMARY KEY (org_id, dict_name, key_name)
     )
     """)
 
@@ -145,6 +146,7 @@ def init_db():
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS queues (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        org_id TEXT DEFAULT 'default-org',
         queue_name TEXT,
         item_json TEXT,
         created_at REAL
@@ -154,10 +156,12 @@ def init_db():
     # Secrets Table (openmodal.Secret)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS secrets (
-        secret_name TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL DEFAULT 'default-org',
+        secret_name TEXT NOT NULL,
         env_vars_json TEXT,
         created_at REAL,
-        updated_at REAL
+        updated_at REAL,
+        PRIMARY KEY (org_id, secret_name)
     )
     """)
 
@@ -342,15 +346,52 @@ def init_db():
     """)
 
     # Incremental migrations for v1.6.x features (after all CREATE TABLE IF NOT EXISTS statements)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS volumes (
+        volume_name TEXT PRIMARY KEY,
+        org_id TEXT DEFAULT 'default-org',
+        created_at REAL
+    )
+    """)
+
     migrations = [
         ("tasks", "debug_context", "TEXT"),
+        ("tasks", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("tasks", "idempotency_key", "TEXT"),
+        ("tasks", "payload_b64", "TEXT"),
+        ("tasks", "invocation_json", "TEXT"),
+        ("tasks", "mounts_json", "TEXT DEFAULT '[]'"),
+        ("tasks", "ports_json", "TEXT DEFAULT '[]'"),
+        ("tasks", "env_json", "TEXT DEFAULT '{}'"),
+        ("tasks", "secrets_json", "TEXT DEFAULT '[]'"),
+        ("tasks", "retries_remaining", "INTEGER DEFAULT 0"),
+        ("tasks", "retry_backoff", "REAL DEFAULT 1.0"),
+        ("tasks", "max_worker_recoveries", "INTEGER DEFAULT 2"),
+        ("tasks", "worker_recovery_count", "INTEGER DEFAULT 0"),
+        ("tasks", "attempt_count", "INTEGER DEFAULT 1"),
+        ("tasks", "result_json", "TEXT"),
+        ("web_endpoints", "keep_warm", "INTEGER DEFAULT 0"),
+        ("web_endpoints", "auth", "INTEGER DEFAULT 0"),
+        ("web_endpoints", "is_asgi", "INTEGER DEFAULT 0"),
+        ("web_endpoints", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("web_endpoints", "invocation_meta_json", "TEXT DEFAULT '{}'"),
+        ("cron_jobs", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("queues", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("compute_telemetry", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("workflows", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("artifacts", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("sandboxes", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("registered_llms", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("registered_llms", "invocation_meta_json", "TEXT DEFAULT '{}'"),
         ("registered_llms", "payload_b64", "TEXT"),
         ("registered_llms", "image", "TEXT"),
         ("registered_llms", "image_recipe", "TEXT"),
         ("registered_llms", "gpu", "TEXT DEFAULT '0'"),
         ("registered_llms", "keep_warm", "INTEGER DEFAULT 0"),
         ("registered_llms", "timeout", "INTEGER DEFAULT 300"),
+        ("lora_adapters", "org_id", "TEXT DEFAULT 'default-org'"),
         ("lora_adapters", "payload_b64", "TEXT"),
+        ("custom_domains", "org_id", "TEXT DEFAULT 'default-org'"),
         ("custom_domains", "cert_path", "TEXT"),
         ("custom_domains", "key_path", "TEXT"),
         ("custom_domains", "cert_fingerprint", "TEXT"),
@@ -361,14 +402,63 @@ def init_db():
         except sqlite3.OperationalError:
             pass
 
-    # Seed Default Organization & Root Admin Key if not present
+    # Migrate single-tenant secrets / kv_stores tables to org-isolated composite primary keys
+    cursor.execute("PRAGMA table_info(secrets)")
+    secret_cols = [r["name"] for r in cursor.fetchall()]
+    if "org_id" not in secret_cols:
+        cursor.execute("""
+        CREATE TABLE secrets_v2 (
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            secret_name TEXT NOT NULL,
+            env_vars_json TEXT,
+            created_at REAL,
+            updated_at REAL,
+            PRIMARY KEY (org_id, secret_name)
+        )
+        """)
+        cursor.execute("""
+        INSERT OR IGNORE INTO secrets_v2 (org_id, secret_name, env_vars_json, created_at, updated_at)
+        SELECT 'default-org', secret_name, env_vars_json, created_at, updated_at FROM secrets
+        """)
+        cursor.execute("DROP TABLE secrets")
+        cursor.execute("ALTER TABLE secrets_v2 RENAME TO secrets")
+
+    cursor.execute("PRAGMA table_info(kv_stores)")
+    kv_cols = [r["name"] for r in cursor.fetchall()]
+    if "org_id" not in kv_cols:
+        cursor.execute("""
+        CREATE TABLE kv_stores_v2 (
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            dict_name TEXT NOT NULL,
+            key_name TEXT NOT NULL,
+            value_json TEXT,
+            updated_at REAL,
+            PRIMARY KEY (org_id, dict_name, key_name)
+        )
+        """)
+        cursor.execute("""
+        INSERT OR IGNORE INTO kv_stores_v2 (org_id, dict_name, key_name, value_json, updated_at)
+        SELECT 'default-org', dict_name, key_name, value_json, updated_at FROM kv_stores
+        """)
+        cursor.execute("DROP TABLE kv_stores")
+        cursor.execute("ALTER TABLE kv_stores_v2 RENAME TO kv_stores")
+
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_org_idempotency ON tasks (org_id, idempotency_key)"
+    )
+
+    # Seed Default Organization & Root Admin Key if not present (strip stale placeholder defaults)
+    cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
         cursor.execute("INSERT OR IGNORE INTO organizations VALUES (?, ?, ?)", ("default-org", "Default Organization", time.time()))
 
-    cursor.execute("SELECT COUNT(*) as cnt FROM api_keys")
-    if cursor.fetchone()["cnt"] == 0:
-        cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", ADMIN_API_KEY, "admin", time.time()))
+    if config.ADMIN_API_KEY and config.ADMIN_API_KEY not in config.INSECURE_DEFAULT_KEYS:
+        cursor.execute("SELECT key_id FROM api_keys WHERE key_id = 'key-root'")
+        if cursor.fetchone():
+            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = 'key-root'", (config.ADMIN_API_KEY,))
+        else:
+            cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", config.ADMIN_API_KEY, "admin", time.time()))
 
     # Seed Default Organization Wallet with $50.00 Credit
     cursor.execute("SELECT COUNT(*) as cnt FROM billing_wallets WHERE org_id = 'default-org'")
@@ -395,65 +485,132 @@ class Database:
 
         cursor.execute("""
         INSERT OR REPLACE INTO tasks (
-            task_id, app_name, function_name, image, image_recipe, volumes, gpu, timeout, keep_warm,
-            cpu, memory, retries, retry_count, concurrency_limit,
-            status, worker_id, created_at, started_at, completed_at, logs, result_b64, error, debug_context
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            task_id, org_id, idempotency_key, app_name, function_name, image, image_recipe,
+            volumes, mounts_json, ports_json, env_json, secrets_json, payload_b64, invocation_json,
+            gpu, timeout, keep_warm, cpu, memory, retries, retry_count, retries_remaining, retry_backoff,
+            concurrency_limit, max_worker_recoveries, worker_recovery_count, attempt_count,
+            status, worker_id, created_at, started_at, completed_at, logs, result_b64, result_json, error, debug_context
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            task["task_id"], task.get("app_name"), task.get("function_name"), task.get("image"),
-            json.dumps(task.get("image_recipe")), json.dumps(task.get("volumes")),
-            gpu_str, task.get("timeout", 300), task.get("keep_warm", 0),
-            task.get("cpu"), task.get("memory"), task.get("retries", 0), task.get("retry_count", 0),
+            task["task_id"],
+            task.get("org_id") or "default-org",
+            task.get("idempotency_key"),
+            task.get("app_name"),
+            task.get("function_name"),
+            task.get("image"),
+            json.dumps(task.get("image_recipe")),
+            json.dumps(task.get("volumes")),
+            json.dumps(task.get("mounts") or []),
+            json.dumps(task.get("ports") or []),
+            json.dumps(task.get("env") or {}),
+            json.dumps(task.get("secrets") or []),
+            task.get("payload_b64"),
+            json.dumps(task.get("invocation")) if task.get("invocation") is not None else None,
+            gpu_str,
+            task.get("timeout", 300),
+            task.get("keep_warm", 0),
+            task.get("cpu"),
+            task.get("memory"),
+            task.get("retries", 0),
+            task.get("retry_count", 0),
+            task.get("retries_remaining", task.get("retries", 0)),
+            task.get("retry_backoff", 1.0),
             task.get("concurrency_limit"),
+            task.get("max_worker_recoveries", 2),
+            task.get("worker_recovery_count", 0),
+            task.get("attempt_count", 1),
             task.get("status", "QUEUED"),
-            task.get("worker_id"), task.get("created_at"), task.get("started_at"),
-            task.get("completed_at"), json.dumps(task.get("logs", [])),
-            task.get("result_b64"), task.get("error"),
+            task.get("worker_id"),
+            task.get("created_at"),
+            task.get("started_at"),
+            task.get("completed_at"),
+            json.dumps(task.get("logs", [])),
+            task.get("result_b64"),
+            task.get("result_json"),
+            task.get("error"),
             json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None
         ))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def get_all_tasks(limit: int = 100) -> List[dict]:
+    def _hydrate_task_row(r) -> dict:
+        keys = r.keys()
+        def _jload(col, default):
+            raw = r[col] if col in keys else None
+            if not raw:
+                return default
+            try:
+                return json.loads(raw)
+            except Exception:
+                return default
+
+        return {
+            "task_id": r["task_id"],
+            "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
+            "idempotency_key": r["idempotency_key"] if "idempotency_key" in keys else None,
+            "app_name": r["app_name"],
+            "function_name": r["function_name"],
+            "image": r["image"],
+            "image_recipe": _jload("image_recipe", None),
+            "volumes": _jload("volumes", {}),
+            "mounts": _jload("mounts_json", []),
+            "ports": _jload("ports_json", []),
+            "env": _jload("env_json", {}),
+            "secrets": _jload("secrets_json", []),
+            "payload_b64": r["payload_b64"] if "payload_b64" in keys else None,
+            "invocation": _jload("invocation_json", None),
+            "gpu": Database._decode_gpu_val(r["gpu"]),
+            "timeout": r["timeout"],
+            "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
+            "cpu": r["cpu"] if "cpu" in keys else None,
+            "memory": r["memory"] if "memory" in keys else None,
+            "retries": r["retries"] if "retries" in keys and r["retries"] is not None else 0,
+            "retry_count": r["retry_count"] if "retry_count" in keys and r["retry_count"] is not None else 0,
+            "retries_remaining": r["retries_remaining"] if "retries_remaining" in keys and r["retries_remaining"] is not None else 0,
+            "retry_backoff": r["retry_backoff"] if "retry_backoff" in keys and r["retry_backoff"] is not None else 1.0,
+            "concurrency_limit": r["concurrency_limit"] if "concurrency_limit" in keys else None,
+            "max_worker_recoveries": r["max_worker_recoveries"] if "max_worker_recoveries" in keys and r["max_worker_recoveries"] is not None else 2,
+            "worker_recovery_count": r["worker_recovery_count"] if "worker_recovery_count" in keys and r["worker_recovery_count"] is not None else 0,
+            "attempt_count": r["attempt_count"] if "attempt_count" in keys and r["attempt_count"] is not None else 1,
+            "status": r["status"],
+            "worker_id": r["worker_id"],
+            "created_at": r["created_at"],
+            "started_at": r["started_at"],
+            "completed_at": r["completed_at"],
+            "logs": _jload("logs", []),
+            "result_b64": r["result_b64"],
+            "result_json": r["result_json"] if "result_json" in keys else None,
+            "error": r["error"],
+            "debug_context": _jload("debug_context", None),
+        }
+
+    @staticmethod
+    def get_all_tasks(limit: int = 100, org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,))
+        if org_id:
+            cursor.execute("SELECT * FROM tasks WHERE org_id = ? ORDER BY created_at DESC LIMIT ?", (org_id, limit))
+        else:
+            cursor.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,))
         rows = cursor.fetchall()
-        tasks = []
-        for r in rows:
-            keys = r.keys()
-            dbg_raw = r["debug_context"] if "debug_context" in keys else None
-            try:
-                dbg_val = json.loads(dbg_raw) if dbg_raw else None
-            except Exception:
-                dbg_val = None
-            tasks.append({
-                "task_id": r["task_id"],
-                "app_name": r["app_name"],
-                "function_name": r["function_name"],
-                "image": r["image"],
-                "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
-                "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": r["gpu"],
-                "timeout": r["timeout"],
-                "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
-                "cpu": r["cpu"] if "cpu" in keys else None,
-                "memory": r["memory"] if "memory" in keys else None,
-                "retries": r["retries"] if "retries" in keys else 0,
-                "retry_count": r["retry_count"] if "retry_count" in keys else 0,
-                "status": r["status"],
-                "worker_id": r["worker_id"],
-                "created_at": r["created_at"],
-                "started_at": r["started_at"],
-                "completed_at": r["completed_at"],
-                "logs": json.loads(r["logs"]) if r["logs"] else [],
-                "result_b64": r["result_b64"],
-                "error": r["error"],
-                "debug_context": dbg_val
-            })
+        tasks = [Database._hydrate_task_row(r) for r in rows]
         conn.close()
         return tasks
+
+    @staticmethod
+    def get_task_by_idempotency_key(org_id: str, idempotency_key: str) -> Optional[dict]:
+        if not idempotency_key:
+            return None
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM tasks WHERE org_id = ? AND idempotency_key = ? ORDER BY created_at DESC LIMIT 1",
+            (org_id or "default-org", idempotency_key),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        return Database._hydrate_task_row(row) if row else None
 
     @staticmethod
     def save_task_debug_context(task_id: str, debug_context: dict):
@@ -465,6 +622,67 @@ class Database:
         )
         conn.commit()
         conn.close()
+
+    @staticmethod
+    def prepare_startup_recovery() -> dict:
+        """
+        Explicit control-plane restart recovery:
+        - Preserves QUEUED tasks (with persisted payload_b64) so they are re-enqueued once workers join.
+        - Re-queues interrupted RUNNING tasks that still have recovery budget AND persisted payload_b64
+          (at-least-once semantics, bounded by max_worker_recoveries).
+        - Marks exhausted or unrecoverable RUNNING/QUEUED tasks (missing payload_b64) as FAILED explicitly.
+        """
+        conn = get_db()
+        cursor = conn.cursor()
+        now = time.time()
+        cursor.execute("SELECT * FROM tasks WHERE status IN ('RUNNING', 'QUEUED') ORDER BY created_at ASC")
+        rows = cursor.fetchall()
+        requeued = 0
+        failed = 0
+        for r in rows:
+            t = Database._hydrate_task_row(r)
+            has_payload = bool(t.get("payload_b64"))
+            if not has_payload:
+                cursor.execute(
+                    "UPDATE tasks SET status = 'FAILED', completed_at = COALESCE(completed_at, ?), "
+                    "error = COALESCE(error, 'Control plane restarted and task payload was not persisted') "
+                    "WHERE task_id = ?",
+                    (now, t["task_id"]),
+                )
+                failed += 1
+                continue
+            if t["status"] == "QUEUED":
+                requeued += 1
+                continue
+            # Interrupted RUNNING task: apply bounded recovery budget
+            rec_count = int(t.get("worker_recovery_count") or 0)
+            max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
+            if rec_count < max_rec:
+                cursor.execute(
+                    "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, started_at = NULL, "
+                    "worker_recovery_count = ?, attempt_count = ?, "
+                    "error = NULL WHERE task_id = ?",
+                    (rec_count + 1, int(t.get("attempt_count") or 1) + 1, t["task_id"]),
+                )
+                requeued += 1
+            else:
+                cursor.execute(
+                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, completed_at = ?, "
+                    "error = ? WHERE task_id = ?",
+                    (now, f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})", t["task_id"]),
+                )
+                failed += 1
+
+        cursor.execute(
+            """
+            UPDATE workflows
+            SET status = 'INTERRUPTED'
+            WHERE status = 'RUNNING'
+            """
+        )
+        conn.commit()
+        conn.close()
+        return {"requeued": requeued, "failed": failed}
 
     @staticmethod
     def mark_orphaned_tasks_failed(reason: str = "Control plane restarted before task completed") -> int:
@@ -497,29 +715,41 @@ class Database:
         cursor = conn.cursor()
         cursor.execute("""
         INSERT OR REPLACE INTO web_endpoints (
-            endpoint_key, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, timeout, keep_warm, auth, is_asgi, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
+            volumes, gpu, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            f"{ep['app_name']}/{ep['function_name']}", ep["app_name"], ep["function_name"],
+            f"{ep['app_name']}/{ep['function_name']}",
+            ep.get("org_id") or "default-org",
+            ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
             json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
             ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
+            json.dumps(ep.get("invocation_meta") or {}),
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
         ))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def load_endpoints() -> List[dict]:
+    def load_endpoints(org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM web_endpoints")
+        if org_id:
+            cursor.execute("SELECT * FROM web_endpoints WHERE org_id = ?", (org_id,))
+        else:
+            cursor.execute("SELECT * FROM web_endpoints")
         rows = cursor.fetchall()
         eps = []
         for r in rows:
             keys = r.keys()
+            meta_raw = r["invocation_meta_json"] if "invocation_meta_json" in keys else "{}"
+            try:
+                meta_val = json.loads(meta_raw) if meta_raw else {}
+            except Exception:
+                meta_val = {}
             eps.append({
+                "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
                 "app_name": r["app_name"],
                 "function_name": r["function_name"],
                 "method": r["method"],
@@ -531,6 +761,7 @@ class Database:
                 "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
                 "auth": bool(r["auth"]) if "auth" in keys else False,
                 "is_asgi": bool(r["is_asgi"]) if "is_asgi" in keys else False,
+                "invocation_meta": meta_val,
                 "payload_b64": r["payload_b64"],
                 "registered_at": r["registered_at"],
                 "total_invocations": r["total_invocations"]
@@ -551,23 +782,23 @@ class Database:
 
     # KV Store (openmodal.Dict)
     @staticmethod
-    def kv_set(dict_name: str, key: str, value: Any):
+    def kv_set(dict_name: str, key: str, value: Any, org_id: str = "default-org"):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO kv_stores (dict_name, key_name, value_json, updated_at)
-        VALUES (?, ?, ?, ?)
-        """, (dict_name, key, json.dumps(value), time.time()))
+        INSERT OR REPLACE INTO kv_stores (org_id, dict_name, key_name, value_json, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        """, (org_id or "default-org", dict_name, key, json.dumps(value), time.time()))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def kv_get(dict_name: str, key: str) -> Optional[Any]:
+    def kv_get(dict_name: str, key: str, org_id: str = "default-org") -> Optional[Any]:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        SELECT value_json FROM kv_stores WHERE dict_name = ? AND key_name = ?
-        """, (dict_name, key))
+        SELECT value_json FROM kv_stores WHERE org_id = ? AND dict_name = ? AND key_name = ?
+        """, (org_id or "default-org", dict_name, key))
         row = cursor.fetchone()
         conn.close()
         if row:
@@ -575,21 +806,21 @@ class Database:
         return None
 
     @staticmethod
-    def kv_get_all(dict_name: str) -> Dict[str, Any]:
+    def kv_get_all(dict_name: str, org_id: str = "default-org") -> Dict[str, Any]:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        SELECT key_name, value_json FROM kv_stores WHERE dict_name = ?
-        """, (dict_name,))
+        SELECT key_name, value_json FROM kv_stores WHERE org_id = ? AND dict_name = ?
+        """, (org_id or "default-org", dict_name))
         rows = cursor.fetchall()
         conn.close()
         return {r["key_name"]: json.loads(r["value_json"]) for r in rows}
 
     @staticmethod
-    def kv_delete(dict_name: str, key: str) -> bool:
+    def kv_delete(dict_name: str, key: str, org_id: str = "default-org") -> bool:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM kv_stores WHERE dict_name = ? AND key_name = ?", (dict_name, key))
+        cursor.execute("DELETE FROM kv_stores WHERE org_id = ? AND dict_name = ? AND key_name = ?", (org_id or "default-org", dict_name, key))
         affected = cursor.rowcount > 0
         conn.commit()
         conn.close()
@@ -597,22 +828,22 @@ class Database:
 
     # Queues (openmodal.Queue)
     @staticmethod
-    def queue_put(queue_name: str, item: Any):
+    def queue_put(queue_name: str, item: Any, org_id: str = "default-org"):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT INTO queues (queue_name, item_json, created_at) VALUES (?, ?, ?)
-        """, (queue_name, json.dumps(item), time.time()))
+        INSERT INTO queues (org_id, queue_name, item_json, created_at) VALUES (?, ?, ?, ?)
+        """, (org_id or "default-org", queue_name, json.dumps(item), time.time()))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def queue_pop(queue_name: str) -> Optional[Any]:
+    def queue_pop(queue_name: str, org_id: str = "default-org") -> Optional[Any]:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        SELECT id, item_json FROM queues WHERE queue_name = ? ORDER BY id ASC LIMIT 1
-        """, (queue_name,))
+        SELECT id, item_json FROM queues WHERE org_id = ? AND queue_name = ? ORDER BY id ASC LIMIT 1
+        """, (org_id or "default-org", queue_name))
         row = cursor.fetchone()
         if not row:
             conn.close()
@@ -626,10 +857,10 @@ class Database:
         return val
 
     @staticmethod
-    def queue_size(queue_name: str) -> int:
+    def queue_size(queue_name: str, org_id: str = "default-org") -> int:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) as cnt FROM queues WHERE queue_name = ?", (queue_name,))
+        cursor.execute("SELECT COUNT(*) as cnt FROM queues WHERE org_id = ? AND queue_name = ?", (org_id or "default-org", queue_name))
         row = cursor.fetchone()
         count = row["cnt"] if row else 0
         conn.close()
@@ -642,12 +873,13 @@ class Database:
         cursor = conn.cursor()
         cursor.execute("""
         INSERT OR REPLACE INTO cron_jobs (
-            job_key, app_name, function_name, schedule_type, schedule_expr,
+            job_key, org_id, app_name, function_name, schedule_type, schedule_expr,
             image, image_recipe, volumes, gpu, timeout, payload_b64,
             last_run_at, next_run_at, total_runs, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            f"{job['app_name']}/{job['function_name']}", job["app_name"], job["function_name"],
+            f"{job['app_name']}/{job['function_name']}", job.get("org_id") or "default-org",
+            job["app_name"], job["function_name"],
             job["schedule_type"], job["schedule_expr"], job["image"], json.dumps(job.get("image_recipe")),
             json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0, job.get("timeout", 300),
             job["payload_b64"], job.get("last_run_at"), job.get("next_run_at", time.time()),
@@ -657,15 +889,20 @@ class Database:
         conn.close()
 
     @staticmethod
-    def load_cron_jobs() -> List[dict]:
+    def load_cron_jobs(org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM cron_jobs")
+        if org_id:
+            cursor.execute("SELECT * FROM cron_jobs WHERE org_id = ?", (org_id,))
+        else:
+            cursor.execute("SELECT * FROM cron_jobs")
         rows = cursor.fetchall()
         jobs = []
         for r in rows:
+            keys = r.keys()
             jobs.append({
                 "job_key": r["job_key"],
+                "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
                 "app_name": r["app_name"],
                 "function_name": r["function_name"],
                 "schedule_type": r["schedule_type"],
@@ -683,6 +920,23 @@ class Database:
             })
         conn.close()
         return jobs
+
+    @staticmethod
+    def get_cron_job(job_key: str) -> Optional[dict]:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM cron_jobs WHERE job_key = ?", (job_key,))
+        r = cursor.fetchone()
+        conn.close()
+        if not r:
+            return None
+        keys = r.keys()
+        return {
+            "job_key": r["job_key"],
+            "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
+            "app_name": r["app_name"],
+            "function_name": r["function_name"],
+        }
 
     @staticmethod
     def update_cron_run(job_key: str, last_run: float, next_run: float):
@@ -707,22 +961,23 @@ class Database:
 
     # Secrets Management (openmodal.Secret)
     @staticmethod
-    def save_secret(name: str, env_vars: Dict[str, str]):
+    def save_secret(name: str, env_vars: Dict[str, str], org_id: str = "default-org"):
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
+        org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO secrets (secret_name, env_vars_json, created_at, updated_at)
-        VALUES (?, ?, COALESCE((SELECT created_at FROM secrets WHERE secret_name = ?), ?), ?)
-        """, (name, json.dumps(env_vars), name, now, now))
+        INSERT OR REPLACE INTO secrets (org_id, secret_name, env_vars_json, created_at, updated_at)
+        VALUES (?, ?, ?, COALESCE((SELECT created_at FROM secrets WHERE org_id = ? AND secret_name = ?), ?), ?)
+        """, (org, name, json.dumps(env_vars), org, name, now, now))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def get_secret(name: str) -> Optional[Dict[str, str]]:
+    def get_secret(name: str, org_id: str = "default-org") -> Optional[Dict[str, str]]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT env_vars_json FROM secrets WHERE secret_name = ?", (name,))
+        cursor.execute("SELECT env_vars_json FROM secrets WHERE org_id = ? AND secret_name = ?", (org_id or "default-org", name))
         row = cursor.fetchone()
         conn.close()
         if row:
@@ -730,15 +985,22 @@ class Database:
         return None
 
     @staticmethod
-    def list_secrets() -> List[dict]:
+    def list_secrets(org_id: Optional[str] = "default-org") -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT secret_name, env_vars_json, created_at, updated_at FROM secrets ORDER BY secret_name ASC")
+        if org_id:
+            cursor.execute(
+                "SELECT org_id, secret_name, env_vars_json, created_at, updated_at FROM secrets WHERE org_id = ? ORDER BY secret_name ASC",
+                (org_id,),
+            )
+        else:
+            cursor.execute("SELECT org_id, secret_name, env_vars_json, created_at, updated_at FROM secrets ORDER BY secret_name ASC")
         rows = cursor.fetchall()
         res = []
         for r in rows:
             env_vars = json.loads(r["env_vars_json"])
             res.append({
+                "org_id": r["org_id"],
                 "secret_name": r["secret_name"],
                 "keys": list(env_vars.keys()),
                 "created_at": r["created_at"],
@@ -748,22 +1010,52 @@ class Database:
         return res
 
     @staticmethod
-    def delete_secret(name: str) -> bool:
+    def delete_secret(name: str, org_id: str = "default-org") -> bool:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM secrets WHERE secret_name = ?", (name,))
+        cursor.execute("DELETE FROM secrets WHERE org_id = ? AND secret_name = ?", (org_id or "default-org", name))
         affected = cursor.rowcount > 0
         conn.commit()
         conn.close()
         return affected
 
-    # App Lifecycle Management
+    # Volume Ownership Tracking
     @staticmethod
-    def delete_app(app_name: str):
+    def get_volume_owner(volume_name: str) -> Optional[str]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM web_endpoints WHERE app_name = ?", (app_name,))
-        cursor.execute("DELETE FROM cron_jobs WHERE app_name = ?", (app_name,))
+        cursor.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,))
+        row = cursor.fetchone()
+        conn.close()
+        return row["org_id"] if row else None
+
+    @staticmethod
+    def claim_volume(volume_name: str, org_id: str = "default-org") -> str:
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,))
+        row = cursor.fetchone()
+        if row:
+            owner = row["org_id"] or "default-org"
+            conn.close()
+            return owner
+        org = org_id or "default-org"
+        cursor.execute("INSERT OR IGNORE INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?)", (volume_name, org, time.time()))
+        conn.commit()
+        conn.close()
+        return org
+
+    # App Lifecycle Management
+    @staticmethod
+    def delete_app(app_name: str, org_id: Optional[str] = None):
+        conn = get_db()
+        cursor = conn.cursor()
+        if org_id:
+            cursor.execute("DELETE FROM web_endpoints WHERE app_name = ? AND org_id = ?", (app_name, org_id))
+            cursor.execute("DELETE FROM cron_jobs WHERE app_name = ? AND org_id = ?", (app_name, org_id))
+        else:
+            cursor.execute("DELETE FROM web_endpoints WHERE app_name = ?", (app_name,))
+            cursor.execute("DELETE FROM cron_jobs WHERE app_name = ?", (app_name,))
         conn.commit()
         conn.close()
 
@@ -857,7 +1149,8 @@ class Database:
     def validate_token(token: str) -> Optional[dict]:
         if not token:
             return None
-        if token == ADMIN_API_KEY:
+        admin_key = config.ADMIN_API_KEY or ""
+        if admin_key and token == admin_key:
             return {"key_id": "key-root", "org_id": "default-org", "name": "root-admin", "role": "admin"}
         conn = get_db()
         cursor = conn.cursor()
@@ -892,11 +1185,12 @@ class Database:
         try:
             cursor.execute("""
             INSERT OR REPLACE INTO compute_telemetry (
-                task_id, app_name, function_name, worker_id,
+                task_id, org_id, app_name, function_name, worker_id,
                 duration_seconds, cpu_cores, gpu_device, estimated_cost_usd, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                task["task_id"], task.get("app_name", "default"), task.get("function_name", "fn"),
+                task["task_id"], task.get("org_id") or "default-org",
+                task.get("app_name", "default"), task.get("function_name", "fn"),
                 task.get("worker_id", "local"), duration, cpu, gpu_str, total_cost, completed_at
             ))
             conn.commit()
@@ -906,18 +1200,20 @@ class Database:
             conn.close()
 
     @staticmethod
-    def get_compute_summary() -> dict:
+    def get_compute_summary(org_id: Optional[str] = None) -> dict:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("""
+        where_clause = " WHERE org_id = ?" if org_id else ""
+        params = (org_id,) if org_id else ()
+        cursor.execute(f"""
         SELECT
             COUNT(*) as total_tasks,
             SUM(duration_seconds) as total_duration,
             SUM(duration_seconds * cpu_cores) as total_cpu_seconds,
             SUM(CASE WHEN gpu_device != '' THEN duration_seconds ELSE 0 END) as total_gpu_seconds,
             SUM(estimated_cost_usd) as total_estimated_cost
-        FROM compute_telemetry
-        """)
+        FROM compute_telemetry{where_clause}
+        """, params)
         row = cursor.fetchone()
         tot_tasks = row["total_tasks"] or 0
         tot_duration = round(row["total_duration"] or 0, 2)
@@ -926,17 +1222,17 @@ class Database:
         tot_cost = round(row["total_estimated_cost"] or 0, 4)
         saved_usd = round(tot_cost * 2.5, 4)
 
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT
             app_name,
             COUNT(*) as task_count,
             SUM(duration_seconds) as duration,
             SUM(estimated_cost_usd) as cost
-        FROM compute_telemetry
+        FROM compute_telemetry{where_clause}
         GROUP BY app_name
         ORDER BY cost DESC
         LIMIT 10
-        """)
+        """, params)
         apps_breakdown = [
             {
                 "app_name": r["app_name"],
@@ -963,10 +1259,11 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO workflows (workflow_id, name, app_name, status, created_at, completed_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT OR REPLACE INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             wf["workflow_id"],
+            wf.get("org_id") or "default-org",
             wf.get("name", "workflow"),
             wf.get("app_name", "default"),
             wf.get("status", "RUNNING"),
@@ -1015,10 +1312,13 @@ class Database:
         return res
 
     @staticmethod
-    def list_workflows(limit: int = 50):
+    def list_workflows(limit: int = 50, org_id: Optional[str] = None):
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ?", (limit,))
+        if org_id:
+            cursor.execute("SELECT * FROM workflows WHERE org_id = ? ORDER BY created_at DESC LIMIT ?", (org_id, limit))
+        else:
+            cursor.execute("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ?", (limit,))
         workflows = [dict(r) for r in cursor.fetchall()]
         for wf in workflows:
             cursor.execute("SELECT step_name, status, duration_seconds FROM workflow_steps WHERE workflow_id = ?", (wf["workflow_id"],))
@@ -1062,49 +1362,63 @@ class Database:
 
     # ---------------- Artifact Registry Methods ----------------
     @staticmethod
-    def save_artifact(name: str, version: str, manifest: dict, total_bytes: int):
+    def save_artifact(name: str, version: str, manifest: dict, total_bytes: int, org_id: str = "default-org"):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO artifacts (name, version, manifest, total_bytes, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """, (name, version, json.dumps(manifest), total_bytes, time.time()))
+        INSERT OR REPLACE INTO artifacts (name, version, org_id, manifest, total_bytes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """, (name, version, org_id or "default-org", json.dumps(manifest), total_bytes, time.time()))
         conn.commit()
         conn.close()
 
     @staticmethod
-    def get_artifact(name: str, version: Optional[str] = None):
+    def get_artifact(name: str, version: Optional[str] = None, org_id: Optional[str] = None):
         conn = get_db()
         cursor = conn.cursor()
         if version and version != "latest":
-            cursor.execute("SELECT * FROM artifacts WHERE name = ? AND version = ?", (name, version))
+            if org_id:
+                cursor.execute("SELECT * FROM artifacts WHERE name = ? AND version = ? AND org_id = ?", (name, version, org_id))
+            else:
+                cursor.execute("SELECT * FROM artifacts WHERE name = ? AND version = ?", (name, version))
             row = cursor.fetchone()
         else:
             # Get latest version by created_at
-            cursor.execute("SELECT * FROM artifacts WHERE name = ? ORDER BY created_at DESC LIMIT 1", (name,))
+            if org_id:
+                cursor.execute("SELECT * FROM artifacts WHERE name = ? AND org_id = ? ORDER BY created_at DESC LIMIT 1", (name, org_id))
+            else:
+                cursor.execute("SELECT * FROM artifacts WHERE name = ? ORDER BY created_at DESC LIMIT 1", (name,))
             row = cursor.fetchone()
         conn.close()
         if not row:
             return None
         res = dict(row)
+        res["org_id"] = res.get("org_id") or "default-org"
         res["manifest"] = json.loads(res["manifest"]) if res["manifest"] else {}
         return res
 
     @staticmethod
-    def list_artifacts():
+    def list_artifacts(org_id: Optional[str] = None):
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT name, version, total_bytes, created_at FROM artifacts ORDER BY name ASC, created_at DESC")
+        if org_id:
+            cursor.execute("SELECT name, version, org_id, total_bytes, created_at FROM artifacts WHERE org_id = ? ORDER BY name ASC, created_at DESC", (org_id,))
+        else:
+            cursor.execute("SELECT name, version, org_id, total_bytes, created_at FROM artifacts ORDER BY name ASC, created_at DESC")
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
 
     @staticmethod
-    def delete_artifact(name: str, version: Optional[str] = None):
+    def delete_artifact(name: str, version: Optional[str] = None, org_id: Optional[str] = None):
         conn = get_db()
         cursor = conn.cursor()
-        if version:
+        if version and org_id:
+            cursor.execute("DELETE FROM artifacts WHERE name = ? AND version = ? AND org_id = ?", (name, version, org_id))
+        elif version:
             cursor.execute("DELETE FROM artifacts WHERE name = ? AND version = ?", (name, version))
+        elif org_id:
+            cursor.execute("DELETE FROM artifacts WHERE name = ? AND org_id = ?", (name, org_id))
         else:
             cursor.execute("DELETE FROM artifacts WHERE name = ?", (name,))
         conn.commit()
@@ -1296,6 +1610,8 @@ class Database:
         gpu: Any = False,
         keep_warm: int = 0,
         timeout: int = 300,
+        org_id: str = "default-org",
+        invocation_meta: Optional[dict] = None,
     ):
         conn = get_db()
         cursor = conn.cursor()
@@ -1308,14 +1624,15 @@ class Database:
             gpu_str = "0"
         cursor.execute("""
         INSERT OR REPLACE INTO registered_llms (
-            model_id, app_name, function_name, engine, context_length, created_at,
-            payload_b64, image, image_recipe, gpu, keep_warm, timeout
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            model_id, org_id, app_name, function_name, engine, context_length, created_at,
+            payload_b64, image, image_recipe, gpu, keep_warm, timeout, invocation_meta_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            model_id, app_name, function_name, engine, context_length, now,
+            model_id, org_id or "default-org", app_name, function_name, engine, context_length, now,
             payload_b64 or "", image or "python:3.10-slim",
             json.dumps(image_recipe) if image_recipe else None,
-            gpu_str, int(keep_warm or 0), int(timeout or 300)
+            gpu_str, int(keep_warm or 0), int(timeout or 300),
+            json.dumps(invocation_meta or {}),
         ))
         conn.commit()
         conn.close()
@@ -1323,19 +1640,28 @@ class Database:
     @staticmethod
     def _hydrate_llm_row(row) -> dict:
         d = dict(row)
+        d["org_id"] = d.get("org_id") or "default-org"
         d["gpu"] = Database._decode_gpu_val(d.get("gpu"))
         recipe_raw = d.get("image_recipe")
         try:
             d["image_recipe"] = json.loads(recipe_raw) if recipe_raw else None
         except Exception:
             d["image_recipe"] = None
+        meta_raw = d.get("invocation_meta_json")
+        try:
+            d["invocation_meta"] = json.loads(meta_raw) if meta_raw else {}
+        except Exception:
+            d["invocation_meta"] = {}
         return d
 
     @staticmethod
-    def list_registered_llms() -> List[dict]:
+    def list_registered_llms(org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM registered_llms ORDER BY created_at DESC")
+        if org_id:
+            cursor.execute("SELECT * FROM registered_llms WHERE org_id = ? ORDER BY created_at DESC", (org_id,))
+        else:
+            cursor.execute("SELECT * FROM registered_llms ORDER BY created_at DESC")
         rows = [Database._hydrate_llm_row(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -1351,18 +1677,20 @@ class Database:
 
     # ---------------- Programmatic Sandboxes Methods ----------------
     @staticmethod
-    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB") -> dict:
+    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB", org_id: str = "default-org") -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
+        org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO sandboxes (sandbox_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-        """, (sandbox_id, app_name, worker_id, image, status, timeout, cpu, memory, now))
+        INSERT OR REPLACE INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        """, (sandbox_id, org, app_name, worker_id, image, status, timeout, cpu, memory, now))
         conn.commit()
         conn.close()
         return {
             "sandbox_id": sandbox_id,
+            "org_id": org,
             "app_name": app_name,
             "worker_id": worker_id,
             "image": image,
@@ -1395,11 +1723,14 @@ class Database:
         conn.close()
 
     @staticmethod
-    def list_sandboxes(app_name: Optional[str] = None, status: Optional[str] = None) -> List[dict]:
+    def list_sandboxes(app_name: Optional[str] = None, status: Optional[str] = None, org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
         query = "SELECT * FROM sandboxes WHERE 1=1"
         params = []
+        if org_id:
+            query += " AND org_id = ?"
+            params.append(org_id)
         if app_name:
             query += " AND app_name = ?"
             params.append(app_name)
@@ -1427,18 +1758,20 @@ class Database:
 
     # ---------------- Dynamic LoRA Adapters Methods ----------------
     @staticmethod
-    def save_lora_adapter(adapter_id: str, base_model: str, app_name: str, adapter_path: str = "", config_json: str = "{}", payload_b64: str = "") -> dict:
+    def save_lora_adapter(adapter_id: str, base_model: str, app_name: str, adapter_path: str = "", config_json: str = "{}", payload_b64: str = "", org_id: str = "default-org") -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
+        org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO lora_adapters (adapter_id, base_model, app_name, adapter_path, config_json, created_at, payload_b64)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (adapter_id, base_model, app_name, adapter_path, config_json, now, payload_b64 or ""))
+        INSERT OR REPLACE INTO lora_adapters (adapter_id, org_id, base_model, app_name, adapter_path, config_json, created_at, payload_b64)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (adapter_id, org, base_model, app_name, adapter_path, config_json, now, payload_b64 or ""))
         conn.commit()
         conn.close()
         return {
             "adapter_id": adapter_id,
+            "org_id": org,
             "base_model": base_model,
             "app_name": app_name,
             "adapter_path": adapter_path,
@@ -1455,13 +1788,19 @@ class Database:
         return dict(row) if row else None
 
     @staticmethod
-    def list_lora_adapters(base_model: Optional[str] = None) -> List[dict]:
+    def list_lora_adapters(base_model: Optional[str] = None, org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
+        query = "SELECT * FROM lora_adapters WHERE 1=1"
+        params = []
+        if org_id:
+            query += " AND org_id = ?"
+            params.append(org_id)
         if base_model:
-            cursor.execute("SELECT * FROM lora_adapters WHERE base_model = ? ORDER BY created_at DESC", (base_model,))
-        else:
-            cursor.execute("SELECT * FROM lora_adapters ORDER BY created_at DESC")
+            query += " AND base_model = ?"
+            params.append(base_model)
+        query += " ORDER BY created_at DESC"
+        cursor.execute(query, tuple(params))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
@@ -1477,22 +1816,25 @@ class Database:
         key_path: Optional[str] = None,
         cert_fingerprint: Optional[str] = None,
         cert_expires_at: Optional[float] = None,
+        org_id: str = "default-org",
     ) -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
         expires_at = cert_expires_at if cert_expires_at is not None else (now + 90 * 86400)
         dom_clean = domain.lower().strip()
+        org = org_id or "default-org"
         cursor.execute("""
         INSERT OR REPLACE INTO custom_domains (
-            domain, app_name, endpoint_name, ssl_status, cert_expires_at, created_at,
+            domain, org_id, app_name, endpoint_name, ssl_status, cert_expires_at, created_at,
             cert_path, key_path, cert_fingerprint
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (dom_clean, app_name, endpoint_name, ssl_status, expires_at, now, cert_path, key_path, cert_fingerprint))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (dom_clean, org, app_name, endpoint_name, ssl_status, expires_at, now, cert_path, key_path, cert_fingerprint))
         conn.commit()
         conn.close()
         return {
             "domain": dom_clean,
+            "org_id": org,
             "app_name": app_name,
             "endpoint_name": endpoint_name,
             "ssl_status": ssl_status,
@@ -1535,13 +1877,19 @@ class Database:
         return dict(row) if row else None
 
     @staticmethod
-    def list_custom_domains(app_name: Optional[str] = None) -> List[dict]:
+    def list_custom_domains(app_name: Optional[str] = None, org_id: Optional[str] = None) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
+        query = "SELECT * FROM custom_domains WHERE 1=1"
+        params = []
+        if org_id:
+            query += " AND org_id = ?"
+            params.append(org_id)
         if app_name:
-            cursor.execute("SELECT * FROM custom_domains WHERE app_name = ? ORDER BY created_at DESC", (app_name,))
-        else:
-            cursor.execute("SELECT * FROM custom_domains ORDER BY created_at DESC")
+            query += " AND app_name = ?"
+            params.append(app_name)
+        query += " ORDER BY created_at DESC"
+        cursor.execute(query, tuple(params))
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows

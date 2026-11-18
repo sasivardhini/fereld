@@ -14,6 +14,13 @@ import websockets
 from .config import config
 
 def api_request(path: str, method: str = "GET", data: dict = None):
+    if not config.api_key:
+        print(
+            "\033[31m[Auth Error]\033[0m Missing OpenModal API key. "
+            "Run `openmodal login` or set `OPENMODAL_API_KEY` in your environment "
+            "(or start the local control plane for loopback quickstart)."
+        )
+        sys.exit(1)
     url = f"{config.control_plane_url}{path}"
     headers = {
         "Authorization": f"Bearer {config.api_key}",
@@ -26,10 +33,20 @@ def api_request(path: str, method: str = "GET", data: dict = None):
         with urllib.request.urlopen(req, timeout=10) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
-        print(f"\033[31m[Error {e.code}]\033[0m {e.read().decode()}")
+        detail = e.read().decode(errors="replace")
+        if e.code == 401:
+            print(
+                f"\033[31m[Unauthorized 401]\033[0m Control Plane at {config.control_plane_url} rejected your API key. "
+                "Run `openmodal login` or verify `OPENMODAL_API_KEY`."
+            )
+        else:
+            print(f"\033[31m[Error {e.code}]\033[0m {detail}")
         sys.exit(1)
     except Exception as e:
-        print(f"\033[31m[Connection Error]\033[0m Could not connect to {config.control_plane_url}: {e}")
+        print(
+            f"\033[31m[Connection Error]\033[0m Could not connect to {config.control_plane_url}: {e}\n"
+            "Verify the control plane is running and OPENMODAL_CONTROL_PLANE_URL is correct."
+        )
         sys.exit(1)
 
 async def run_interactive_shell(image: str, gpu: str):
@@ -261,10 +278,15 @@ async def stream_or_show_logs(task_id: str, follow: bool = False):
                     if data.get("type") == "log":
                         sys.stdout.write(data.get("data", ""))
                         sys.stdout.flush()
-                    elif data.get("type") in ("done", "error"):
+                    elif data.get("type") == "error":
+                        print(f"\n\033[31m❌ Task Error:\033[0m {data.get('error')}")
+                        break
+                    elif data.get("type") == "done":
                         break
         except Exception:
             pass
+    elif res.get("error"):
+        print(f"\n\033[31m❌ Task Error:\033[0m {res['error']}")
     print()
 
 def run_script(target: str, raw_args: list):
@@ -434,16 +456,19 @@ def run_worker_join(server: str, token: str, max_containers: int, gpus: str, reg
     cmd = [
         sys.executable, worker_script,
         "--server", server,
-        "--token", token,
         "--max-containers", str(max_containers),
         "--region", region
     ]
+    if token:
+        cmd.extend(["--token", token])
     env = os.environ.copy()
     if gpus:
         env["OPENMODAL_GPUS"] = gpus
     print(f"🔌 Joining OpenModal Cluster at \033[36m{server}\033[0m [Region: \033[32m{region}\033[0m] (max containers: {max_containers})...")
     try:
-        subprocess.run(cmd, env=env)
+        proc = subprocess.run(cmd, env=env)
+        if proc.returncode != 0:
+            sys.exit(proc.returncode)
     except KeyboardInterrupt:
         print("\n[Worker Stopped]")
 
@@ -476,8 +501,12 @@ def run_login(server: Optional[str] = None, token: Optional[str] = None):
         server = input(f"Enter OpenModal Control Plane URL [{default_srv}]: ").strip() or default_srv
 
     if not token:
-        default_tok = config.api_key or "dev-secret-key"
-        token = input(f"Enter OpenModal API Key [{default_tok}]: ").strip() or default_tok
+        default_tok = config.api_key or ""
+        prompt = f"Enter OpenModal API Key [{default_tok}]: " if default_tok else "Enter OpenModal API Key: "
+        token = input(prompt).strip() or default_tok
+    if not token:
+        print("\033[31m[Auth Error]\033[0m API key cannot be empty.")
+        sys.exit(1)
 
     data = {
         "control_plane_url": server.rstrip("/"),
@@ -877,8 +906,8 @@ def main():
     worker_parser = subparsers.add_parser("worker", help="Worker agent cluster management")
     worker_sub = worker_parser.add_subparsers(dest="worker_cmd")
     w_join = worker_sub.add_parser("join", help="Connect this machine to an OpenModal control plane as a worker node")
-    w_join.add_argument("--server", default="http://localhost:8080", help="Control Plane URL")
-    w_join.add_argument("--token", default="cluster-secret-token", help="Cluster authentication token")
+    w_join.add_argument("--server", default=os.getenv("OPENMODAL_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
+    w_join.add_argument("--token", default="", help="Cluster authentication token (or set OPENMODAL_CLUSTER_TOKEN)")
     w_join.add_argument("--max-containers", type=int, default=4, help="Max concurrent container executions")
     w_join.add_argument("--gpus", default="", help="Override GPU names (e.g. 'NVIDIA RTX 4090:24576')")
     w_join.add_argument("--region", default="local", help="Worker geographic region tag (e.g. 'local', 'us-east', 'eu-west')")
@@ -1215,12 +1244,21 @@ def main():
         print(f"  • Total Tasks:    {res.get('total_tasks', 0)}")
         print(f"  • Web Endpoints:  {res.get('total_endpoints', 0)}")
         print(f"  • Cron Jobs:      {res.get('total_cron', 0)}")
-        for w in res.get("workers", []):
+        workers = res.get("workers", [])
+        if not workers:
+            print("  ⚠ No workers connected. Join one with: openmodal worker join --server <CONTROL_PLANE_URL>")
+        for w in workers:
             gpus = [g.get("name") for g in w.get("gpus", [])]
             gpu_str = f" | GPUs: {gpus}" if gpus else " | Mode: CPU"
             region_str = f" | Region: \033[32m{w.get('region', 'local')}\033[0m"
             lat_str = f" | Latency: {w.get('ping_ms', 1.0):.1f}ms"
             print(f"    - Worker: \033[33m{w['worker_id']}\033[0m ({w['hostname']}) [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{region_str}{lat_str}{gpu_str}")
+        recent_tasks = res.get("tasks", [])[-5:]
+        if recent_tasks:
+            print("  • Recent Tasks:")
+            for t in reversed(recent_tasks):
+                tid = t.get("task_id", "")[:8]
+                print(f"    - {tid} | {t.get('status')} | {t.get('app_name')}/{t.get('function_name')} | worker={t.get('worker_id') or 'queued'} | attempts={t.get('attempt_count', 1)}")
         print()
     else:
         parser.print_help()

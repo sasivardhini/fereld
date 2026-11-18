@@ -13,13 +13,24 @@ class DistributedQueue:
     def from_name(cls, name: str) -> "DistributedQueue":
         return cls(name=name)
 
+    def _auth_headers(self, extra: Optional[dict] = None) -> dict:
+        tok = config.store_token or config.api_key
+        h = {"User-Agent": "OpenModal-SDK"}
+        if tok:
+            h["Authorization"] = f"Bearer {tok}"
+        if extra:
+            h.update(extra)
+        return h
+
     def put(self, item: Any):
         url = f"{config.control_plane_url}/v1/stores/queue/{self.name}/put"
         payload_bytes = json.dumps({"item": item}).encode("utf-8")
-        req = urllib.request.Request(url, data=payload_bytes, headers={
-            "Content-Type": "application/json",
-            "User-Agent": "OpenModal-SDK"
-        }, method="POST")
+        req = urllib.request.Request(
+            url,
+            data=payload_bytes,
+            headers=self._auth_headers({"Content-Type": "application/json"}),
+            method="POST",
+        )
         try:
             with urllib.request.urlopen(req, timeout=5) as res:
                 pass
@@ -32,10 +43,12 @@ class DistributedQueue:
         
         while True:
             try:
-                req = urllib.request.Request(url, data=b"{}", headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": "OpenModal-SDK"
-                }, method="POST")
+                req = urllib.request.Request(
+                    url,
+                    data=b"{}",
+                    headers=self._auth_headers({"Content-Type": "application/json"}),
+                    method="POST",
+                )
                 with urllib.request.urlopen(req, timeout=5) as res:
                     data = json.loads(res.read().decode())
                     if not data.get("empty"):
@@ -54,7 +67,7 @@ class DistributedQueue:
     def qsize(self) -> int:
         url = f"{config.control_plane_url}/v1/stores/queue/{self.name}/size"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "OpenModal-SDK"})
+            req = urllib.request.Request(url, headers=self._auth_headers())
             with urllib.request.urlopen(req, timeout=5) as res:
                 data = json.loads(res.read().decode())
                 return data.get("size", 0)

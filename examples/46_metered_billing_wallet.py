@@ -9,11 +9,21 @@ import uuid
 import urllib.request
 import urllib.error
 import openmodal
+from openmodal.config import config
 
-def api_call(path: str, method: str = "GET", data: dict = None, api_key: str = "dev-secret-key"):
-    base_url = "http://localhost:8080"
+app = openmodal.App(name="billing-demo-app")
+
+
+@app.llm(model="openmodal-billing/test-llm", engine="custom", gpu=False)
+def serve_billing_test(prompt: str):
+    return f"Billed completion: {prompt}"
+
+
+def api_call(path: str, method: str = "GET", data: dict = None, api_key: str = None):
+    base_url = config.control_plane_url
+    token = api_key or config.api_key
     url = f"{base_url}{path}"
-    headers = {"Authorization": f"Bearer {api_key}"}
+    headers = {"Authorization": f"Bearer {token}"}
     body = None
     if data is not None:
         body = json.dumps(data).encode("utf-8")
@@ -78,16 +88,41 @@ def main():
     # Verify broke_org has 0 balance (new tenant starts at 0 unless initialized)
     # Let's ensure tenant-zero-balance has 0
     # Make request to chat completions as broke tenant
-    req_body = {
-        "model": "meta-llama/Meta-Llama-3-8B-Instruct",
-        "messages": [{"role": "user", "content": "Will this fail with 402?"}]
-    }
-    # Create an API key for broke_org
+    # Create an API key for broke_org and register a tenant-owned test model
     key_res = api_call("/v1/keys", method="POST", data={"name": "broke-key", "org_id": broke_org, "role": "member"})
     broke_token = key_res["token"]
     print(f"✔ Generated API key for {broke_org}: {broke_token}")
 
-    req_url = "http://localhost:8080/v1/chat/completions"
+    import base64
+    import cloudpickle
+
+    tenant_model = f"openmodal-billing/tenant-llm-{broke_org[-6:]}"
+
+    def _tenant_llm(prompt: str):
+        return f"Billed completion: {prompt}"
+
+    tenant_payload = base64.b64encode(
+        cloudpickle.dumps({"func": _tenant_llm, "args": (), "kwargs": {}, "name": "_tenant_llm"})
+    ).decode("utf-8")
+    api_call(
+        "/v1/llm/register",
+        method="POST",
+        data={
+            "model_id": tenant_model,
+            "app_name": "billing-demo-app",
+            "function_name": "_tenant_llm",
+            "engine": "custom",
+            "payload_b64": tenant_payload,
+            "gpu": False,
+        },
+        api_key=broke_token,
+    )
+
+    req_body = {
+        "model": tenant_model,
+        "messages": [{"role": "user", "content": "Will this fail with 402?"}]
+    }
+    req_url = f"{config.control_plane_url}/v1/chat/completions"
     req = urllib.request.Request(
         req_url,
         data=json.dumps(req_body).encode("utf-8"),
@@ -108,8 +143,8 @@ def main():
 
     # 6. Top up the broke tenant and verify it now succeeds
     print(f"\n6. Recharging {broke_org} with $5.00 USD and retrying...")
-    api_call("/v1/billing/topup", method="POST", data={"amount_usd": 5.0, "org_id": broke_org})
-    with urllib.request.urlopen(req, timeout=5) as r:
+    api_call("/v1/billing/topup", method="POST", data={"amount_usd": 5.0, "org_id": broke_org}, api_key=broke_token)
+    with urllib.request.urlopen(req, timeout=30) as r:
         assert r.status == 200
         success_data = json.loads(r.read().decode("utf-8"))
         print(f"✔ Completion succeeded post-topup! ID: {success_data['id']}")

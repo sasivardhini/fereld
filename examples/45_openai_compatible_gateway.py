@@ -6,15 +6,39 @@ Supports both non-streaming JSON and real-time SSE token streaming with automate
 import time
 import json
 import urllib.request
+import urllib.error
 import openmodal
+from openmodal.config import config
+
+app = openmodal.App(name="openai-gateway-demo")
+
+
+@app.llm(model="openmodal-demo/echo-llm", engine="custom", gpu=False)
+def serve_echo_llm(prompt: str, temperature: float = 0.7):
+    return f"OpenModal worker response to: {prompt} (temperature={temperature})"
+
 
 def main():
     print("=" * 70)
     print("⚡ OpenModal Example 45: Drop-in OpenAI-Compatible API Gateway")
     print("=" * 70)
 
-    base_url = "http://localhost:8080/v1"
-    api_key = "dev-secret-key"
+    base_url = f"{config.control_plane_url}/v1"
+    api_key = config.api_key
+
+    # 0. Verify unknown model fails explicitly with 404
+    req_unknown = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps({"model": "nonexistent/model", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req_unknown, timeout=10):
+            raise AssertionError("Expected 404 for unknown model")
+    except urllib.error.HTTPError as err:
+        assert err.code == 404, f"Expected 404, got {err.code}"
+        print("✔ Verified unknown model returns explicit 404")
 
     # 1. Test GET /v1/models
     print("\n1. Testing GET /v1/models...")
@@ -26,9 +50,10 @@ def main():
         data = json.loads(resp.read().decode("utf-8"))
         print(f"✔ Status: {resp.status}")
         models = data.get("data", [])
-        print(f"✔ Available Models: {[m['id'] for m in models]}")
-        assert len(models) >= 1
-        model_id = models[0]["id"]
+        model_ids = [m["id"] for m in models]
+        print(f"✔ Available Models: {model_ids}")
+        assert "openmodal-demo/echo-llm" in model_ids
+        model_id = "openmodal-demo/echo-llm"
 
     # 2. Test POST /v1/chat/completions (Non-Streaming JSON)
     print(f"\n2. Testing POST /v1/chat/completions (Standard JSON) with {model_id}...")
@@ -50,7 +75,7 @@ def main():
         },
         method="POST"
     )
-    with urllib.request.urlopen(req_json, timeout=10) as resp:
+    with urllib.request.urlopen(req_json, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         assert res["object"] == "chat.completion"
         choice = res["choices"][0]
@@ -83,7 +108,7 @@ def main():
 
     streamed_chunks = []
     print("🌊 Stream: \033[32m", end="", flush=True)
-    with urllib.request.urlopen(req_stream, timeout=10) as resp:
+    with urllib.request.urlopen(req_stream, timeout=30) as resp:
         assert "text/event-stream" in resp.headers.get("content-type", "")
         for line in resp:
             line_str = line.decode("utf-8").strip()

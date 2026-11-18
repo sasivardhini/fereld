@@ -16,5 +16,6 @@ async def get_usage_summary(auth: dict = Depends(require_role("read_only"))):
     - Estimated cloud savings ($USD saved vs AWS / Modal)
     - Per-app consumption breakdown
     """
-    summary = Database.get_compute_summary()
+    org_id = None if auth.get("is_root_admin") else auth.get("org_id", "default-org")
+    summary = Database.get_compute_summary(org_id=org_id)
     return summary

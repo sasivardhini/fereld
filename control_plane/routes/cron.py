@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
 import time
 from ..database import Database
-from ..auth import verify_api_key, require_role
+from ..auth import verify_api_key, require_role, enforce_org_ownership
 from ..scheduler import next_cron_time
 
 router = APIRouter(prefix="/v1/cron")
@@ -37,8 +37,14 @@ async def register_cron_job(req: CronRegisterRequest, auth: dict = Depends(verif
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Invalid cron expression '{req.schedule_expr}': {e}")
 
+    job_key = f"{req.app_name}/{req.function_name}"
+    existing = Database.get_cron_job(job_key)
+    if existing:
+        enforce_org_ownership(existing.get("org_id"), auth, "Cron job")
+
     job_data = {
-        "job_key": f"{req.app_name}/{req.function_name}",
+        "job_key": job_key,
+        "org_id": auth.get("org_id", "default-org"),
         "app_name": req.app_name,
         "function_name": req.function_name,
         "schedule_type": req.schedule_type,
@@ -57,19 +63,22 @@ async def register_cron_job(req: CronRegisterRequest, auth: dict = Depends(verif
     Database.save_cron_job(job_data)
     return {
         "status": "REGISTERED",
-        "job_key": f"{req.app_name}/{req.function_name}",
+        "job_key": job_key,
         "next_run_at": next_run
     }
 
 @router.get("/list")
 async def list_cron_jobs(auth: dict = Depends(require_role("read_only"))):
-    jobs = Database.load_cron_jobs()
+    jobs = Database.load_cron_jobs(org_id=auth.get("org_id", "default-org"))
     return {"jobs": jobs}
 
 @router.delete("/{app_name}/{function_name}")
 async def delete_cron_job(app_name: str, function_name: str, auth: dict = Depends(verify_api_key)):
-    deleted = Database.delete_cron_job(f"{app_name}/{function_name}")
-    if not deleted:
+    job_key = f"{app_name}/{function_name}"
+    existing = Database.get_cron_job(job_key)
+    if not existing:
         raise HTTPException(status_code=404, detail="Cron job not found")
-    return {"status": "DELETED", "job_key": f"{app_name}/{function_name}"}
+    enforce_org_ownership(existing.get("org_id"), auth, "Cron job")
+    Database.delete_cron_job(job_key)
+    return {"status": "DELETED", "job_key": job_key}
 

@@ -7,6 +7,7 @@ import time
 import json
 import urllib.request
 import openmodal
+from openmodal.config import config
 
 app = openmodal.App(name="saas-custom-domain-app")
 
@@ -24,8 +25,8 @@ def main():
     print("⚡ OpenModal Example 52: Custom Vanity Domains & Automated TLS")
     print("=" * 70)
 
-    base_url = "http://localhost:8080"
-    api_key = "dev-secret-key"
+    base_url = config.control_plane_url
+    api_key = config.api_key
     custom_domain = "api.enterprise-analytics.org"
 
     # 1. Connect Custom Vanity Domain

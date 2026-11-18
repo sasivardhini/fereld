@@ -6,6 +6,7 @@ import time
 import queue
 import sys
 import threading
+import uuid
 import cloudpickle
 import urllib.request
 import urllib.error
@@ -65,6 +66,8 @@ class FunctionCall:
     async def get_async(self, timeout: Optional[float] = None) -> Any:
         """
         Asynchronously waits for the remote function to complete.
+        Handles WebSocket drops across worker failover or control plane restarts by falling
+        back to status polling until completion or timeout.
         """
         import websockets
         if timeout is None:
@@ -73,31 +76,69 @@ class FunctionCall:
         result_payload = None
         error_msg = None
         debug_context = None
+        finished = False
+        deadline = time.time() + float(timeout) if timeout else None
+
+        def _poll_task_once():
+            url = f"{config.control_plane_url}/v1/tasks/{self.task_id}"
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as res:
+                return json.loads(res.read().decode("utf-8"))
 
         async def _stream():
-            nonlocal result_payload, error_msg, debug_context
-            async with websockets.connect(ws_url) as ws:
-                while True:
-                    msg_raw = await ws.recv()
-                    msg = json.loads(msg_raw)
-                    event_type = msg.get("type")
+            nonlocal result_payload, error_msg, debug_context, finished
+            while not finished:
+                if deadline is not None and time.time() >= deadline:
+                    raise asyncio.TimeoutError()
+                try:
+                    async with websockets.connect(ws_url) as ws:
+                        while True:
+                            msg_raw = await ws.recv()
+                            msg = json.loads(msg_raw)
+                            event_type = msg.get("type")
 
-                    if event_type == "log":
-                        text = msg.get("data", "")
-                        sys.stdout.write(text)
-                        sys.stdout.flush()
+                            if event_type == "log":
+                                text = msg.get("data", "")
+                                sys.stdout.write(text)
+                                sys.stdout.flush()
 
-                    elif event_type == "done":
-                        result_b64 = msg.get("result_b64")
-                        if result_b64:
-                            result_bytes = base64.b64decode(result_b64)
-                            result_payload = cloudpickle.loads(result_bytes)
-                        break
+                            elif event_type == "done":
+                                result_b64 = msg.get("result_b64")
+                                if result_b64:
+                                    result_bytes = base64.b64decode(result_b64)
+                                    result_payload = cloudpickle.loads(result_bytes)
+                                finished = True
+                                return
 
-                    elif event_type == "error":
-                        error_msg = msg.get("error", "Unknown remote error occurred")
-                        debug_context = msg.get("debug_context")
-                        break
+                            elif event_type == "error":
+                                error_msg = msg.get("error", "Unknown remote error occurred")
+                                debug_context = msg.get("debug_context")
+                                finished = True
+                                return
+                except asyncio.TimeoutError:
+                    raise
+                except Exception:
+                    # Fall back briefly to REST polling while CP restarts or WS reconnects
+                    try:
+                        snap = await asyncio.to_thread(_poll_task_once)
+                        st = snap.get("status")
+                        if st == "COMPLETED":
+                            rb64 = snap.get("result_b64")
+                            if rb64:
+                                result_payload = cloudpickle.loads(base64.b64decode(rb64))
+                            finished = True
+                            return
+                        elif st in ("FAILED", "CANCELED"):
+                            error_msg = snap.get("error") or f"Task {st}"
+                            debug_context = snap.get("debug_context")
+                            finished = True
+                            return
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.0)
 
         try:
             if timeout:
@@ -105,7 +146,10 @@ class FunctionCall:
             else:
                 await _stream()
         except asyncio.TimeoutError:
-            raise TimeoutError(f"[OpenModal] FunctionCall {self.task_id[:8]} timed out after {timeout}s")
+            raise TimeoutError(
+                f"[OpenModal] FunctionCall {self.task_id[:8]} timed out after {timeout}s. "
+                f"Inspect logs with `openmodal logs {self.task_id[:8]}` or cluster status with `openmodal status`."
+            )
 
         if error_msg:
             if os.environ.get("OPENMODAL_DEBUG") == "1":
@@ -401,11 +445,19 @@ class RemoteFunction:
         if debug_env:
             secrets_payload.append({"env_vars": debug_env})
 
+        if not config.api_key:
+            raise RuntimeError(
+                "[OpenModal] Missing API key. Set OPENMODAL_API_KEY, run `openmodal login`, "
+                "or start the local control plane for loopback quickstart."
+            )
+
+        idempotency_key = f"sdk-{uuid.uuid4().hex}"
         submit_url = f"{config.control_plane_url}/v1/tasks"
         headers = {
             "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "OpenModal-SDK"
+            "User-Agent": "OpenModal-SDK",
+            "Idempotency-Key": idempotency_key,
         }
         body = {
             "app_name": self.app.name,
@@ -426,38 +478,59 @@ class RemoteFunction:
             "mounts": [m.to_dict() for m in self.mounts],
             "region": self.region,
             "sandbox": self.sandbox,
-            "payload_b64": payload_b64
+            "payload_b64": payload_b64,
+            "idempotency_key": idempotency_key,
         }
 
-        try:
-            req = urllib.request.Request(
-                submit_url,
-                data=json.dumps(body).encode("utf-8"),
-                headers=headers,
-                method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=10) as res:
-                res_data = json.loads(res.read().decode())
-                task_id = res_data["task_id"]
-                worker_id = res_data.get("worker_id", "queued")
-                gpu_tag = f" [GPU: {self.gpu}]" if self.gpu else ""
-                warm_tag = f" [Keep-Warm: {self.keep_warm}s]" if self.keep_warm > 0 else ""
-                cpu_tag = f" [CPU: {self.cpu}]" if self.cpu else ""
-                mem_tag = f" [Mem: {self.memory}]" if self.memory else ""
-                retry_tag = f" [Retries: {self.retries}]" if self.retries > 0 else ""
-                conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
-                sandbox_tag = f" [Sandbox: {self.sandbox}]" if self.sandbox != "docker" else ""
-                region_tag = f" [Region: {self.region}]" if self.region else ""
-                print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
-                return task_id
-        except urllib.error.HTTPError as e:
-            err_msg = e.read().decode()
-            raise RuntimeError(f"[OpenModal] Task submission failed ({e.code}): {err_msg}")
-        except urllib.error.URLError:
-            raise RuntimeError(
-                f"[OpenModal] Could not connect to Control Plane at {config.control_plane_url}.\n"
-                "Make sure your OpenModal control plane is running!"
-            )
+        payload_bytes_json = json.dumps(body).encode("utf-8")
+        last_conn_err = None
+        for attempt in range(3):
+            try:
+                req = urllib.request.Request(
+                    submit_url,
+                    data=payload_bytes_json,
+                    headers=headers,
+                    method="POST"
+                )
+                with urllib.request.urlopen(req, timeout=10) as res:
+                    res_data = json.loads(res.read().decode())
+                    task_id = res_data["task_id"]
+                    worker_id = res_data.get("worker_id", "queued")
+                    gpu_tag = f" [GPU: {self.gpu}]" if self.gpu else ""
+                    warm_tag = f" [Keep-Warm: {self.keep_warm}s]" if self.keep_warm > 0 else ""
+                    cpu_tag = f" [CPU: {self.cpu}]" if self.cpu else ""
+                    mem_tag = f" [Mem: {self.memory}]" if self.memory else ""
+                    retry_tag = f" [Retries: {self.retries}]" if self.retries > 0 else ""
+                    conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
+                    sandbox_tag = f" [Sandbox: {self.sandbox}]" if self.sandbox != "docker" else ""
+                    region_tag = f" [Region: {self.region}]" if self.region else ""
+                    print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                    return task_id
+            except urllib.error.HTTPError as e:
+                err_msg = e.read().decode(errors="replace")
+                if e.code in (502, 504) and attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                if e.code == 401:
+                    raise RuntimeError(
+                        f"[OpenModal] Authentication failed (401) against {config.control_plane_url}. "
+                        "Run `openmodal login` or set OPENMODAL_API_KEY."
+                    )
+                if e.code == 503:
+                    raise RuntimeError(
+                        f"[OpenModal] No matching worker capacity available (503): {err_msg}\n"
+                        "Check connected nodes with `openmodal status` or join a worker with `openmodal worker join`."
+                    )
+                raise RuntimeError(f"[OpenModal] Task submission failed ({e.code}): {err_msg}")
+            except urllib.error.URLError as e:
+                last_conn_err = e
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+        raise RuntimeError(
+            f"[OpenModal] Could not connect to Control Plane at {config.control_plane_url} ({last_conn_err}).\n"
+            "Make sure the OpenModal control plane is running and reachable."
+        )
 
     async def _execute_remote_async(self, *args, **kwargs) -> Any:
         call = self.spawn(*args, **kwargs)

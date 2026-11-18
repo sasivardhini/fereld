@@ -1,7 +1,8 @@
 # ⚡ OpenModal v1.6.0
 
-> **Open-source, self-hosted serverless Python cloud platform for any GPU or CPU node.**  
-> Turn your home gaming PC, office workstations, or cheap cloud instances into a private Modal.com.
+> **Run remote Python jobs on CPU and NVIDIA GPU machines you already own.**
+
+OpenModal is a self-hosted preview for trusted teams and homelabs. Start with one control plane and Docker workers. Run trusted code only. Automatic cloud provisioning and active-active control-plane failover are roadmap features.
 
 ---
 
@@ -26,10 +27,8 @@
 │ • Live Dark-Mode Web Dashboard at :8080/dashboard      │
 │ • Real-Time Token Streaming Web Endpoints (SSE)        │
 │ • Content-Addressable Model Artifact Registry (CAS)    │
-│ • High-Availability Multi-Master Clustering (HA)       │
 │ • DAG Workflow Orchestrator (@app.workflow, DAG steps) │
 │ • Prometheus & OpenTelemetry Engine (/metrics exporter)│
-│ • Cloud-Bursting Autoscaler (auto-spawning & reaper)   │
 │ • Cross-Region Hybrid Federation (latency routing)     │
 │ • Scale-to-Zero Webhooks, ASGI Apps & WebSocket Bridges│
 │ • Dispatches tasks & relays real-time log & token streams│
@@ -51,7 +50,7 @@
 │ • Plasma-Grade Zero-Copy Shared Memory (openmodal.put) │
 │ • Memory State Snapshotting & Fast Restore (0.012s)    │
 │ • Runs `openmodal worker join --region <name>` daemon  │
-│ • Hardened MicroVM Sandbox (cap_drop=ALL, tmpfs=/tmp)  │
+│ • Docker container hardening (cap_drop=ALL, tmpfs=/tmp)│
 │ • Auto-detects NVIDIA GPUs (via nvidia-smi) & Apple MPS│
 │ • Fast Container Keep-Warm Pool (0.045s warm latency)  │
 │ • Docker resource limits (CPU quotas & Memory ceilings)│
@@ -67,31 +66,70 @@
 
 ---
 
-## 🚀 Quick Start (One Command)
+## 🚀 Quick Start (Single Documented Path)
 
-### Step 1: Start the Entire OpenModal Cluster
+### 1. Install Dependencies (Control Plane, Worker, & SDK)
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r control_plane/requirements.txt -r agent/requirements.txt
+pip install -e sdk/
+```
+
+### 2. Start the Control Plane
+**Local loopback development (`127.0.0.1`):**
+On localhost, OpenModal automatically generates ephemeral dev credentials on first boot at `~/.openmodal/dev-secrets.json` (used automatically by the local CLI, SDK, and loopback workers):
 ```bash
 ./openmodal_up.sh
+# Or start the control plane standalone:
+# python -m uvicorn control_plane.main:app --host 127.0.0.1 --port 8080
+```
+
+**LAN / Remote Multi-Machine Exposure (`0.0.0.0`):**
+Non-loopback binds refuse to start unless you supply explicit strong secrets (`OPENMODAL_API_KEY` and `OPENMODAL_CLUSTER_TOKEN`):
+```bash
+export OPENMODAL_API_KEY="$(python -c 'import secrets; print("om-api-" + secrets.token_urlsafe(24))')"
+export OPENMODAL_CLUSTER_TOKEN="$(python -c 'import secrets; print("om-wk-" + secrets.token_urlsafe(24))')"
+export OPENMODAL_HOST=0.0.0.0
+python -m uvicorn control_plane.main:app --host 0.0.0.0 --port 8080
 ```
 * **Web Dashboard**: [http://localhost:8080/dashboard](http://localhost:8080/dashboard)
 * **API Documentation**: [http://localhost:8080/docs](http://localhost:8080/docs)
-* Both the Control Plane and Worker Node boot into the background with PID tracking!
+* Stop the local background stack anytime with `./openmodal_down.sh`.
 
-To stop the entire cluster gracefully at any time:
+### 3. Join Two Workers (CPU or NVIDIA GPU)
+On any machine with Docker running:
 ```bash
-./openmodal_down.sh
+# Machine 1 (same machine loopback auto-reads ~/.openmodal/dev-secrets.json):
+openmodal worker join --server http://127.0.0.1:8080 --region local
+
+# Machine 2 (remote worker joining over LAN/WAN):
+openmodal worker join --server http://<control-plane-ip>:8080 --token "$OPENMODAL_CLUSTER_TOKEN" --region local
 ```
 
-### Step 2: Run Remote Functions!
+### 4. Run Your First CPU Job & Inspect Logs
 ```bash
-source .venv/bin/activate
-# Run directly with CLI flag casting:
-openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
+python examples/01_basic_math.py
+openmodal ps
+openmodal logs <task_id>
 ```
+
+### 5. Verify NVIDIA GPU Execution Inside a Container (NVIDIA Hosts)
+On a worker machine with NVIDIA drivers and the NVIDIA Container Toolkit (`nvidia-ctk`) configured for Docker:
+```bash
+python examples/54_nvidia_gpu_verify.py
+```
+This runs `nvidia-smi` (and `torch.cuda.is_available()` when available) inside the worker's container to verify Docker GPU passthrough end-to-end.
+
+### 6. Verify Live Worker-Loss Recovery
+```bash
+python examples/55_worker_loss_recovery.py
+```
+This joins two workers, kills the worker owning an in-flight `RUNNING` task, and verifies the control plane re-dispatches the job cleanly to the surviving worker within bounded recovery limits.
 
 ---
 
-## 🌟 Feature Tour & Verified Examples (01 to 53)
+## 🌟 Feature Tour & Examples (01 to 55)
 
 | Feature | Example Script | Description |
 | :--- | :--- | :--- |
@@ -129,16 +167,16 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Distributed Workers** | `examples/32_distributed_workers.py` | PyTorch DDP / multi-node `workers=N` synchronization |
 | **RBAC & Multi-Tenancy** | `examples/33_rbac_multitenancy.py` | Scoped API keys, organizations, and role permissions |
 | **Telemetry & Cost Meter** | `examples/34_compute_telemetry_cost.py`| Microsecond billing, task cost, and cloud savings calculation |
-| **MicroVM Sandbox** | `examples/35_microvm_sandbox.py` | Hardened Linux isolation (`cap_drop=ALL`, tmpfs, unprivileged) |
+| **Hardened Docker task** | `examples/35_microvm_sandbox.py` | Linux container restrictions for trusted workloads |
 | **Hybrid Federation** | `examples/36_hybrid_federation.py` | Multi-region latency routing (`region="local"`, `region="cloud"`) |
 | **DAG Workflows** | `examples/37_dag_workflows.py` | Stateful multi-step pipelines (`@app.workflow`, `.step()`) |
 | **Prometheus Exporter** | `examples/38_prometheus_metrics.py` | Prometheus & OpenTelemetry `/metrics` endpoint |
-| **Cloud-Burst Autoscaler** | `examples/39_cloud_burst_autoscaler.py`| BYOC worker auto-provisioning and idle scale-to-zero |
+| **Autoscaler status** | `examples/39_cloud_burst_autoscaler.py` | Queue visibility and provider status. Cloud provisioning is on the roadmap. |
 | **SSE Streaming Endpoints** | `examples/40_streaming_web_endpoint.py`| Real-time Server-Sent Events HTTP streaming for LLMs |
 | **Shared Memory Store** | `examples/41_shared_memory_object_store.py`| Zero-copy POSIX shared memory buffers (`/dev/shm`) |
 | **Model Artifact Registry** | `examples/42_model_artifact_registry.py`| Content-addressable chunked artifact storage with SHA-256 |
 | **Memory State Snapshots** | `examples/43_memory_snapshots.py` | Freeze and restore runtime memory states (<15ms cold start) |
-| **HA Clustering** | `examples/44_ha_control_plane.py` | Active-active multi-master clustering and leader election |
+| **Control-plane status** | `examples/44_ha_control_plane.py` | Inspect persistence and leader status |
 | **OpenAI-Compatible Gateway**| `examples/45_openai_compatible_gateway.py`| Drop-in `/v1/chat/completions` and `/v1/models` SSE/JSON |
 | **Metered Billing & Stripe** | `examples/46_metered_billing_wallet.py`| Multi-tenant wallets, Stripe webhooks, and 402 gate |
 | **Continuous Batching LLM**| `examples/47_vllm_continuous_batching.py`| `@app.llm(engine="vllm")` high-throughput model serving |
@@ -148,6 +186,8 @@ openmodal run examples/22_cli_entrypoint.py --count 5 --tag "Demo"
 | **Post-Mortem Debugger** | `examples/51_remote_debugger.py` | Interactive remote container exception inspection |
 | **Vanity Domains & TLS** | `examples/52_custom_domains_ssl.py` | Custom domain SNI routing & automated ACME TLS certificates |
 | **Dashboard DAG Graph & Web Shell**| `examples/53_dashboard_dag_terminal.py`| Visual workflow step graph & in-browser interactive terminal |
+| **Inside-Container NVIDIA Check** | `examples/54_nvidia_gpu_verify.py` | Verifies `nvidia-smi` and CUDA device passthrough inside container |
+| **Two-Worker Loss Recovery** | `examples/55_worker_loss_recovery.py` | Kills in-flight worker and verifies bounded failover to survivor |
 
 ---
 
@@ -186,7 +226,7 @@ openmodal tunnel 8000
 openmodal tunnel 8080 --image python:3.10-slim
 
 # 7. Worker Node Joiner (Run on any machine with Docker)
-openmodal worker join --server http://<ip>:8080 --token cluster-secret-token
+openmodal worker join --server http://<ip>:8080 --token "$OPENMODAL_CLUSTER_TOKEN"
 
 # 8. Secrets Management
 openmodal secret set huggingface HF_TOKEN=hf_abc123
@@ -194,8 +234,8 @@ openmodal secret list
 openmodal secret delete huggingface
 
 # 9. Interactive Authentication & Saved Credentials
-openmodal login --server http://localhost:8080 --token dev-secret-key
-openmodal token set dev-secret-key
+openmodal login --server http://localhost:8080 --token "$OPENMODAL_API_KEY"
+openmodal token set "$OPENMODAL_API_KEY"
 
 # 10. Automated Regression Test Suite Runner
 openmodal test                    # Run all 30 examples
@@ -325,15 +365,15 @@ def save_checkpoint():
     # Automatically synced up to S3 upon completion!
 ```
 
-### 5. Hardened MicroVM Sandbox Isolation (`sandbox="microvm"`)
+### 5. Hardened Docker Tasks (`sandbox="microvm"`)
+`sandbox="microvm"` selects Docker container hardening. Use it for trusted workloads.
 ```python
 # Drops all Linux kernel capabilities (cap_drop=ALL), enforces no-new-privileges,
 # restricts pids_limit=64, and mounts ephemeral restricted tmpfs on /tmp
 @app.function(sandbox="microvm", memory="512MiB")
-def execute_untrusted_script(script_code: str):
+def inspect_container():
     import os
-    # Safely isolated from host and other container namespaces
-    return {"status": "SECURE", "pid": os.getpid()}
+    return {"pid": os.getpid()}
 ```
 
 ### 6. Cross-Region Hybrid Worker Federation (`region="name"`)
@@ -372,13 +412,11 @@ curl http://localhost:8080/metrics
 openmodal metrics
 ```
 
-### 9. Cloud-Bursting BYOC Autoscaler
+### 9. Autoscaler Status
+Join additional workers to add capacity. Automatic provisioning is on the roadmap.
 ```bash
-# View live queue pressure, cloud workers, and scaling events:
+# View live queue pressure and provider status:
 openmodal autoscale status
-
-# Trigger immediate queue drain check:
-openmodal autoscale trigger
 ```
 
 ### 10. Real-Time Token Streaming Web Endpoints (`stream=True` + SSE)
@@ -435,20 +473,23 @@ def run_model():
     return model.predict(...)
 ```
 
-### 14. High-Availability (HA) Control Plane Clustering
+### 14. Single Control Plane Persistence vs HA Roadmap
+OpenModal runs reliably as a **single control plane with durable SQLite storage** (backed by a PersistentVolumeClaim in Helm, `replicaCount: 1`). Queued and interrupted tasks are recovered deterministically on control plane restart. Active-active multi-replica HA failover is experimental/roadmap and should not be enabled with SQLite.
 ```bash
-# Inspect active control plane replicas, storage backend, and elected leader:
+# Inspect cluster status:
 openmodal cluster ha
 ```
 
 ### 15. Drop-in OpenAI-Compatible Gateway (`/v1/chat/completions`)
 ```python
-# Direct drop-in replacement for OpenAI SDK, LangChain, Cursor, and OpenWebUI:
+# Direct drop-in replacement for OpenAI SDK, LangChain, Cursor, and OpenWebUI
+# (routes strictly to registered `@app.llm` models running on live workers):
+import os
 from openai import OpenAI
 
 client = OpenAI(
     base_url="http://localhost:8080/v1",
-    api_key="dev-secret-key"
+    api_key=os.environ["OPENMODAL_API_KEY"],
 )
 
 # Real-time token streaming with automatic micro-metering:
@@ -490,8 +531,10 @@ openmodal billing topup 25.00 --org my-org
 
 ### 18. Kubernetes (K8s) Operator & Helm Chart Deployment
 ```bash
-# Install OpenModal Control Plane and GPU Worker DaemonSet on K8s via Helm:
-helm install openmodal ./deploy/k8s/helm -n openmodal-system --create-namespace
+# Install single durable Control Plane (PVC-backed SQLite) and GPU Worker DaemonSet:
+helm install openmodal ./deploy/k8s/helm -n openmodal-system --create-namespace \
+  --set auth.apiKey="$OPENMODAL_API_KEY" \
+  --set auth.clusterToken="$OPENMODAL_CLUSTER_TOKEN"
 
 # Apply Custom Resource Definitions (CRDs):
 kubectl apply -f deploy/k8s/crds/openmodal_crd.yaml

@@ -15,15 +15,16 @@ async def _asgi_request(app, method: str, path: str, headers=None, body: bytes =
     raw_headers = [(b"host", b"localhost")]
     for k, v in (headers or {}).items():
         raw_headers.append((k.lower().encode("latin1"), v.encode("latin1")))
+    path_only, _, query_str = path.partition("?")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
         "method": method,
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("latin1"),
-        "query_string": b"",
+        "path": path_only,
+        "raw_path": path_only.encode("latin1"),
+        "query_string": query_str.encode("latin1"),
         "headers": raw_headers,
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 8080),
@@ -143,7 +144,8 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
     def test_auth_required_on_openai_status_and_cancel(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             temp_db = os.path.join(tmpdir, "test_openmodal.db")
-            with patch("control_plane.database.DB_PATH", Path(temp_db)):
+            with patch("control_plane.config.DB_PATH", Path(temp_db)):
+                import control_plane.config as cp_config
                 from control_plane.main import app
                 from control_plane.database import init_db
 
@@ -151,7 +153,7 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
 
                 async def _check():
                     chat_payload = json.dumps({
-                        "model": "meta-llama/Meta-Llama-3-8B-Instruct",
+                        "model": "test/nonexistent-model",
                         "messages": [{"role": "user", "content": "hi"}],
                     }).encode("utf-8")
 
@@ -174,8 +176,13 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
                     st, _ = await _asgi_request(app, "POST", "/v1/tasks/nonexistent/cancel")
                     self.assertEqual(st, 401)
 
-                    # Authenticated requests pass auth check
-                    headers = {"Authorization": "Bearer dev-secret-key"}
+                    # Placeholder dev key must NOT be accepted
+                    bad_headers = {"Authorization": "Bearer dev-secret-key"}
+                    st, _ = await _asgi_request(app, "GET", "/v1/models", headers=bad_headers)
+                    self.assertEqual(st, 401)
+
+                    # Configured admin key passes auth check
+                    headers = {"Authorization": f"Bearer {cp_config.ADMIN_API_KEY}"}
                     st, _ = await _asgi_request(app, "GET", "/v1/models", headers=headers)
                     self.assertEqual(st, 200)
 
@@ -239,18 +246,24 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
             Snapshot._validate_snapshot_id("foo/bar")
 
     def test_timing_safe_auth_verification(self):
+        import control_plane.config as cp_config
         from control_plane.auth import verify_cluster_token, _resolve_token
         from fastapi import HTTPException
 
-        self.assertTrue(verify_cluster_token("cluster-secret-token"))
+        self.assertTrue(verify_cluster_token(cp_config.CLUSTER_TOKEN))
+        self.assertFalse(verify_cluster_token("cluster-secret-token"))
         self.assertFalse(verify_cluster_token("invalid-token"))
 
-        res = _resolve_token("dev-secret-key")
+        res = _resolve_token(cp_config.ADMIN_API_KEY)
         self.assertEqual(res["role"], "admin")
 
         with self.assertRaises(HTTPException) as ctx:
-            _resolve_token("wrong-secret-token")
+            _resolve_token("dev-secret-key")
         self.assertEqual(ctx.exception.status_code, 401)
+
+        with self.assertRaises(HTTPException) as ctx2:
+            _resolve_token("wrong-secret-token")
+        self.assertEqual(ctx2.exception.status_code, 401)
 
 
 if __name__ == "__main__":

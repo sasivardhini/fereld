@@ -3,7 +3,8 @@ global:
   clusterName: "openmodal-prod"
 
 controlPlane:
-  replicaCount: 2
+  # Single control plane replica with durable SQLite storage is supported in v1.6.
+  replicaCount: 1
   image:
     repository: "openmodal/control-plane"
     tag: "1.6.0"
@@ -19,6 +20,13 @@ controlPlane:
         paths:
           - path: "/"
             pathType: "Prefix"
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
   resources:
     limits:
       cpu: "2"
@@ -27,8 +35,16 @@ controlPlane:
       cpu: "500m"
       memory: "1Gi"
   env:
-    OPENMODAL_API_KEY: "dev-secret-key"
+    OPENMODAL_DB_PATH: "/data/openmodal.db"
     OPENMODAL_DATABASE_URL: "sqlite:////data/openmodal.db"
+
+# Required credentials for non-loopback Kubernetes deployment:
+# Provide an existingSecret containing OPENMODAL_API_KEY and OPENMODAL_CLUSTER_TOKEN,
+# OR pass --set auth.apiKey=... --set auth.clusterToken=... during helm install.
+auth:
+  existingSecret: ""
+  apiKey: ""
+  clusterToken: ""
 
 workerDaemonSet:
   enabled: true

@@ -7,6 +7,10 @@ metadata:
     app.kubernetes.io/component: control-plane
 spec:
   replicas: {{ .Values.controlPlane.replicaCount }}
+  {{- if .Values.controlPlane.persistence.enabled }}
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "openmodal.selectorLabels" . | nindent 6 }}
@@ -29,6 +33,8 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "openmodal.fullname" . }}-config
+            - secretRef:
+                name: {{ include "openmodal.authSecretName" . }}
           readinessProbe:
             httpGet:
               path: /docs
@@ -48,5 +54,10 @@ spec:
               mountPath: /data
       volumes:
         - name: data-volume
+          {{- if .Values.controlPlane.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "openmodal.pvcName" . }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
 

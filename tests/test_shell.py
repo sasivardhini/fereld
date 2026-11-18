@@ -5,9 +5,11 @@ Test OpenModal Interactive Shell over WebSocket
 import asyncio
 import json
 import websockets
+from openmodal.config import config
 
 async def test_shell():
-    ws_url = "ws://localhost:8080/ws/shell?token=dev-secret-key&image=python:3.10-slim&gpu=false"
+    ws_base = config.control_plane_url.replace("http://", "ws://").replace("https://", "wss://")
+    ws_url = f"{ws_base}/ws/shell?token={config.api_key}&image=python:3.10-slim&gpu=false"
     print("Connecting to OpenModal Interactive Shell...")
 
     async with websockets.connect(ws_url) as ws:

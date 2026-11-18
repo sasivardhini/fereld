@@ -9,11 +9,22 @@ router = APIRouter()
 
 @router.get("/api/status")
 async def get_system_status(auth: dict = Depends(require_role("read_only"))):
-    cron_jobs = Database.load_cron_jobs()
-    secrets = Database.list_secrets()
+    org_id = auth.get("org_id", "default-org")
+    is_root = bool(auth.get("is_root_admin"))
+    cron_jobs = Database.load_cron_jobs(org_id=org_id)
+    secrets = Database.list_secrets(org_id=org_id)
+
+    org_endpoints = [
+        ep for ep in state.web_endpoints.values()
+        if (ep.org_id or "default-org") == org_id
+    ]
+    org_tasks = [
+        t.dict() for t in state.tasks.values()
+        if (t.org_id or "default-org") == org_id
+    ]
 
     apps_map = {}
-    for key, ep in state.web_endpoints.items():
+    for ep in org_endpoints:
         name = ep.app_name
         if name not in apps_map:
             apps_map[name] = {"app_name": name, "endpoints": [], "crons": [], "total_invocations": 0}
@@ -33,25 +44,30 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         for vname in os.listdir(vol_base):
             vpath = os.path.join(vol_base, vname)
             if os.path.isdir(vpath):
+                owner = Database.get_volume_owner(vname) or "default-org"
+                if owner != org_id:
+                    continue
                 file_count = sum(len(files) for _, _, files in os.walk(vpath))
-                volumes_list.append({"name": vname, "file_count": file_count, "path": vpath})
+                volumes_list.append({"name": vname, "file_count": file_count, "path": vpath, "org_id": owner})
 
     orgs = Database.list_organizations()
-    api_keys = Database.list_api_keys()
-    compute_summary = Database.get_compute_summary()
-    artifacts = Database.list_artifacts()
-    workflows = Database.list_workflows(limit=25)
+    if not is_root:
+        orgs = [o for o in orgs if o.get("org_id") == org_id]
+    api_keys = Database.list_api_keys(org_id=org_id)
+    compute_summary = Database.get_compute_summary(org_id=org_id)
+    artifacts = Database.list_artifacts(org_id=org_id)
+    workflows = Database.list_workflows(limit=25, org_id=org_id)
     ha_nodes = Database.list_ha_nodes()
-    wallet = Database.get_wallet("default-org")
-    llms = Database.list_registered_llms()
-    sandboxes = Database.list_sandboxes()
-    loras = Database.list_lora_adapters()
-    domains = Database.list_custom_domains()
+    wallet = Database.get_wallet(org_id)
+    llms = Database.list_registered_llms(org_id=org_id)
+    sandboxes = Database.list_sandboxes(org_id=org_id)
+    loras = Database.list_lora_adapters(org_id=org_id)
+    domains = Database.list_custom_domains(org_id=org_id)
 
     return {
         "workers": [w.dict() for w in state.workers.values()],
-        "tasks": [t.dict() for t in list(state.tasks.values())[-50:]],
-        "endpoints": [ep.dict() for ep in state.web_endpoints.values()],
+        "tasks": org_tasks[-50:],
+        "endpoints": [ep.dict() for ep in org_endpoints],
         "cron_jobs": cron_jobs,
         "secrets": secrets,
         "apps": list(apps_map.values()),
@@ -68,8 +84,8 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         "loras": loras,
         "domains": domains,
         "total_workers": len(state.workers),
-        "total_tasks": len(state.tasks),
-        "total_endpoints": len(state.web_endpoints),
+        "total_tasks": len(org_tasks),
+        "total_endpoints": len(org_endpoints),
         "total_cron": len(cron_jobs),
         "total_secrets": len(secrets),
         "total_apps": len(apps_map),

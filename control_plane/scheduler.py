@@ -166,8 +166,8 @@ class CronScheduler:
         while self.is_running:
             try:
                 now = time.time()
-                # 1. Evict any dead workers with heartbeat timeouts
-                await state.check_evict_dead_workers(timeout_seconds=30.0)
+                # 1. Evict any dead workers with heartbeat timeouts (grace period for container image builds)
+                await state.check_evict_dead_workers(timeout_seconds=90.0)
 
                 # 2. Enforce Sandbox TTL expirations
                 await self._reap_expired_sandboxes(now)
@@ -219,6 +219,7 @@ class CronScheduler:
         task_id = str(uuid.uuid4())
         task = TaskRecord(
             task_id=task_id,
+            org_id=job.get("org_id") or "default-org",
             app_name=app_name,
             function_name=fn_name,
             image=job["image"],

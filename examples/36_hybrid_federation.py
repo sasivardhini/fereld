@@ -70,14 +70,17 @@ if __name__ == "__main__":
     # 3. Dynamically federate a second worker node in 'us-east-1'
     print("\n👉 3. Dynamically federating a second worker node with region='us-east-1'...")
     worker_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "agent", "worker.py"))
+    cmd = [
+        sys.executable, worker_script,
+        "--server", "http://localhost:8080",
+        "--region", "us-east-1",
+        "--max-containers", "2"
+    ]
+    cluster_token = os.environ.get("OPENMODAL_CLUSTER_TOKEN", "")
+    if cluster_token:
+        cmd.extend(["--token", cluster_token])
     worker_proc = subprocess.Popen(
-        [
-            sys.executable, worker_script,
-            "--server", "http://localhost:8080",
-            "--token", "cluster-secret-token",
-            "--region", "us-east-1",
-            "--max-containers", "2"
-        ],
+        cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL
     )

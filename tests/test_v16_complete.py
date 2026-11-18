@@ -63,17 +63,13 @@ class TestV16CompleteFeatures(unittest.TestCase):
         import control_plane.database as cp_db
 
         self._orig_cfg_db = cp_config.DB_PATH
-        self._orig_db_path = cp_db.DB_PATH
         cp_config.DB_PATH = self._db_file
-        cp_db.DB_PATH = self._db_file
         cp_db.init_db()
 
     def tearDown(self):
         import control_plane.config as cp_config
-        import control_plane.database as cp_db
 
         cp_config.DB_PATH = self._orig_cfg_db
-        cp_db.DB_PATH = self._orig_db_path
         shutil.rmtree(self._tmp_dir, ignore_errors=True)
 
     def test_cron_next_run_parser_and_routes(self):
@@ -162,10 +158,15 @@ class TestV16CompleteFeatures(unittest.TestCase):
         async def _fake_send_json(msg):
             if msg.get("type") == "RUN_TASK":
                 tid = msg["task_id"]
-                unpacked = cloudpickle.loads(base64.b64decode(msg["payload_b64"]))
-                res = unpacked["func"](*unpacked["args"], **unpacked["kwargs"])
-                res_b64 = base64.b64encode(cloudpickle.dumps(res)).decode("utf-8")
-                await state.notify_task_complete(tid, res_b64)
+                inv = msg.get("invocation") or {}
+                self.assertEqual(inv.get("mode"), "llm")
+                ck = inv.get("candidate_kwargs") or {}
+                res = custom_serve(
+                    prompt=ck.get("prompt", ""),
+                    lora_adapter=ck.get("lora_adapter"),
+                    lora_path=ck.get("lora_path", ""),
+                )
+                await state.notify_task_complete(tid, "", result_json=json.dumps({"value": res}))
 
         fake_ws.send_json = AsyncMock(side_effect=_fake_send_json)
         orig_worker = state.workers.get(wid)
@@ -198,7 +199,7 @@ class TestV16CompleteFeatures(unittest.TestCase):
             self.assertIn("REAL:Hi", sse_text)
             self.assertIn("data: [DONE]", sse_text)
 
-            # Fallback for H100 model when only CPU worker is connected
+            # Missing GPU worker capacity for H100 model must return explicit 503 (never fallback/simulate)
             Database.save_registered_llm(
                 model_id="gpu-only/H100-model",
                 app_name="llm-app",
@@ -213,8 +214,8 @@ class TestV16CompleteFeatures(unittest.TestCase):
                 "stream": False,
             }).encode("utf-8")
             status, raw_fb = asyncio.run(_asgi_request(app, "POST", "/v1/chat/completions", headers=headers, body=req_h100))
-            self.assertEqual(status, 200)
-            self.assertIn("gpu-only/H100-model", json.loads(raw_fb.decode("utf-8"))["choices"][0]["message"]["content"])
+            self.assertEqual(status, 503)
+            self.assertIn("H100", raw_fb.decode("utf-8"))
         finally:
             if orig_worker is None:
                 state.workers.pop(wid, None)
@@ -412,6 +413,9 @@ class TestV16CompleteFeatures(unittest.TestCase):
         html = html_raw.decode("utf-8")
         self.assertIn("/ws/shell?token=", html)
         self.assertNotIn("Simulate interactive shell output", html)
+        import control_plane.config as cp_config
+        if cp_config.ADMIN_API_KEY:
+            self.assertNotIn(cp_config.ADMIN_API_KEY, html)
 
 
 if __name__ == "__main__":

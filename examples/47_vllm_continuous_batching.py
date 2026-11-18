@@ -3,10 +3,12 @@ Example 47: Continuous Batching Native LLM Engine (@app.llm).
 Demonstrates high-throughput vLLM / continuous batching model definition and automatic
 registration into OpenModal's OpenAI-compatible gateway (/v1/chat/completions).
 """
+import os
 import time
 import json
 import urllib.request
 import openmodal
+from openmodal.config import config
 
 app = openmodal.App(name="llm-cluster-app")
 
@@ -14,19 +16,19 @@ app = openmodal.App(name="llm-cluster-app")
     model="deepseek-ai/DeepSeek-V3",
     engine="vllm",
     context_length=32768,
-    gpu="H100"
+    gpu=os.environ.get("OPENMODAL_LLM_GPU", "") or False,
 )
 def serve_deepseek(prompt: str, temperature: float = 0.7):
     """Native LLM inference handler running on continuous batching engine."""
-    return f"DeepSeek-V3 served prompt: '{prompt}' with continuous batching at temperature {temperature}"
+    return f"deepseek-ai/DeepSeek-V3 served prompt: '{prompt}' with continuous batching at temperature {temperature}"
 
 def main():
     print("=" * 70)
     print("⚡ OpenModal Example 47: Continuous Batching Native LLM Engine (@app.llm)")
     print("=" * 70)
 
-    base_url = "http://localhost:8080/v1"
-    api_key = "dev-secret-key"
+    base_url = f"{config.control_plane_url}/v1"
+    api_key = config.api_key
 
     # 1. Verify model is registered in /v1/models
     print("\n1. Verifying registered models via OpenAI-compatible GET /v1/models...")
@@ -57,7 +59,7 @@ def main():
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST"
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         assert res["object"] == "chat.completion"
         assert res["model"] == "deepseek-ai/DeepSeek-V3"
@@ -80,7 +82,7 @@ def main():
     )
     streamed = []
     print("🌊 Stream: \033[36m", end="", flush=True)
-    with urllib.request.urlopen(req_stream, timeout=10) as resp:
+    with urllib.request.urlopen(req_stream, timeout=30) as resp:
         for line in resp:
             line_str = line.decode("utf-8").strip()
             if not line_str.startswith("data:"):

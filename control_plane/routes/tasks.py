@@ -1,12 +1,18 @@
 import asyncio
 import uuid
 import time
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, Query, Header
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
-from ..auth import verify_api_key, require_role, verify_ws_token
+from ..auth import (
+    verify_api_key,
+    require_role,
+    verify_ws_token,
+    enforce_org_ownership,
+    mint_task_store_token,
+)
 
 router = APIRouter()
 
@@ -30,104 +36,70 @@ class TaskCreateRequest(BaseModel):
     region: Optional[str] = None
     sandbox: str = "docker"
     payload_b64: str
+    idempotency_key: Optional[str] = None
+    max_worker_recoveries: int = 2
+
+
+def _has_matching_worker(require_gpu: Union[bool, str], require_region: Optional[str]) -> bool:
+    for w in state.workers.values():
+        if require_region and w.region.lower() != require_region.lower():
+            continue
+        if require_gpu:
+            if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
+                if any(require_gpu.lower() in (g.get("name") or "").lower() for g in w.gpus):
+                    return True
+            elif len(w.gpus) > 0:
+                return True
+        else:
+            return True
+    return False
+
 
 @router.post("/v1/tasks")
-async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_api_key)):
-    # Resolve Secrets
-    resolved_env = {}
+async def create_task(
+    req: TaskCreateRequest,
+    idempotency_key_header: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    key_info: dict = Depends(verify_api_key),
+):
+    org_id = key_info.get("org_id", "default-org")
+
+    # Idempotent submission deduplication
+    idem_key = (req.idempotency_key or idempotency_key_header or "").strip() or None
+    if idem_key:
+        existing = Database.get_task_by_idempotency_key(org_id, idem_key)
+        if existing:
+            ex_id = existing["task_id"]
+            live = state.tasks.get(ex_id)
+            status_val = live.status if live else existing["status"]
+            worker_val = (live.worker_id if live else existing.get("worker_id")) or "queued"
+            return {
+                "task_id": ex_id,
+                "worker_id": worker_val,
+                "status": "DISPATCHED" if status_val == "RUNNING" else status_val,
+                "task_status": status_val,
+                "deduplicated": True,
+            }
+
+    # Resolve Secrets scoped to caller's organization
+    resolved_env: Dict[str, str] = {}
     if req.secrets:
         for s in req.secrets:
             if isinstance(s, dict):
                 if s.get("name"):
-                    sec_vars = Database.get_secret(s["name"])
+                    sec_vars = Database.get_secret(s["name"], org_id=org_id)
                     if sec_vars:
                         resolved_env.update(sec_vars)
                 if s.get("env_vars") and isinstance(s["env_vars"], dict):
                     resolved_env.update(s["env_vars"])
 
     task_id = str(uuid.uuid4())
+    resolved_env.setdefault("OPENMODAL_STORE_TOKEN", mint_task_store_token(task_id, org_id))
 
-    # Check per-function concurrency limit
-    if req.concurrency_limit:
-        running_cnt = state.get_active_function_count(req.app_name, req.function_name)
-        if running_cnt >= req.concurrency_limit:
-            task = TaskRecord(
-                task_id=task_id,
-                app_name=req.app_name,
-                function_name=req.function_name,
-                image=req.image,
-                image_recipe=req.image_recipe,
-                volumes=req.volumes,
-                gpu=req.gpu,
-                cpu=req.cpu,
-                memory=req.memory,
-                retries=req.retries,
-                retries_remaining=req.retries,
-                retry_backoff=req.retry_backoff,
-                retry_count=0,
-                concurrency_limit=req.concurrency_limit,
-                timeout=req.timeout,
-                keep_warm=req.keep_warm,
-                mounts=req.mounts or [],
-                env=resolved_env,
-                region=req.region,
-                sandbox=req.sandbox,
-                payload_b64=req.payload_b64,
-                status="QUEUED",
-                worker_id=None
-            )
-            state.tasks[task_id] = task
-            Database.save_task(task.dict())
-            state.pending_queue.append(task_id)
-            print(f"⏳ [Concurrency Throttled] Function {req.app_name}.{req.function_name} reached limit ({running_cnt}/{req.concurrency_limit}). Task {task_id[:8]} queued.")
-            return {
-                "task_id": task_id,
-                "worker_id": "queued",
-                "status": "QUEUED"
-            }
-
-    # 1. Find suitable worker
-    worker = state.find_available_worker(require_gpu=req.gpu, require_region=req.region)
-
-    if not worker:
-        # Check if there are ANY matching workers regardless of capacity
-        has_any_match = False
-        for w in state.workers.values():
-            if req.region and w.region.lower() != req.region.lower():
-                continue
-            if req.gpu:
-                if isinstance(req.gpu, str) and req.gpu.lower() not in ("true", "1", "yes"):
-                    if any(req.gpu.lower() in (g.get("name") or "").lower() for g in w.gpus):
-                        has_any_match = True
-                        break
-                elif len(w.gpus) > 0:
-                    has_any_match = True
-                    break
-            else:
-                has_any_match = True
-                break
-
-        if not has_any_match:
-            if req.region:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"No worker nodes available in region '{req.region}'. Connect a worker in this region first!"
-                )
-            req_name = req.gpu if isinstance(req.gpu, str) else "any"
-            if req.gpu:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
-                )
-            else:
-                raise HTTPException(
-                    status_code=503,
-                    detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
-                )
-
-        # Worker exists but is currently at max capacity -> Buffer into queue!
-        task = TaskRecord(
+    def _build_task(status: str, worker_id: Optional[str] = None, started_at: Optional[float] = None, attempt_count: int = 0) -> TaskRecord:
+        return TaskRecord(
             task_id=task_id,
+            org_id=org_id,
+            idempotency_key=idem_key,
             app_name=req.app_name,
             function_name=req.function_name,
             image=req.image,
@@ -143,65 +115,87 @@ async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_ap
             concurrency_limit=req.concurrency_limit,
             timeout=req.timeout,
             keep_warm=req.keep_warm,
+            ports=req.ports or [],
             mounts=req.mounts or [],
             env=resolved_env,
+            secrets=req.secrets or [],
             region=req.region,
             sandbox=req.sandbox,
             payload_b64=req.payload_b64,
-            status="QUEUED",
-            worker_id=None
+            max_worker_recoveries=max(0, req.max_worker_recoveries),
+            attempt_count=attempt_count,
+            status=status,
+            worker_id=worker_id,
+            started_at=started_at,
+        )
+
+    dispatch_ws = None
+    dispatch_worker_id = None
+
+    async with state.lock:
+        if req.concurrency_limit:
+            running_cnt = state.get_active_function_count(req.app_name, req.function_name)
+            if running_cnt >= req.concurrency_limit:
+                task = _build_task(status="QUEUED")
+                state.tasks[task_id] = task
+                Database.save_task(task.dict())
+                state.pending_queue.append(task_id)
+                print(f"⏳ [Concurrency Throttled] Function {req.app_name}.{req.function_name} reached limit ({running_cnt}/{req.concurrency_limit}). Task {task_id[:8]} queued.")
+                return {
+                    "task_id": task_id,
+                    "worker_id": "queued",
+                    "status": "QUEUED"
+                }
+
+        worker = state.find_available_worker(require_gpu=req.gpu, require_region=req.region)
+        if not worker:
+            if not _has_matching_worker(req.gpu, req.region):
+                if req.region:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"No worker nodes available in region '{req.region}'. Connect a worker in this region first!"
+                    )
+                req_name = req.gpu if isinstance(req.gpu, str) else "any"
+                if req.gpu:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
+                    )
+                raise HTTPException(
+                    status_code=503,
+                    detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+                )
+
+            task = _build_task(status="QUEUED")
+            state.tasks[task_id] = task
+            Database.save_task(task.dict())
+            state.pending_queue.append(task_id)
+            print(f"⏳ [Queue Buffered] All workers at capacity. Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
+            return {
+                "task_id": task_id,
+                "worker_id": "queued",
+                "status": "QUEUED"
+            }
+
+        task = _build_task(
+            status="RUNNING",
+            worker_id=worker.worker_id,
+            started_at=time.time(),
+            attempt_count=1,
         )
         state.tasks[task_id] = task
         Database.save_task(task.dict())
-        state.pending_queue.append(task_id)
-        print(f"⏳ [Queue Buffered] All workers at capacity. Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
+        worker.active_tasks += 1
+        dispatch_worker_id = worker.worker_id
+        dispatch_ws = state.worker_sockets.get(worker.worker_id)
 
-        return {
-            "task_id": task_id,
-            "worker_id": "queued",
-            "status": "QUEUED"
-        }
-
-    # Worker is immediately available
-    task = TaskRecord(
-        task_id=task_id,
-        app_name=req.app_name,
-        function_name=req.function_name,
-        image=req.image,
-        image_recipe=req.image_recipe,
-        volumes=req.volumes,
-        gpu=req.gpu,
-        cpu=req.cpu,
-        memory=req.memory,
-        retries=req.retries,
-        retries_remaining=req.retries,
-        retry_backoff=req.retry_backoff,
-        retry_count=0,
-        concurrency_limit=req.concurrency_limit,
-        timeout=req.timeout,
-        keep_warm=req.keep_warm,
-        mounts=req.mounts or [],
-        env=resolved_env,
-        region=req.region,
-        sandbox=req.sandbox,
-        payload_b64=req.payload_b64,
-        status="RUNNING",
-        worker_id=worker.worker_id,
-        started_at=time.time()
-    )
-
-    state.tasks[task_id] = task
-    Database.save_task(task.dict())
-    worker.active_tasks += 1
-
-    # 2. Forward execution order to the worker node over WebSocket
-    ws = state.worker_sockets.get(worker.worker_id)
     dispatch_ok = False
-    if ws:
+    if dispatch_ws:
         try:
-            await ws.send_json({
+            await dispatch_ws.send_json({
                 "type": "RUN_TASK",
                 "task_id": task_id,
+                "org_id": org_id,
                 "app_name": req.app_name,
                 "function_name": req.function_name,
                 "image": req.image,
@@ -224,11 +218,17 @@ async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_ap
             dispatch_ok = False
 
     if not dispatch_ok:
-        worker.active_tasks = max(0, worker.active_tasks - 1)
-        task.status = "QUEUED"
-        task.worker_id = None
-        Database.save_task(task.dict())
-        state.pending_queue.append(task_id)
+        async with state.lock:
+            w = state.workers.get(dispatch_worker_id) if dispatch_worker_id else None
+            if w:
+                w.active_tasks = max(0, w.active_tasks - 1)
+            task.status = "QUEUED"
+            task.worker_id = None
+            task.started_at = None
+            task.attempt_count = 0
+            Database.save_task(task.dict())
+            if task_id not in state.pending_queue:
+                state.pending_queue.append(task_id)
         return {
             "task_id": task_id,
             "worker_id": "queued",
@@ -237,15 +237,18 @@ async def create_task(req: TaskCreateRequest, key_info: dict = Depends(verify_ap
 
     return {
         "task_id": task_id,
-        "worker_id": worker.worker_id,
+        "worker_id": dispatch_worker_id,
         "status": "DISPATCHED"
     }
 
 @router.get("/api/ps")
 async def get_active_tasks(auth: dict = Depends(require_role("read_only"))):
+    caller_org = auth.get("org_id", "default-org")
     active = []
     now = time.time()
     for t in state.tasks.values():
+        if (t.org_id or "default-org") != caller_org:
+            continue
         if t.status in ("RUNNING", "QUEUED"):
             active.append({
                 "task_id": t.task_id,
@@ -276,16 +279,9 @@ def _find_task(task_id: str) -> Optional[TaskRecord]:
         row = cursor.fetchone()
         conn.close()
         if row:
-            import json
-            return TaskRecord(
-                task_id=row["task_id"],
-                app_name=row["app_name"] or "default",
-                function_name=row["function_name"] or "default",
-                image=row["image"] or "python:3.10-slim",
-                status=row["status"] or "UNKNOWN",
-                logs=json.loads(row["logs"]) if row["logs"] else [],
-                error=row["error"]
-            )
+            hydrated = Database._hydrate_task_row(row)
+            valid = {k: v for k, v in hydrated.items() if k in TaskRecord.model_fields}
+            return TaskRecord(**valid)
     except Exception:
         pass
     return None
@@ -295,6 +291,7 @@ async def get_task_logs(task_id: str, auth: dict = Depends(require_role("read_on
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
     return {
         "task_id": task.task_id,
         "status": task.status,
@@ -307,6 +304,7 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
 
     if task.status in ("COMPLETED", "FAILED", "CANCELED"):
         return {"status": "already_finished", "task_id": task.task_id, "current_status": task.status}
@@ -353,6 +351,7 @@ async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
     return task
 
 class DebugEvalRequest(BaseModel):
@@ -364,6 +363,7 @@ async def get_task_debug_context(task_id: str, auth: dict = Depends(require_role
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
     return {
         "task_id": task.task_id,
         "status": task.status,
@@ -376,6 +376,7 @@ async def eval_in_task_debug(task_id: str, req: DebugEvalRequest, auth: dict = D
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
 
     ws = state.worker_sockets.get(task.worker_id) if task.worker_id else None
     if ws:
@@ -413,6 +414,7 @@ async def release_task_debug(task_id: str, auth: dict = Depends(verify_api_key))
     task = _find_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    enforce_org_ownership(task.org_id, auth, "Task")
     ws = state.worker_sockets.get(task.worker_id) if task.worker_id else None
     if ws:
         try:
@@ -423,34 +425,44 @@ async def release_task_debug(task_id: str, auth: dict = Depends(verify_api_key))
 
 @router.websocket("/v1/tasks/{task_id}/stream")
 async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
-    if not verify_ws_token(token, required_role="read_only"):
+    auth = verify_ws_token(token, required_role="read_only")
+    if not auth:
         await websocket.close(code=4001, reason="Unauthorized")
         return
 
-    await websocket.accept()
+    task = _find_task(task_id)
+    if task:
+        try:
+            enforce_org_ownership(task.org_id, auth, "Task")
+        except HTTPException:
+            await websocket.close(code=4003, reason="Forbidden")
+            return
 
-    if task_id not in state.client_subscribers:
-        state.client_subscribers[task_id] = []
-    state.client_subscribers[task_id].append(websocket)
+    await websocket.accept()
+    target_id = task.task_id if task else task_id
+
+    if target_id not in state.client_subscribers:
+        state.client_subscribers[target_id] = []
+    state.client_subscribers[target_id].append(websocket)
 
     try:
-        # Replay any logs already buffered
-        if task_id in state.tasks:
-            for past_log in state.tasks[task_id].logs:
+        current = state.tasks.get(target_id) or task
+        if current:
+            for past_log in current.logs:
                 await websocket.send_json({"type": "log", "data": past_log})
 
-            # Check if already finished
-            if state.tasks[task_id].status == "COMPLETED":
+            if current.status == "COMPLETED":
                 await websocket.send_json({
                     "type": "done",
-                    "result_b64": state.tasks[task_id].result_b64
+                    "result_b64": current.result_b64,
+                    "result_json": current.result_json,
                 })
                 await websocket.close()
                 return
-            elif state.tasks[task_id].status == "FAILED":
-                err_data = {"type": "error", "error": state.tasks[task_id].error}
-                if state.tasks[task_id].debug_context:
-                    err_data["debug_context"] = state.tasks[task_id].debug_context
+            elif current.status in ("FAILED", "CANCELED"):
+                err_data = {"type": "error", "error": current.error or f"Task {current.status}"}
+                if current.debug_context:
+                    err_data["debug_context"] = current.debug_context
                 await websocket.send_json(err_data)
                 await websocket.close()
                 return
@@ -460,7 +472,7 @@ async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Quer
     except (WebSocketDisconnect, Exception):
         pass
     finally:
-        if task_id in state.client_subscribers and websocket in state.client_subscribers[task_id]:
-            state.client_subscribers[task_id].remove(websocket)
-            if not state.client_subscribers[task_id]:
-                del state.client_subscribers[task_id]
+        if target_id in state.client_subscribers and websocket in state.client_subscribers[target_id]:
+            state.client_subscribers[target_id].remove(websocket)
+            if not state.client_subscribers[target_id]:
+                del state.client_subscribers[target_id]

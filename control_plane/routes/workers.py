@@ -73,16 +73,21 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
 
             elif msg_type == "YIELD":
                 yield_b64 = data.get("data_b64", "")
-                await state.broadcast_yield(task_id, yield_b64)
+                await state.broadcast_yield(task_id, yield_b64, data_json=data.get("data_json"))
 
             elif msg_type == "TASK_COMPLETE":
                 result_b64 = data.get("result_b64", "")
-                await state.notify_task_complete(task_id, result_b64)
+                await state.notify_task_complete(task_id, result_b64, result_json=data.get("result_json"))
 
             elif msg_type == "TASK_FAILED":
                 error_text = data.get("error", "Execution failed")
                 debug_ctx = data.get("debug_context")
                 await state.notify_task_failed(task_id, error_text, debug_context=debug_ctx)
+
+            elif msg_type == "ASGI_WS_EVENT":
+                q = state.asgi_ws_out_queues.get(task_id)
+                if q:
+                    q.put_nowait(data.get("event") or {})
 
             elif msg_type == "SANDBOX_RESPONSE":
                 req_id = data.get("request_id")
@@ -96,8 +101,10 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
 
     except WebSocketDisconnect:
         if worker_id:
-            await state.unregister_worker(worker_id)
+            await state.unregister_worker(worker_id, reason="WebSocket disconnected")
     except Exception as e:
+        if worker_id:
+            await state.unregister_worker(worker_id, reason=f"worker stream error: {e}")
         print(f"Worker socket exception: {e}")
         if worker_id:
             await state.unregister_worker(worker_id)

@@ -33,8 +33,8 @@ for i in {1..30}; do
     echo -n "."
 done
 
-# 2. Start Worker Agent
-nohup python -u agent/worker.py --server http://localhost:8080 --token "${OPENMODAL_CLUSTER_TOKEN:-cluster-secret-token}" > "$DIR/logs/agent.log" 2>&1 &
+# 2. Start Worker Agent (loopback connects via env OPENMODAL_CLUSTER_TOKEN or ~/.openmodal/dev-secrets.json)
+nohup python -u agent/worker.py --server http://localhost:8080 ${OPENMODAL_CLUSTER_TOKEN:+--token "$OPENMODAL_CLUSTER_TOKEN"} > "$DIR/logs/agent.log" 2>&1 &
 WORKER_PID=$!
 
 echo "$CP_PID $WORKER_PID" > "$PID_FILE"
@@ -46,6 +46,7 @@ echo "⚡ OpenModal Cloud Platform is LIVE & READY!"
 echo "=================================================================="
 echo "  • Web Dashboard:     http://localhost:8080/dashboard"
 echo "  • API Documentation: http://localhost:8080/docs"
+echo "  • Dev Credentials:   ~/.openmodal/dev-secrets.json (auto-generated on loopback)"
 echo "  • Process Logs:      logs/control_plane.log & logs/agent.log"
 echo "  • Control Plane PID: $CP_PID"
 echo "  • Worker Node PID:   $WORKER_PID"

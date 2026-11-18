@@ -10,7 +10,9 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Dict, Any, Optional
+from urllib.parse import urlparse
 import docker
 import websockets
 try:
@@ -21,15 +23,71 @@ except ImportError:
 RUNNER_SCRIPT = """# OpenModal Container Runner
 import sys
 import os
+import json
 import inspect
 import base64
 import asyncio
+import threading
 sys.path.insert(0, "/workspace")
 
 import cloudpickle
 import traceback
 
+
+def _to_json_safe(obj):
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8", errors="replace")
+    if isinstance(obj, (list, tuple, set)):
+        return [_to_json_safe(x) for x in obj]
+    if isinstance(obj, dict):
+        return {str(k): _to_json_safe(v) for k, v in obj.items()}
+    return repr(obj)
+
+
+def _write_result(result_obj, json_value):
+    with open("/workspace/result.pkl", "wb") as f:
+        cloudpickle.dump(result_obj, f)
+    with open("/workspace/result.json", "w") as jf:
+        json.dump({"ok": True, "value": json_value}, jf)
+
+
+def _resolve_asgi_app(asgi_app):
+    app_callable = asgi_app
+    if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
+        try:
+            sig = inspect.signature(asgi_app)
+            if len(sig.parameters) == 0:
+                app_callable = asgi_app()
+        except Exception:
+            pass
+    return app_callable
+
+
 async def run_asgi_request(asgi_app, req_info):
+    raw_query = (
+        base64.b64decode(req_info["query_string_b64"])
+        if "query_string_b64" in req_info
+        else req_info.get("query_string", b"")
+    )
+    if isinstance(raw_query, str):
+        raw_query = raw_query.encode("utf-8")
+
+    raw_body = (
+        base64.b64decode(req_info["body_b64"])
+        if "body_b64" in req_info
+        else req_info.get("body", b"")
+    )
+    if isinstance(raw_body, str):
+        raw_body = raw_body.encode("utf-8")
+
+    raw_headers = []
+    for k, v in req_info.get("headers", []):
+        kb = k if isinstance(k, bytes) else str(k).lower().encode("latin1")
+        vb = v if isinstance(v, bytes) else str(v).encode("latin1")
+        raw_headers.append((kb, vb))
+
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -38,21 +96,20 @@ async def run_asgi_request(asgi_app, req_info):
         "scheme": "http",
         "path": req_info.get("path", "/"),
         "raw_path": req_info.get("path", "/").encode("latin1"),
-        "query_string": req_info.get("query_string", b""),
-        "headers": req_info.get("headers", []),
+        "query_string": raw_query,
+        "headers": raw_headers,
         "client": ("127.0.0.1", 12345),
         "server": ("127.0.0.1", 80),
         "root_path": req_info.get("root_path", ""),
     }
 
-    body = req_info.get("body", b"")
     body_sent = False
 
     async def receive():
         nonlocal body_sent
         if not body_sent:
             body_sent = True
-            return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": raw_body, "more_body": False}
         return {"type": "http.request", "body": b"", "more_body": False}
 
     response_status = 200
@@ -72,17 +129,9 @@ async def run_asgi_request(asgi_app, req_info):
         elif mtype == "http.response.body":
             response_body.extend(message.get("body", b""))
 
-    # Resolve app instance if function is an ASGI factory returning the ASGI app
-    app_callable = asgi_app
-    if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
-        try:
-            sig = inspect.signature(asgi_app)
-            if len(sig.parameters) == 0:
-                app_callable = asgi_app()
-                if inspect.iscoroutine(app_callable):
-                    app_callable = await app_callable
-        except Exception:
-            pass
+    app_callable = _resolve_asgi_app(asgi_app)
+    if inspect.iscoroutine(app_callable):
+        app_callable = await app_callable
 
     res = app_callable(scope, receive, send)
     if inspect.iscoroutine(res):
@@ -94,6 +143,94 @@ async def run_asgi_request(asgi_app, req_info):
         "body": bytes(response_body)
     }
 
+
+async def run_asgi_websocket(asgi_app, ws_scope):
+    loop = asyncio.get_running_loop()
+    incoming_q = asyncio.Queue()
+
+    def _stdin_reader():
+        try:
+            while True:
+                line = sys.stdin.readline()
+                if not line:
+                    loop.call_soon_threadsafe(
+                        incoming_q.put_nowait, {"type": "websocket.disconnect", "code": 1000}
+                    )
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    frame = json.loads(line)
+                    if "bytes_b64" in frame:
+                        frame["bytes"] = base64.b64decode(frame.pop("bytes_b64"))
+                    loop.call_soon_threadsafe(incoming_q.put_nowait, frame)
+                except Exception:
+                    pass
+        except Exception:
+            loop.call_soon_threadsafe(
+                incoming_q.put_nowait, {"type": "websocket.disconnect", "code": 1006}
+            )
+
+    t = threading.Thread(target=_stdin_reader, daemon=True)
+    t.start()
+
+    raw_query = base64.b64decode(ws_scope.get("query_string_b64", ""))
+    raw_headers = [
+        (str(k).lower().encode("latin1"), str(v).encode("latin1"))
+        for k, v in ws_scope.get("headers", [])
+    ]
+    path_val = ws_scope.get("path", "/")
+    client_val = tuple(ws_scope.get("client", ["127.0.0.1", 12345]))
+    server_val = tuple(ws_scope.get("server", ["127.0.0.1", 8080]))
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "path": path_val,
+        "raw_path": path_val.encode("latin1"),
+        "query_string": raw_query,
+        "headers": raw_headers,
+        "client": client_val,
+        "server": server_val,
+        "root_path": ws_scope.get("root_path", ""),
+        "subprotocols": [],
+    }
+
+    has_connected = False
+
+    async def receive():
+        nonlocal has_connected
+        if not has_connected:
+            has_connected = True
+            return {"type": "websocket.connect"}
+        return await incoming_q.get()
+
+    async def send(message):
+        mtype = message.get("type")
+        out = {"type": mtype}
+        if mtype == "websocket.accept":
+            if message.get("subprotocol"):
+                out["subprotocol"] = message["subprotocol"]
+        elif mtype == "websocket.send":
+            if "text" in message and message["text"] is not None:
+                out["text"] = message["text"]
+            elif "bytes" in message and message["bytes"] is not None:
+                out["bytes_b64"] = base64.b64encode(message["bytes"]).decode("ascii")
+        elif mtype == "websocket.close":
+            out["code"] = message.get("code", 1000)
+        print("__OM_ASGI_WS__" + json.dumps(out) + "__OM_END__", flush=True)
+
+    app_callable = _resolve_asgi_app(asgi_app)
+    if inspect.iscoroutine(app_callable):
+        app_callable = await app_callable
+
+    res = app_callable(scope, receive, send)
+    if inspect.iscoroutine(res):
+        await res
+
+
 def main():
     try:
         with open("/workspace/payload.pkl", "rb") as f:
@@ -104,11 +241,59 @@ def main():
         kwargs = data.get("kwargs", {})
         is_asgi = data.get("is_asgi", False) or getattr(func, "__openmodal_asgi__", False)
 
+        inv = None
+        if os.path.exists("/workspace/invocation.json"):
+            with open("/workspace/invocation.json", "r") as invf:
+                inv = json.load(invf)
+
+        if inv:
+            mode = inv.get("mode", "")
+            if mode == "asgi_ws":
+                asyncio.run(run_asgi_websocket(func, inv.get("ws_scope") or {}))
+                _write_result({"ws_closed": True}, {"ws_closed": True})
+                sys.exit(0)
+            elif mode == "asgi_http":
+                result = asyncio.run(run_asgi_request(func, inv.get("asgi_request") or {}))
+                json_asgi = {
+                    "status_code": result["status_code"],
+                    "headers": result["headers"],
+                    "body_b64": base64.b64encode(result["body"]).decode("ascii"),
+                }
+                _write_result(result, json_asgi)
+                sys.exit(0)
+            elif mode == "llm":
+                candidate_kwargs = inv.get("candidate_kwargs") or {}
+                sig = inspect.signature(func)
+                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                if has_varkw:
+                    kwargs = {k: v for k, v in candidate_kwargs.items() if v is not None}
+                else:
+                    kwargs = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters}
+                args = ()
+            elif mode == "web":
+                web_kwargs = inv.get("kwargs") or {}
+                sig = inspect.signature(func)
+                param_names = list(sig.parameters.keys())
+                if (
+                    len(param_names) == 1
+                    and param_names[0] not in web_kwargs
+                    and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                ):
+                    args = (web_kwargs,)
+                    kwargs = {}
+                else:
+                    args = ()
+                    kwargs = web_kwargs
+
         if is_asgi and "asgi_request" in data:
             req_info = data["asgi_request"]
             result = asyncio.run(run_asgi_request(func, req_info))
-            with open("/workspace/result.pkl", "wb") as f:
-                cloudpickle.dump(result, f)
+            json_asgi = {
+                "status_code": result["status_code"],
+                "headers": result["headers"],
+                "body_b64": base64.b64encode(result["body"]).decode("ascii"),
+            }
+            _write_result(result, json_asgi)
             sys.exit(0)
 
         # Execute target function
@@ -123,13 +308,12 @@ def main():
             for item in result:
                 item_bytes = cloudpickle.dumps(item)
                 b64 = base64.b64encode(item_bytes).decode("utf-8")
-                print(f"__OM_YIELD__{b64}__OM_END__", flush=True)
+                json_b64 = base64.b64encode(json.dumps(_to_json_safe(item)).encode("utf-8")).decode("ascii")
+                print(f"__OM_YIELD__{b64}__OM_YIELD_JSON__{json_b64}__OM_END__", flush=True)
 
-            with open("/workspace/result.pkl", "wb") as f:
-                cloudpickle.dump("__OM_GEN_COMPLETE__", f)
+            _write_result("__OM_GEN_COMPLETE__", "__OM_GEN_COMPLETE__")
         else:
-            with open("/workspace/result.pkl", "wb") as f:
-                cloudpickle.dump(result, f)
+            _write_result(result, _to_json_safe(result))
 
         sys.exit(0)
     except Exception as e:
@@ -263,7 +447,13 @@ class OpenModalWorker:
         self.worker_id = worker_id or f"node-{uuid.uuid4().hex[:8]}"
         self.max_containers = max_containers
         self.region = region
-        self.docker_client = docker.from_env()
+        try:
+            self.docker_client = docker.from_env()
+            self.docker_client.ping()
+        except Exception as e:
+            raise RuntimeError(
+                f"Cannot connect to Docker daemon ({e}). Ensure Docker Desktop / dockerd is running and accessible to this user."
+            ) from e
         self.specs = detect_hardware()
         # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
         self.warm_pool: Dict[str, Dict[str, Any]] = {}
@@ -271,10 +461,25 @@ class OpenModalWorker:
         self.active_shells: Dict[str, Dict[str, Any]] = {}
         # Active task containers: task_id -> container
         self.active_tasks: Dict[str, Any] = {}
+        # Attached stdin sockets for live ASGI WebSocket containers
+        self.active_ws_inputs: Dict[str, Any] = {}
+        # Canceled task IDs to suppress duplicate failure reporting
+        self._canceled_tasks = set()
         # Active sandboxes: sandbox_id -> {container, expires_at, timeout}
         self.active_sandboxes: Dict[str, Any] = {}
         # Held failed workspaces for interactive post-mortem debugging: task_id -> {workdir, image, expires_at}
         self.held_debug_sessions: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def _build_gpu_device_requests(use_gpu, specs: dict) -> list:
+        """Builds Docker NVIDIA GPU DeviceRequest list when NVIDIA hardware is advertised."""
+        if not use_gpu:
+            return []
+        gpus = (specs or {}).get("gpus") or []
+        has_nvidia = any("nvidia" in str(g.get("name", "")).lower() for g in gpus)
+        if has_nvidia:
+            return [docker.types.DeviceRequest(count=-1, capabilities=[["gpu"]])]
+        return []
 
     @property
     def ws_url(self) -> str:
@@ -322,6 +527,7 @@ class OpenModalWorker:
 
                     # 2. Start heartbeat & message loop
                     heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws))
+                    loop = asyncio.get_running_loop()
                     try:
                         async for msg_raw in ws:
                             msg = json.loads(msg_raw)
@@ -330,7 +536,21 @@ class OpenModalWorker:
                                 asyncio.create_task(self._execute_task(ws, msg))
                             elif msg_type == "CANCEL_TASK":
                                 tid = msg.get("task_id")
+                                canceled = getattr(self, "_canceled_tasks", None)
+                                if canceled is not None and tid:
+                                    canceled.add(tid)
                                 print(f"🛑 [Worker] Canceling task {tid[:8]} (stopping container)...")
+                                ws_in = getattr(self, "active_ws_inputs", {}).pop(tid, None)
+                                if ws_in:
+                                    try:
+                                        if isinstance(ws_in, tuple):
+                                            _, sock_to_close = ws_in
+                                            if sock_to_close:
+                                                sock_to_close.close()
+                                        elif hasattr(ws_in, "close"):
+                                            ws_in.close()
+                                    except Exception:
+                                        pass
                                 c_item = self.active_tasks.pop(tid, None)
                                 if c_item:
                                     try:
@@ -338,6 +558,41 @@ class OpenModalWorker:
                                         c_item.remove(force=True)
                                     except Exception:
                                         pass
+                            elif msg_type == "ASGI_WS_FRAME":
+                                tid = msg.get("task_id")
+                                frame = msg.get("frame") or {}
+                                ws_inputs = getattr(self, "active_ws_inputs", {})
+                                for _ in range(100):
+                                    if tid in ws_inputs:
+                                        break
+                                    await asyncio.sleep(0.05)
+                                entry = ws_inputs.get(tid)
+                                if entry:
+                                    def _send_to_container_stdin():
+                                        raw_line = (json.dumps(frame) + "\n").encode("utf-8")
+                                        s = None
+                                        cntr = None
+                                        if isinstance(entry, tuple):
+                                            cntr, s = entry
+                                        elif hasattr(entry, "_sock"):
+                                            s = entry
+                                        sent = False
+                                        if s and hasattr(s, "_sock"):
+                                            try:
+                                                s._sock.sendall(raw_line)
+                                                sent = True
+                                            except Exception:
+                                                sent = False
+                                        if not sent and cntr:
+                                            try:
+                                                newsock = cntr.attach_socket(params={"stdin": 1, "stream": 1})
+                                                newsock._sock.sendall(raw_line)
+                                                if hasattr(self, "active_ws_inputs"):
+                                                    self.active_ws_inputs[tid] = (cntr, newsock)
+                                                sent = True
+                                            except Exception:
+                                                pass
+                                    await loop.run_in_executor(None, _send_to_container_stdin)
                             elif msg_type == "START_SHELL":
                                 asyncio.create_task(self._start_shell(ws, msg))
                             elif msg_type == "SHELL_INPUT":
@@ -387,8 +642,18 @@ class OpenModalWorker:
                     finally:
                         heartbeat_task.cancel()
 
+            except websockets.exceptions.InvalidStatus as e:
+                print(
+                    f"\033[31m❌ Control Plane rejected worker handshake ({e}). "
+                    f"Verify --token / OPENMODAL_CLUSTER_TOKEN matches the control plane's cluster token.\033[0m"
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 1.5, 30)
             except (websockets.exceptions.ConnectionClosed, ConnectionRefusedError) as e:
-                print(f"\033[33m⚠ Disconnected from Control Plane ({e}). Retrying in {retry_delay}s...\033[0m")
+                print(
+                    f"\033[33m⚠ Disconnected from Control Plane at {self.server_url} ({e}). "
+                    f"Verify the server URL is reachable and OPENMODAL_CLUSTER_TOKEN matches. Retrying in {retry_delay}s...\033[0m"
+                )
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
             except Exception as e:
@@ -627,7 +892,11 @@ fn(*args, **kwargs)
             sync_volume_down(vol_meta, host_vol_dir)
             volume_mounts[host_vol_dir] = {"bind": container_path, "mode": "rw"}
 
-        # 3. Check for warm container reuse
+        # 3. Check for warm container reuse (disabled for bidirectional stdin WS sessions)
+        invocation = task_data.get("invocation")
+        is_asgi_ws = isinstance(invocation, dict) and invocation.get("mode") == "asgi_ws"
+        if is_asgi_ws:
+            keep_warm = 0
         pool_key = f"{app_name}:{function_name}"
         is_warm_execution = False
         workdir = None
@@ -716,18 +985,29 @@ fn(*args, **kwargs)
         with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
             f.write(payload_bytes)
 
-        result_file = os.path.join(workdir, "result.pkl")
-        if os.path.exists(result_file):
-            os.remove(result_file)
+        invocation_file = os.path.join(workdir, "invocation.json")
+        if invocation is not None:
+            with open(invocation_file, "w") as invf:
+                json.dump(invocation, invf)
+        elif os.path.exists(invocation_file):
+            os.remove(invocation_file)
+
+        for old_res in ("result.pkl", "result.json"):
+            old_path = os.path.join(workdir, old_res)
+            if os.path.exists(old_path):
+                os.remove(old_path)
 
         if not is_warm_execution:
             # GPU configuration
-            device_requests = []
-            if use_gpu and self.specs["gpus"]:
-                # Check if NVIDIA GPU available for Docker passthrough
-                has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
-                if has_nvidia:
-                    device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
+            device_requests = self._build_gpu_device_requests(use_gpu, self.specs)
+            if use_gpu and not device_requests:
+                req_gpu_str = str(use_gpu).lower()
+                if "apple" not in req_gpu_str and "mps" not in req_gpu_str:
+                    await ws.send(json.dumps({
+                        "type": "LOG",
+                        "task_id": task_id,
+                        "data": "⚠️  [Worker Warning] GPU requested, but host has no NVIDIA GPU passthrough; running without CUDA DeviceRequest.\n"
+                    }))
 
             container_env = {
                 "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
@@ -792,20 +1072,40 @@ fn(*args, **kwargs)
                 else:
                     cmd = ["python", "-u", "/workspace/runner.py"]
 
-                return self.docker_client.containers.run(
-                    image=image,
-                    command=cmd,
-                    volumes=volume_mounts,
-                    environment=container_env,
-                    extra_hosts={"host.docker.internal": "host-gateway"},
-                    device_requests=device_requests,
-                    detach=True,
-                    remove=False,
-                    **extra_run_kwargs
-                )
+                run_kwargs = dict(extra_run_kwargs)
+                if is_asgi_ws:
+                    run_kwargs["stdin_open"] = True
 
-            container = await loop.run_in_executor(None, _create_container)
+                try:
+                    c = self.docker_client.containers.run(
+                        image=image,
+                        command=cmd,
+                        volumes=volume_mounts,
+                        environment=container_env,
+                        extra_hosts={"host.docker.internal": "host-gateway"},
+                        device_requests=device_requests,
+                        detach=True,
+                        remove=False,
+                        **run_kwargs
+                    )
+                    ws_sock = c.attach_socket(params={"stdin": 1, "stream": 1}) if is_asgi_ws else None
+                    return c, ws_sock
+                except docker.errors.ImageNotFound as img_err:
+                    raise RuntimeError(
+                        f"Container image '{image}' could not be pulled or found. Verify image name and registry credentials: {img_err}"
+                    ) from img_err
+                except docker.errors.APIError as api_err:
+                    err_text = str(api_err)
+                    if device_requests and ("nvidia" in err_text.lower() or "gpu" in err_text.lower() or "device" in err_text.lower()):
+                        raise RuntimeError(
+                            f"Failed to attach NVIDIA GPU to container '{image}' (check nvidia-container-toolkit & Docker daemon runtime): {api_err}"
+                        ) from api_err
+                    raise
+
+            container, ws_sock = await loop.run_in_executor(None, _create_container)
             ctx["container"] = container
+            if ws_sock is not None and hasattr(self, "active_ws_inputs"):
+                self.active_ws_inputs[task_id] = (container, ws_sock)
 
             if keep_warm > 0:
                 self.warm_pool[pool_key] = {
@@ -821,6 +1121,9 @@ fn(*args, **kwargs)
         function_name = task_data.get("function_name", "default")
         volumes_cfg = task_data.get("volumes", {})
         keep_warm = task_data.get("keep_warm", 0)
+        invocation = task_data.get("invocation")
+        if isinstance(invocation, dict) and invocation.get("mode") == "asgi_ws":
+            keep_warm = 0
         pool_key = f"{app_name}:{function_name}"
 
         print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
@@ -840,6 +1143,7 @@ fn(*args, **kwargs)
             workdir = ctx["workdir"]
             is_warm_execution = ctx["is_warm"]
             result_file = os.path.join(workdir, "result.pkl")
+            result_json_file = os.path.join(workdir, "result.json")
             if container:
                 self.active_tasks[task_id] = container
 
@@ -877,21 +1181,46 @@ fn(*args, **kwargs)
 
                 stream_gen = _stream_logs()
 
-            # Iterate stream lines and detect LLM Token Streaming yields
+            # Iterate stream lines and detect structured ASGI WS / Yield markers
             while True:
                 line = await loop.run_in_executor(None, lambda: next(stream_gen, None))
                 if line is None:
                     break
 
-                if "__OM_YIELD__" in line and "__OM_END__" in line:
+                if "__OM_ASGI_WS__" in line and "__OM_END__" in line:
+                    start_idx = line.find("__OM_ASGI_WS__") + len("__OM_ASGI_WS__")
+                    end_idx = line.find("__OM_END__", start_idx)
+                    if end_idx != -1:
+                        try:
+                            ev = json.loads(line[start_idx:end_idx])
+                            await ws.send(json.dumps({
+                                "type": "ASGI_WS_EVENT",
+                                "task_id": task_id,
+                                "event": ev,
+                            }))
+                        except Exception:
+                            pass
+                elif "__OM_YIELD__" in line and "__OM_END__" in line:
                     start_idx = line.find("__OM_YIELD__") + len("__OM_YIELD__")
-                    end_idx = line.find("__OM_END__")
-                    yield_b64 = line[start_idx:end_idx]
-                    await ws.send(json.dumps({
+                    end_idx = line.find("__OM_END__", start_idx)
+                    raw_section = line[start_idx:end_idx] if end_idx != -1 else line[start_idx:]
+                    data_json_val = None
+                    if "__OM_YIELD_JSON__" in raw_section:
+                        yield_b64, json_b64 = raw_section.split("__OM_YIELD_JSON__", 1)
+                        try:
+                            data_json_val = json.loads(base64.b64decode(json_b64).decode("utf-8"))
+                        except Exception:
+                            data_json_val = None
+                    else:
+                        yield_b64 = raw_section
+                    yield_payload = {
                         "type": "YIELD",
                         "task_id": task_id,
-                        "data_b64": yield_b64
-                    }))
+                        "data_b64": yield_b64,
+                    }
+                    if data_json_val is not None:
+                        yield_payload["data_json"] = data_json_val
+                    await ws.send(json.dumps(yield_payload))
                 else:
                     await ws.send(json.dumps({
                         "type": "LOG",
@@ -911,16 +1240,28 @@ fn(*args, **kwargs)
                 with open(result_file, "rb") as f:
                     result_bytes = f.read()
                 result_b64 = base64.b64encode(result_bytes).decode("utf-8")
+                result_json_str = None
+                if os.path.exists(result_json_file) and os.path.getsize(result_json_file) > 0:
+                    try:
+                        with open(result_json_file, "r") as jf:
+                            result_json_str = jf.read()
+                    except Exception:
+                        result_json_str = None
 
-                await ws.send(json.dumps({
+                complete_msg = {
                     "type": "TASK_COMPLETE",
                     "task_id": task_id,
                     "result_b64": result_b64
-                }))
+                }
+                if result_json_str is not None:
+                    complete_msg["result_json"] = result_json_str
+                await ws.send(json.dumps(complete_msg))
                 print(f"✔ [Task Completed] {task_id[:8]}")
 
                 if keep_warm > 0 and pool_key in self.warm_pool:
                     self.warm_pool[pool_key]["last_used"] = time.time()
+            elif task_id in getattr(self, "_canceled_tasks", set()):
+                print(f"🛑 [Task Canceled Cleanly] {task_id[:8]}")
             else:
                 dbg_ctx = None
                 err_msg = "Execution exited without writing result.pkl"
@@ -978,6 +1319,20 @@ fn(*args, **kwargs)
 
         finally:
             self.active_tasks.pop(task_id, None)
+            if hasattr(self, "active_ws_inputs"):
+                ws_in = self.active_ws_inputs.pop(task_id, None)
+                if ws_in:
+                    try:
+                        if isinstance(ws_in, tuple):
+                            _, s_close = ws_in
+                            if s_close:
+                                s_close.close()
+                        elif hasattr(ws_in, "close"):
+                            ws_in.close()
+                    except Exception:
+                        pass
+            if hasattr(self, "_canceled_tasks"):
+                self._canceled_tasks.discard(task_id)
             container = ctx.get("container") or container
             workdir = ctx.get("workdir") or workdir
             # Sync volumes up to S3
@@ -1004,11 +1359,7 @@ fn(*args, **kwargs)
         loop = asyncio.get_running_loop()
 
         try:
-            device_requests = []
-            if use_gpu and self.specs["gpus"]:
-                has_nvidia = any("nvidia" in g["name"].lower() for g in self.specs["gpus"])
-                if has_nvidia:
-                    device_requests = [docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])]
+            device_requests = self._build_gpu_device_requests(use_gpu, self.specs)
 
             def _spawn_shell():
                 c = self.docker_client.containers.run(
@@ -1252,23 +1603,52 @@ fn(*args, **kwargs)
                 "error": str(e),
             }))
 
+def _resolve_worker_cluster_token(server_url: str, cli_token: Optional[str]) -> str:
+    token = (cli_token or os.getenv("OPENMODAL_CLUSTER_TOKEN", "")).strip()
+    if token:
+        return token
+    host = (urlparse(server_url).hostname or "").lower()
+    if host in ("localhost", "127.0.0.1", "::1", "[::1]"):
+        dev_secrets = Path.home() / ".openmodal" / "dev-secrets.json"
+        if dev_secrets.exists():
+            try:
+                data = json.loads(dev_secrets.read_text())
+                if data.get("cluster_token"):
+                    return str(data["cluster_token"]).strip()
+            except Exception:
+                pass
+    raise SystemExit(
+        "❌ Missing worker cluster token.\n"
+        "Pass `--token <OPENMODAL_CLUSTER_TOKEN>` or set `OPENMODAL_CLUSTER_TOKEN` in your environment.\n"
+        "For local quickstart, start the control plane first so ~/.openmodal/dev-secrets.json is created."
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")
-    parser.add_argument("--server", default="http://localhost:8080", help="Control Plane URL")
-    parser.add_argument("--token", default=os.getenv("OPENMODAL_CLUSTER_TOKEN", "cluster-secret-token"), help="Cluster Join Token")
+    parser.add_argument("--server", default=os.getenv("OPENMODAL_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
+    parser.add_argument("--token", default="", help="Cluster Join Token (or set OPENMODAL_CLUSTER_TOKEN)")
     parser.add_argument("--id", default=None, help="Custom Worker ID")
     parser.add_argument("--max-containers", type=int, default=4, help="Maximum concurrent containers")
     parser.add_argument("--region", default="local", help="Worker geographic region (e.g. us-east, eu-west, local)")
     args = parser.parse_args()
 
-    worker = OpenModalWorker(
-        server_url=args.server,
-        token=args.token,
-        worker_id=args.id,
-        max_containers=args.max_containers,
-        region=args.region
-    )
-    asyncio.run(worker.run())
+    cluster_token = _resolve_worker_cluster_token(args.server, args.token)
+
+    try:
+        worker = OpenModalWorker(
+            server_url=args.server,
+            token=cluster_token,
+            worker_id=args.id,
+            max_containers=args.max_containers,
+            region=args.region
+        )
+        asyncio.run(worker.run())
+    except KeyboardInterrupt:
+        print("\n👋 OpenModal Worker shutting down gracefully.")
+    except RuntimeError as e:
+        raise SystemExit(f"❌ Worker startup failed: {e}")
+
 
 if __name__ == "__main__":
     main()

@@ -7,8 +7,16 @@ import time
 import json
 import urllib.request
 import openmodal
+from openmodal.config import config
 
 app = openmodal.App(name="lora-serving-app")
+
+
+@app.llm(model="meta-llama/Meta-Llama-3-8B-Instruct", engine="custom", gpu=False)
+def serve_base_llama(prompt: str, lora_adapter: str = None, lora_path: str = ""):
+    adapter_tag = lora_adapter or "base"
+    return f"[{adapter_tag} @ {lora_path or 'base'}] response for: {prompt}"
+
 
 # 1. Define Dynamic LoRA Adapters on top of base model
 @app.lora(base_model="meta-llama/Meta-Llama-3-8B-Instruct", adapter_name="finance-lora-v1", path="checkpoints/finance_adapter")
@@ -24,8 +32,8 @@ def main():
     print("⚡ OpenModal Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping")
     print("=" * 70)
 
-    base_url = "http://localhost:8080/v1"
-    api_key = "dev-secret-key"
+    base_url = f"{config.control_plane_url}/v1"
+    api_key = config.api_key
 
     # 1. Verify LoRA Adapters List Endpoint
     print("\n1. Querying registered LoRA adapters from control plane...")
@@ -56,7 +64,7 @@ def main():
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST"
     )
-    with urllib.request.urlopen(req_fin, timeout=10) as resp:
+    with urllib.request.urlopen(req_fin, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         content = res["choices"][0]["message"]["content"]
         print(f"✔ Finance LoRA Response: {content}")
@@ -78,7 +86,7 @@ def main():
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         method="POST"
     )
-    with urllib.request.urlopen(req_med, timeout=10) as resp:
+    with urllib.request.urlopen(req_med, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         content = res["choices"][0]["message"]["content"]
         print(f"✔ Medical LoRA Response: {content}")
@@ -99,7 +107,7 @@ def main():
         method="POST"
     )
     streamed = []
-    with urllib.request.urlopen(req_stream, timeout=10) as resp:
+    with urllib.request.urlopen(req_stream, timeout=30) as resp:
         for line in resp:
             line_str = line.decode("utf-8").strip()
             if not line_str.startswith("data:") or line_str.endswith("[DONE]"):

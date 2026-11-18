@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import time
 from ..database import Database
-from ..auth import verify_api_key
+from ..auth import verify_api_key, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/workflows", tags=["workflows"])
 
@@ -27,8 +27,13 @@ class WorkflowCompleteRequest(BaseModel):
 
 @router.post("")
 async def create_workflow(req: WorkflowCreateRequest, key_info: dict = Depends(verify_api_key)):
-    Database.save_workflow(req.dict())
-    return {"status": "created", "workflow_id": req.workflow_id}
+    existing = Database.get_workflow(req.workflow_id)
+    if existing:
+        enforce_org_ownership(existing.get("org_id"), key_info, "Workflow")
+    wf_data = req.dict()
+    wf_data["org_id"] = key_info.get("org_id", "default-org")
+    Database.save_workflow(wf_data)
+    return {"status": "created", "org_id": wf_data["org_id"], "workflow_id": req.workflow_id}
 
 @router.patch("/{workflow_id}/steps/{step_name}")
 async def update_step(
@@ -37,6 +42,10 @@ async def update_step(
     req: WorkflowStepUpdateRequest,
     key_info: dict = Depends(verify_api_key)
 ):
+    wf = Database.get_workflow(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    enforce_org_ownership(wf.get("org_id"), key_info, "Workflow")
     Database.update_workflow_step(
         workflow_id=workflow_id,
         step_name=step_name,
@@ -57,6 +66,7 @@ async def complete_workflow(
     wf = Database.get_workflow(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    enforce_org_ownership(wf.get("org_id"), key_info, "Workflow")
     wf["status"] = req.status
     wf["completed_at"] = req.completed_at
     Database.save_workflow(wf)
@@ -67,10 +77,15 @@ async def get_workflow(workflow_id: str, key_info: dict = Depends(verify_api_key
     wf = Database.get_workflow(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    enforce_org_ownership(wf.get("org_id"), key_info, "Workflow")
     return wf
 
 @router.post("/{workflow_id}/recover")
 async def recover_workflow(workflow_id: str, key_info: dict = Depends(verify_api_key)):
+    existing = Database.get_workflow(workflow_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    enforce_org_ownership(existing.get("org_id"), key_info, "Workflow")
     wf = Database.recover_workflow(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
@@ -78,4 +93,4 @@ async def recover_workflow(workflow_id: str, key_info: dict = Depends(verify_api
 
 @router.get("")
 async def list_workflows(limit: int = 50, key_info: dict = Depends(verify_api_key)):
-    return {"workflows": Database.list_workflows(limit=limit)}
+    return {"workflows": Database.list_workflows(limit=limit, org_id=key_info.get("org_id", "default-org"))}

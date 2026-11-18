@@ -36,13 +36,14 @@ spec:
             - "agent/worker.py"
             - "--server"
             - "http://{{ include "openmodal.fullname" . }}-control-plane:8080"
-            - "--token"
-            - "$(OPENMODAL_CLUSTER_TOKEN)"
             - "--region"
             - "k8s-cloud"
           env:
             - name: OPENMODAL_CLUSTER_TOKEN
-              value: "cluster-secret-token"
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "openmodal.authSecretName" . }}
+                  key: OPENMODAL_CLUSTER_TOKEN
           securityContext:
             privileged: true
           resources:

@@ -41,3 +41,25 @@ app.kubernetes.io/name: {{ include "openmodal.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/*
+Name of the Kubernetes Secret holding OPENMODAL_API_KEY and OPENMODAL_CLUSTER_TOKEN
+*/}}
+{{- define "openmodal.authSecretName" -}}
+{{- if .Values.auth.existingSecret -}}
+{{- .Values.auth.existingSecret -}}
+{{- else -}}
+{{- printf "%s-auth" (include "openmodal.fullname" .) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the PersistentVolumeClaim for control-plane SQLite storage
+*/}}
+{{- define "openmodal.pvcName" -}}
+{{- if .Values.controlPlane.persistence.existingClaim -}}
+{{- .Values.controlPlane.persistence.existingClaim -}}
+{{- else -}}
+{{- printf "%s-data" (include "openmodal.fullname" .) -}}
+{{- end -}}
+{{- end }}
+

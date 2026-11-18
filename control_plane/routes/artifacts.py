@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
 from ..database import Database
-from ..auth import verify_api_key, require_role
+from ..auth import verify_api_key, require_role, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
 
@@ -30,9 +30,14 @@ class ArtifactRegisterRequest(BaseModel):
 
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
-    Database.save_artifact(req.name, req.version, req.manifest, req.total_bytes)
+    existing = Database.get_artifact(req.name, req.version)
+    if existing:
+        enforce_org_ownership(existing.get("org_id"), auth, "Artifact")
+    org_id = auth.get("org_id", "default-org")
+    Database.save_artifact(req.name, req.version, req.manifest, req.total_bytes, org_id=org_id)
     return {
         "status": "REGISTERED",
+        "org_id": org_id,
         "name": req.name,
         "version": req.version,
         "total_bytes": req.total_bytes,
@@ -90,8 +95,9 @@ async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only")))
 @router.get("")
 @router.get("/list")
 async def list_artifacts(auth: dict = Depends(require_role("read_only"))):
+    org_id = auth.get("org_id", "default-org")
     return {
-        "artifacts": Database.list_artifacts()
+        "artifacts": Database.list_artifacts(org_id=org_id)
     }
 
 @router.get("/{name}")
@@ -99,6 +105,7 @@ async def get_artifact_details(name: str, auth: dict = Depends(require_role("rea
     art = Database.get_artifact(name, "latest")
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' not found")
+    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
     return art
 
 @router.get("/{name}/{version}")
@@ -106,9 +113,14 @@ async def get_artifact_version(name: str, version: str, auth: dict = Depends(req
     art = Database.get_artifact(name, version)
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")
+    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
     return art
 
 @router.delete("/{name}/{version}")
 async def delete_artifact_version(name: str, version: str, auth=Depends(verify_api_key)):
-    Database.delete_artifact(name, version)
+    art = Database.get_artifact(name, version)
+    if not art:
+        raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")
+    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
+    Database.delete_artifact(name, version, org_id=art.get("org_id"))
     return {"status": "DELETED", "name": name, "version": version}

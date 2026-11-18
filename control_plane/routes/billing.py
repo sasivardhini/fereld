@@ -6,15 +6,16 @@ import uuid
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
-from ..config import STRIPE_WEBHOOK_SECRET
+from .. import config
+from ..config import STRIPE_WEBHOOK_SECRET, is_loopback_host
 from ..database import Database
-from ..auth import verify_api_key
+from ..auth import verify_api_key, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 
 class TopupRequest(BaseModel):
     amount_usd: float = Field(gt=0.0, description="Amount in USD to add to wallet")
-    org_id: str = "default-org"
+    org_id: Optional[str] = None
     description: Optional[str] = "Manual Wallet Top-Up"
 
 class StripeWebhookEvent(BaseModel):
@@ -22,9 +23,11 @@ class StripeWebhookEvent(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
 
 @router.get("/wallet")
-async def get_wallet(org_id: str = "default-org", auth=Depends(verify_api_key)):
-    wallet = Database.get_wallet(org_id)
-    txs = Database.list_transactions(org_id, limit=10)
+async def get_wallet(org_id: Optional[str] = None, auth=Depends(verify_api_key)):
+    target_org = org_id or auth.get("org_id", "default-org")
+    enforce_org_ownership(target_org, auth, "Billing wallet")
+    wallet = Database.get_wallet(target_org)
+    txs = Database.list_transactions(target_org, limit=10)
     return {
         "status": "OK",
         "wallet": wallet,
@@ -33,19 +36,23 @@ async def get_wallet(org_id: str = "default-org", auth=Depends(verify_api_key)):
 
 @router.post("/topup")
 async def topup_wallet(req: TopupRequest, auth=Depends(verify_api_key)):
-    updated = Database.topup_wallet(req.org_id, req.amount_usd, description=req.description or "Top-Up")
+    target_org = req.org_id or auth.get("org_id", "default-org")
+    enforce_org_ownership(target_org, auth, "Billing wallet")
+    updated = Database.topup_wallet(target_org, req.amount_usd, description=req.description or "Top-Up")
     return {
         "status": "TOPPED_UP",
         "added_usd": req.amount_usd,
         "new_balance_usd": updated["balance_usd"],
-        "org_id": req.org_id
+        "org_id": target_org
     }
 
 @router.get("/transactions")
-async def list_transactions(org_id: str = "default-org", limit: int = 50, auth=Depends(verify_api_key)):
-    txs = Database.list_transactions(org_id, limit=limit)
+async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=Depends(verify_api_key)):
+    target_org = org_id or auth.get("org_id", "default-org")
+    enforce_org_ownership(target_org, auth, "Billing transactions")
+    txs = Database.list_transactions(target_org, limit=limit)
     return {
-        "org_id": org_id,
+        "org_id": target_org,
         "transactions": txs
     }
 
@@ -90,8 +97,14 @@ async def stripe_webhook(request: Request):
     Verifies Stripe-Signature HMAC when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured.
     """
     raw_body = await request.body()
-    if STRIPE_WEBHOOK_SECRET:
-        _verify_stripe_signature(raw_body, request.headers.get("Stripe-Signature", ""), STRIPE_WEBHOOK_SECRET)
+    webhook_secret = STRIPE_WEBHOOK_SECRET or getattr(config, "STRIPE_WEBHOOK_SECRET", "")
+    if webhook_secret:
+        _verify_stripe_signature(raw_body, request.headers.get("Stripe-Signature", ""), webhook_secret)
+    elif not is_loopback_host(getattr(config, "HOST", "127.0.0.1")):
+        raise HTTPException(
+            status_code=503,
+            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required when binding to a non-loopback host.",
+        )
 
     try:
         body = json.loads(raw_body.decode("utf-8"))

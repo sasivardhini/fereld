@@ -4,6 +4,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains
+from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE
 from .scheduler import scheduler
 from .autoscaler import autoscaler
 from .database import init_db, Database
@@ -11,26 +12,30 @@ from .state import state
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_startup_credentials(HOST)
     init_db()
-    orphaned = Database.mark_orphaned_tasks_failed()
-    if orphaned:
-        print(f"🧹 [Startup Recovery] Marked {orphaned} orphaned task(s) from previous run as FAILED")
-        state._load_from_db()
+    recovery = Database.prepare_startup_recovery()
+    state._load_from_db()
+    if recovery["requeued"] or recovery["failed"]:
+        print(
+            f"🔄 [Startup Recovery] Restored {recovery['requeued']} queued task(s) into dispatch queue; "
+            f"marked {recovery['failed']} exhausted/unrecoverable task(s) FAILED."
+        )
     scheduler.start()
     autoscaler.start()
-    banner = """
+    dev_note = ""
+    if is_loopback_host(HOST) and (not os.getenv("OPENMODAL_API_KEY") or not os.getenv("OPENMODAL_CLUSTER_TOKEN")):
+        dev_note = f"\n   [Local Dev Mode] Ephemeral loopback credentials stored in: {DEV_SECRETS_FILE}"
+    banner = f"""
     ╔════════════════════════════════════════════════════════════════════╗
     ║       ⚡ OpenModal Control Plane v1.6.0 - Online & Ready           ║
     ║                                                                    ║
-    ║   • Web Dashboard:    http://localhost:8080/dashboard              ║
-    ║   • API Documentation: http://localhost:8080/docs                   ║
-    ║   • OpenAI Gateway:   http://localhost:8080/v1/chat/completions    ║
-    ║   • Sandboxes API:    http://localhost:8080/v1/sandboxes           ║
-    ║   • LoRA Adapters:    http://localhost:8080/v1/lora                ║
-    ║   • Custom Domains:   http://localhost:8080/v1/domains             ║
-    ║   • Scale-to-Zero:    http://localhost:8080/web/{app}/{fn}        ║
-    ║   • Storage:          Persistent SQLite (openmodal.db)             ║
-    ╚════════════════════════════════════════════════════════════════════╝
+    ║   • Web Dashboard:    http://{HOST}:{PORT}/dashboard
+    ║   • API Documentation: http://{HOST}:{PORT}/docs
+    ║   • OpenAI Gateway:   http://{HOST}:{PORT}/v1/chat/completions
+    ║   • Scale-to-Zero:    http://{HOST}:{PORT}/web/{{app}}/{{fn}}
+    ║   • Storage:          Persistent SQLite ({os.getenv('OPENMODAL_DB_PATH', 'openmodal.db')})
+    ╚════════════════════════════════════════════════════════════════════╝{dev_note}
     """
     print(banner)
     try:
@@ -111,7 +116,8 @@ app.include_router(lora.router)
 app.include_router(domains.router)
 
 def start():
-    uvicorn.run("control_plane.main:app", host="0.0.0.0", port=8080, reload=False)
+    validate_startup_credentials(HOST)
+    uvicorn.run("control_plane.main:app", host=HOST, port=PORT, reload=False)
 
 if __name__ == "__main__":
     start()

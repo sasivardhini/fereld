@@ -9,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from ..database import Database
-from ..auth import verify_api_key
+from ..auth import verify_api_key, enforce_org_ownership
 
 router = APIRouter(tags=["domains"])
 
@@ -79,6 +79,11 @@ async def add_domain(req: DomainAddRequest, auth=Depends(verify_api_key)):
     if not clean_domain or "." not in clean_domain or not _DOMAIN_RE.match(clean_domain):
         raise HTTPException(status_code=400, detail="Invalid domain name format")
 
+    existing = Database.get_custom_domain(clean_domain)
+    if existing:
+        enforce_org_ownership(existing.get("org_id"), auth, "Domain")
+
+    org_id = auth.get("org_id", "default-org")
     cert_info = _issue_local_tls_cert(clean_domain, validity_days=90)
     rec = Database.add_custom_domain(
         domain=clean_domain,
@@ -89,6 +94,7 @@ async def add_domain(req: DomainAddRequest, auth=Depends(verify_api_key)):
         key_path=cert_info["key_path"],
         cert_fingerprint=cert_info["cert_fingerprint"],
         cert_expires_at=cert_info["cert_expires_at"],
+        org_id=org_id,
     )
     return {
         "status": "CONNECTED",
@@ -99,6 +105,9 @@ async def add_domain(req: DomainAddRequest, auth=Depends(verify_api_key)):
 @router.post("/v1/domains/{domain}/challenge")
 async def register_acme_challenge(domain: str, req: AcmeChallengeRequest, auth=Depends(verify_api_key)):
     clean_domain = domain.lower().strip()
+    existing = Database.get_custom_domain(clean_domain)
+    if existing:
+        enforce_org_ownership(existing.get("org_id"), auth, "Domain")
     token = req.token.strip()
     if not token or "/" in token or ".." in token:
         raise HTTPException(status_code=400, detail="Invalid ACME token")
@@ -113,6 +122,7 @@ async def renew_domain_cert(domain: str, auth=Depends(verify_api_key)):
     existing = Database.get_custom_domain(clean_domain)
     if not existing:
         raise HTTPException(status_code=404, detail="Domain not found")
+    enforce_org_ownership(existing.get("org_id"), auth, "Domain")
     cert_info = _issue_local_tls_cert(clean_domain, validity_days=90)
     rec = Database.add_custom_domain(
         domain=clean_domain,
@@ -123,6 +133,7 @@ async def renew_domain_cert(domain: str, auth=Depends(verify_api_key)):
         key_path=cert_info["key_path"],
         cert_fingerprint=cert_info["cert_fingerprint"],
         cert_expires_at=cert_info["cert_expires_at"],
+        org_id=existing.get("org_id") or auth.get("org_id", "default-org"),
     )
     return {"status": "RENEWED", "domain": rec}
 
@@ -133,6 +144,7 @@ async def get_domain_cert(domain: str, auth=Depends(verify_api_key)):
     existing = Database.get_custom_domain(clean_domain)
     if not existing:
         raise HTTPException(status_code=404, detail="Domain not found")
+    enforce_org_ownership(existing.get("org_id"), auth, "Domain")
     return {
         "domain": clean_domain,
         "ssl_status": existing.get("ssl_status"),
@@ -144,16 +156,21 @@ async def get_domain_cert(domain: str, auth=Depends(verify_api_key)):
 
 @router.get("/v1/domains")
 async def list_domains(app_name: Optional[str] = None, auth=Depends(verify_api_key)):
-    domains = Database.list_custom_domains(app_name=app_name)
+    domains = Database.list_custom_domains(app_name=app_name, org_id=auth.get("org_id", "default-org"))
     return {"domains": domains}
 
 
 @router.delete("/v1/domains/{domain}")
 async def delete_domain(domain: str, auth=Depends(verify_api_key)):
-    success = Database.delete_custom_domain(domain)
+    clean_domain = domain.lower().strip()
+    existing = Database.get_custom_domain(clean_domain)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Domain not found")
+    enforce_org_ownership(existing.get("org_id"), auth, "Domain")
+    success = Database.delete_custom_domain(clean_domain)
     if not success:
         raise HTTPException(status_code=404, detail="Domain not found")
-    return {"status": "DELETED", "domain": domain}
+    return {"status": "DELETED", "domain": clean_domain}
 
 
 # ACME HTTP-01 Automated TLS Challenge

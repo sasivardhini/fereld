@@ -6,15 +6,16 @@ import time
 import json
 import urllib.request
 import openmodal
+from openmodal.config import config
 
 def api_call(path: str, method: str = "GET", data: dict = None):
-    url = f"http://localhost:8080{path}"
+    url = f"{config.control_plane_url}{path}"
     body = json.dumps(data).encode("utf-8") if data else None
     req = urllib.request.Request(
         url,
         data=body,
         headers={
-            "Authorization": "Bearer dev-secret-key",
+            "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
             "User-Agent": "OpenModal-SDK"
         },

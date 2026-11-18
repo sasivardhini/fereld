@@ -1,7 +1,6 @@
 import asyncio
+import json
 import time
-import base64
-import cloudpickle
 from typing import Dict, List, Optional, Any, Union
 from fastapi import WebSocket
 from pydantic import BaseModel, Field
@@ -22,6 +21,7 @@ class WorkerInfo(BaseModel):
     last_heartbeat: float = Field(default_factory=time.time)
 
 class WebEndpointRecord(BaseModel):
+    org_id: str = "default-org"
     app_name: str
     function_name: str
     method: str = "POST"
@@ -34,12 +34,15 @@ class WebEndpointRecord(BaseModel):
     auth: bool = False
     is_asgi: bool = False
     stream: bool = False
+    invocation_meta: Dict[str, Any] = Field(default_factory=dict)
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0
 
 class TaskRecord(BaseModel):
     task_id: str
+    org_id: str = "default-org"
+    idempotency_key: Optional[str] = None
     app_name: str
     function_name: str
     image: str
@@ -52,21 +55,28 @@ class TaskRecord(BaseModel):
     retries_remaining: int = 0
     retry_backoff: float = 2.0
     retry_count: int = 0
+    max_worker_recoveries: int = 2
+    worker_recovery_count: int = 0
+    attempt_count: int = 1
     concurrency_limit: Optional[int] = None
     timeout: int = 300
     keep_warm: int = 0
     mounts: List[Dict[str, Any]] = Field(default_factory=list)
+    ports: List[int] = Field(default_factory=list)
     env: Dict[str, str] = Field(default_factory=dict)
+    secrets: List[Dict[str, Any]] = Field(default_factory=list)
     region: Optional[str] = None
     sandbox: str = "docker"  # 'docker' or 'microvm'
     payload_b64: Optional[str] = ""
-    status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED
+    invocation: Optional[Dict[str, Any]] = None
+    status: str = "QUEUED"  # QUEUED, RUNNING, COMPLETED, FAILED, CANCELED
     worker_id: Optional[str] = None
     created_at: float = Field(default_factory=time.time)
     started_at: Optional[float] = None
     completed_at: Optional[float] = None
     logs: List[str] = Field(default_factory=list)
     result_b64: Optional[str] = None
+    result_json: Optional[str] = None
     error: Optional[str] = None
     debug_context: Optional[Dict[str, Any]] = None
 
@@ -80,6 +90,7 @@ class SystemState:
         self.client_subscribers: Dict[str, List[WebSocket]] = {}
         self.task_wait_events: Dict[str, asyncio.Event] = {}
         self.task_yield_queues: Dict[str, asyncio.Queue] = {}
+        self.asgi_ws_out_queues: Dict[str, asyncio.Queue] = {}
         self.sandbox_wait_events: Dict[str, asyncio.Event] = {}
         self.sandbox_responses: Dict[str, Any] = {}
         self.debug_wait_events: Dict[str, asyncio.Event] = {}
@@ -121,11 +132,24 @@ class SystemState:
             self.sandbox_wait_events.pop(req_id, None)
 
     def _load_from_db(self):
-        """Restore past tasks and registered endpoints from SQLite."""
+        """Restore past tasks, recoverable QUEUED tasks, and registered endpoints from SQLite."""
         try:
-            db_tasks = Database.get_all_tasks(limit=100)
+            self.tasks.clear()
+            self.pending_queue.clear()
+            self.web_endpoints.clear()
+
+            db_tasks = Database.get_all_tasks(limit=250)
+            queued_to_restore = []
             for t in db_tasks:
-                self.tasks[t["task_id"]] = TaskRecord(**t)
+                rec = TaskRecord(**t)
+                self.tasks[rec.task_id] = rec
+                if rec.status == "QUEUED" and rec.payload_b64:
+                    queued_to_restore.append(rec)
+
+            queued_to_restore.sort(key=lambda r: r.created_at)
+            for rec in queued_to_restore:
+                if rec.task_id not in self.pending_queue:
+                    self.pending_queue.append(rec.task_id)
 
             db_endpoints = Database.load_endpoints()
             for ep in db_endpoints:
@@ -140,14 +164,105 @@ class SystemState:
             self.worker_sockets[info.worker_id] = ws
             gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
             print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
+        if self.pending_queue:
+            asyncio.create_task(self.dispatch_next_pending())
 
-    async def unregister_worker(self, worker_id: str):
+    def _recover_or_fail_worker_tasks_locked(self, worker_id: str, reason: str) -> tuple[bool, list[dict]]:
+        """
+        Re-queues or explicitly fails RUNNING tasks owned by a lost worker while holding self.lock.
+        Returns (should_dispatch_pending, fail_notifications_to_emit).
+        """
+        should_dispatch = False
+        fail_notifications = []
+
+        for task in self.tasks.values():
+            if task.status != "RUNNING" or task.worker_id != worker_id:
+                continue
+
+            if task.task_id in self.asgi_ws_out_queues:
+                try:
+                    self.asgi_ws_out_queues[task.task_id].put_nowait({
+                        "event": "close",
+                        "code": 1011,
+                        "reason": f"Worker disconnected ({reason})",
+                    })
+                except Exception:
+                    pass
+
+            has_payload = bool(task.payload_b64)
+            can_recover = (
+                has_payload
+                and (not task.invocation or task.invocation.get("mode") != "asgi_ws")
+                and task.worker_recovery_count < task.max_worker_recoveries
+            )
+            if can_recover:
+                task.worker_recovery_count += 1
+                task.attempt_count += 1
+                task.status = "QUEUED"
+                task.worker_id = None
+                task.started_at = None
+                rec_msg = (
+                    f"\n⚠️  [Recovery] Worker '{worker_id}' lost ({reason}). "
+                    f"Re-queuing task {task.task_id[:8]} (attempt {task.attempt_count}, "
+                    f"recovery {task.worker_recovery_count}/{task.max_worker_recoveries})...\n"
+                )
+                task.logs.append(rec_msg)
+                Database.save_task(task.dict())
+                if task.task_id not in self.pending_queue:
+                    self.pending_queue.append(task.task_id)
+                should_dispatch = True
+                print(f"🔄 [Task Re-routed] Task {task.task_id[:8]} re-queued after worker '{worker_id}' loss ({reason}).")
+            else:
+                err_msg = (
+                    f"Worker '{worker_id}' lost ({reason}); "
+                    f"bounded recovery attempts ({task.max_worker_recoveries}) exhausted"
+                    if has_payload
+                    else f"Worker '{worker_id}' lost ({reason}) and task cannot be recovered without payload"
+                )
+                task.status = "FAILED"
+                task.worker_id = None
+                task.completed_at = time.time()
+                task.error = err_msg
+                Database.save_task(task.dict())
+                Database.record_compute_telemetry(task.dict())
+                fail_notifications.append({"task": task, "error": err_msg})
+                print(f"❌ [Task Failed on Worker Loss] {task.task_id[:8]}: {err_msg}")
+
+        return should_dispatch, fail_notifications
+
+    async def _emit_terminal_failure(self, task: TaskRecord, error: str):
+        if task.task_id in self.task_wait_events:
+            self.task_wait_events[task.task_id].set()
+        if task.task_id in self.task_yield_queues:
+            self.task_yield_queues[task.task_id].put_nowait(None)
+        if task.task_id in self.asgi_ws_out_queues:
+            self.asgi_ws_out_queues[task.task_id].put_nowait({"event": "close", "code": 1011, "reason": error})
+
+        subscribers = self.client_subscribers.get(task.task_id, [])
+        for ws in list(subscribers):
+            try:
+                err_msg = {"type": "error", "error": error}
+                if task.debug_context:
+                    err_msg["debug_context"] = task.debug_context
+                await ws.send_json(err_msg)
+            except Exception:
+                pass
+
+    async def unregister_worker(self, worker_id: str, reason: str = "WebSocket disconnected"):
+        should_dispatch = False
+        fail_notifications = []
         async with self.lock:
             if worker_id in self.workers:
                 del self.workers[worker_id]
             if worker_id in self.worker_sockets:
                 del self.worker_sockets[worker_id]
             print(f"🔴 [Worker Disconnected] {worker_id}")
+            should_dispatch, fail_notifications = self._recover_or_fail_worker_tasks_locked(worker_id, reason)
+
+        for item in fail_notifications:
+            await self._emit_terminal_failure(item["task"], item["error"])
+        if should_dispatch:
+            await self.dispatch_next_pending()
 
     def find_available_worker(self, require_gpu: Union[bool, str, None] = False, require_region: Optional[str] = None) -> Optional[WorkerInfo]:
         """
@@ -190,9 +305,11 @@ class SystemState:
             self.workers[worker_id].last_heartbeat = time.time()
             self.workers[worker_id].ping_ms = ping_ms
 
-    async def check_evict_dead_workers(self, timeout_seconds: float = 35.0) -> List[str]:
+    async def check_evict_dead_workers(self, timeout_seconds: float = 90.0) -> List[str]:
         now = time.time()
         evicted = []
+        should_dispatch = False
+        fail_notifications = []
         async with self.lock:
             for wid, w in list(self.workers.items()):
                 if now - w.last_heartbeat > timeout_seconds:
@@ -205,17 +322,13 @@ class SystemState:
                             pass
                         del self.worker_sockets[wid]
                     del self.workers[wid]
+                    d, fails = self._recover_or_fail_worker_tasks_locked(wid, "heartbeat timeout")
+                    should_dispatch = should_dispatch or d
+                    fail_notifications.extend(fails)
 
-        # Reschedule any tasks that were running on the evicted workers
-        if evicted:
-            for task in self.tasks.values():
-                if task.status == "RUNNING" and task.worker_id in evicted:
-                    task.status = "QUEUED"
-                    task.worker_id = None
-                    Database.save_task(task.dict())
-                    print(f"🔄 [Task Re-routed] Task {task.task_id[:8]} re-queued due to worker eviction.")
-                    self.pending_queue.append(task.task_id)
-
+        for item in fail_notifications:
+            await self._emit_terminal_failure(item["task"], item["error"])
+        if should_dispatch:
             asyncio.create_task(self.dispatch_next_pending())
 
         return evicted
@@ -232,11 +345,13 @@ class SystemState:
         if not self.pending_queue:
             return
 
+        dispatched_payloads = []
         async with self.lock:
             for task_id in list(self.pending_queue):
                 task = self.tasks.get(task_id)
                 if not task or task.status != "QUEUED":
-                    self.pending_queue.remove(task_id)
+                    if task_id in self.pending_queue:
+                        self.pending_queue.remove(task_id)
                     continue
 
                 # Check per-function concurrency limit
@@ -255,7 +370,7 @@ class SystemState:
                     Database.save_task(task.dict())
 
                     ws = self.worker_sockets[worker.worker_id]
-                    asyncio.create_task(ws.send_json({
+                    msg = {
                         "type": "RUN_TASK",
                         "task_id": task.task_id,
                         "app_name": task.app_name,
@@ -269,12 +384,22 @@ class SystemState:
                         "timeout": task.timeout,
                         "keep_warm": task.keep_warm,
                         "mounts": task.mounts,
+                        "ports": task.ports,
                         "env": task.env,
                         "region": task.region,
                         "sandbox": task.sandbox,
-                        "payload_b64": task.payload_b64
-                    }))
+                        "payload_b64": task.payload_b64,
+                    }
+                    if task.invocation is not None:
+                        msg["invocation"] = task.invocation
+                    dispatched_payloads.append((task, worker, ws, msg))
                     print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {task_id[:8]} to worker {worker.worker_id}")
+
+        for task, worker, ws, msg in dispatched_payloads:
+            try:
+                await ws.send_json(msg)
+            except Exception as e:
+                await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}")
 
     async def broadcast_log(self, task_id: str, log_chunk: str):
         if task_id in self.tasks:
@@ -291,16 +416,18 @@ class SystemState:
         for ws in dead_subs:
             subscribers.remove(ws)
 
-    async def broadcast_yield(self, task_id: str, data_b64: str):
-        """Broadcasts yielded generator token directly to subscribers."""
+    async def broadcast_yield(self, task_id: str, data_b64: str, data_json: Optional[str] = None):
+        """Broadcasts yielded generator token directly to subscribers without unpickling on the control plane."""
         if task_id in self.task_yield_queues:
-            try:
-                import cloudpickle
-                chunk_bytes = base64.b64decode(data_b64)
-                chunk_val = cloudpickle.loads(chunk_bytes)
-                self.task_yield_queues[task_id].put_nowait(chunk_val)
-            except Exception:
-                self.task_yield_queues[task_id].put_nowait(data_b64)
+            parsed_val: Any = None
+            if data_json is not None:
+                try:
+                    parsed_val = json.loads(data_json)
+                except Exception:
+                    parsed_val = data_json
+            else:
+                parsed_val = data_b64
+            self.task_yield_queues[task_id].put_nowait(parsed_val)
 
         subscribers = self.client_subscribers.get(task_id, [])
         dead_subs = []
@@ -313,13 +440,15 @@ class SystemState:
         for ws in dead_subs:
             subscribers.remove(ws)
 
-    async def notify_task_complete(self, task_id: str, result_b64: str):
+    async def notify_task_complete(self, task_id: str, result_b64: str, result_json: Optional[str] = None):
         async with self.lock:
             if task_id in self.tasks:
                 task = self.tasks[task_id]
                 task.status = "COMPLETED"
                 task.completed_at = time.time()
                 task.result_b64 = result_b64
+                if result_json is not None:
+                    task.result_json = result_json
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
@@ -334,7 +463,7 @@ class SystemState:
             self.task_yield_queues[task_id].put_nowait(None)
 
         subscribers = self.client_subscribers.get(task_id, [])
-        for ws in subscribers:
+        for ws in list(subscribers):
             try:
                 await ws.send_json({"type": "done", "result_b64": result_b64})
             except Exception:
@@ -358,18 +487,21 @@ class SystemState:
             if task.retries_remaining > 0:
                 task.retries_remaining -= 1
                 task.retry_count += 1
+                task.attempt_count += 1
                 delay = task.retry_backoff ** (task.retry_count - 1)
                 retry_log = f"\n⚠️  [Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
                 print(f"🔄 [Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
                 task.status = "QUEUED"
                 task.worker_id = None
+                task.started_at = None
                 Database.save_task(task.dict())
 
                 asyncio.create_task(self.broadcast_log(task_id, retry_log))
 
                 async def _delayed_requeue(tid: str, wait_s: float):
                     await asyncio.sleep(wait_s)
-                    self.pending_queue.append(tid)
+                    if tid not in self.pending_queue:
+                        self.pending_queue.append(tid)
                     await self.dispatch_next_pending()
 
                 asyncio.create_task(_delayed_requeue(task_id, delay))
@@ -383,23 +515,7 @@ class SystemState:
             Database.save_task(task.dict())
             Database.record_compute_telemetry(task.dict())
 
-        # Trigger event for web endpoint waiter
-        if task_id in self.task_wait_events:
-            self.task_wait_events[task_id].set()
-
-        if task_id in self.task_yield_queues:
-            self.task_yield_queues[task_id].put_nowait(None)
-
-        subscribers = self.client_subscribers.get(task_id, [])
-        for ws in subscribers:
-            try:
-                err_msg = {"type": "error", "error": error}
-                if task.debug_context:
-                    err_msg["debug_context"] = task.debug_context
-                await ws.send_json(err_msg)
-            except Exception:
-                pass
-
+        await self._emit_terminal_failure(task, error)
         asyncio.create_task(self.dispatch_next_pending())
 
 state = SystemState()
