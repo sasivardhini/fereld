@@ -154,11 +154,14 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
+        fencing_token=1,
+        lease_owner=worker.worker_id,
         status="RUNNING",
         worker_id=worker.worker_id,
         started_at=time.time()
     )
     state.tasks[task_id] = task
+    Database.save_task(task.model_dump())
     worker.active_tasks += 1
 
     wait_event = asyncio.Event()

@@ -3,6 +3,7 @@ import time
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
 from ..auth import verify_cluster_token
+from ..durable_scheduler import DurableScheduler
 
 router = APIRouter()
 
@@ -57,6 +58,22 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
                 state.update_heartbeat(worker_id, ping_ms=ping_ms)
                 continue
 
+            elif msg_type in ("TASK_HEARTBEAT", "RENEW_LEASE"):
+                ok = DurableScheduler.renew_task_lease(
+                    task_id=task_id,
+                    worker_id=worker_id,
+                    attempt_id=data.get("attempt_id"),
+                    fencing_token=data.get("fencing_token"),
+                )
+                if not ok:
+                    await websocket.send_json({
+                        "type": "LEASE_REJECTED",
+                        "task_id": task_id,
+                        "attempt_id": data.get("attempt_id"),
+                        "fencing_token": data.get("fencing_token"),
+                    })
+                continue
+
             elif msg_type == "SHELL_OUTPUT":
                 session_id = data.get("session_id")
                 out_chunk = data.get("data", "")
@@ -68,21 +85,41 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
                         pass
 
             elif msg_type == "LOG":
+                t = state.tasks.get(task_id)
+                if t and ((t.lease_owner and t.lease_owner != worker_id) or (data.get("fencing_token") is not None and int(data.get("fencing_token")) != int(t.fencing_token or 0))):
+                    continue
                 log_chunk = data.get("data", "")
                 await state.broadcast_log(task_id, log_chunk)
 
             elif msg_type == "YIELD":
+                t = state.tasks.get(task_id)
+                if t and ((t.lease_owner and t.lease_owner != worker_id) or (data.get("fencing_token") is not None and int(data.get("fencing_token")) != int(t.fencing_token or 0))):
+                    continue
                 yield_b64 = data.get("data_b64", "")
                 await state.broadcast_yield(task_id, yield_b64, data_json=data.get("data_json"))
 
             elif msg_type == "TASK_COMPLETE":
                 result_b64 = data.get("result_b64", "")
-                await state.notify_task_complete(task_id, result_b64, result_json=data.get("result_json"))
+                await state.notify_task_complete(
+                    task_id,
+                    result_b64,
+                    result_json=data.get("result_json"),
+                    worker_id=worker_id,
+                    attempt_id=data.get("attempt_id"),
+                    fencing_token=data.get("fencing_token"),
+                )
 
             elif msg_type == "TASK_FAILED":
                 error_text = data.get("error", "Execution failed")
                 debug_ctx = data.get("debug_context")
-                await state.notify_task_failed(task_id, error_text, debug_context=debug_ctx)
+                await state.notify_task_failed(
+                    task_id,
+                    error_text,
+                    debug_context=debug_ctx,
+                    worker_id=worker_id,
+                    attempt_id=data.get("attempt_id"),
+                    fencing_token=data.get("fencing_token"),
+                )
 
             elif msg_type == "ASGI_WS_EVENT":
                 q = state.asgi_ws_out_queues.get(task_id)

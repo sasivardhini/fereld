@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Any, Union
 from fastapi import WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
+from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
 
 class WorkerInfo(BaseModel):
     worker_id: str
@@ -79,6 +80,16 @@ class TaskRecord(BaseModel):
     result_json: Optional[str] = None
     error: Optional[str] = None
     debug_context: Optional[Dict[str, Any]] = None
+    attempt_id: Optional[str] = None
+    fencing_token: int = 0
+    lease_owner: Optional[str] = None
+    lease_expires_at: Optional[float] = None
+    heartbeat_at: Optional[float] = None
+    next_retry_at: Optional[float] = None
+    priority: int = 0
+    deadline_at: Optional[float] = None
+    dead_lettered: bool = False
+    dead_letter_reason: Optional[str] = None
 
 class SystemState:
     def __init__(self):
@@ -138,7 +149,7 @@ class SystemState:
             self.pending_queue.clear()
             self.web_endpoints.clear()
 
-            db_tasks = Database.get_all_tasks(limit=250)
+            db_tasks = Database.get_all_tasks(limit=250, include_queued=True)
             queued_to_restore = []
             for t in db_tasks:
                 rec = TaskRecord(**t)
@@ -162,6 +173,16 @@ class SystemState:
         async with self.lock:
             self.workers[info.worker_id] = info
             self.worker_sockets[info.worker_id] = ws
+            DurableScheduler.upsert_worker_state(
+                worker_id=info.worker_id,
+                hostname=info.hostname,
+                region=info.region,
+                gpus=info.gpus,
+                cpu_count=info.cpu_count,
+                ram_gb=info.ram_gb,
+                max_containers=info.max_containers,
+                ping_ms=info.ping_ms,
+            )
             gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
             print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
         if self.pending_queue:
@@ -256,6 +277,7 @@ class SystemState:
                 del self.workers[worker_id]
             if worker_id in self.worker_sockets:
                 del self.worker_sockets[worker_id]
+            DurableScheduler.mark_worker_offline(worker_id)
             print(f"🔴 [Worker Disconnected] {worker_id}")
             should_dispatch, fail_notifications = self._recover_or_fail_worker_tasks_locked(worker_id, reason)
 
@@ -304,6 +326,8 @@ class SystemState:
         if worker_id in self.workers:
             self.workers[worker_id].last_heartbeat = time.time()
             self.workers[worker_id].ping_ms = ping_ms
+        DurableScheduler.update_worker_heartbeat(worker_id, ping_ms=ping_ms)
+        DurableScheduler.renew_worker_leases(worker_id)
 
     async def check_evict_dead_workers(self, timeout_seconds: float = 90.0) -> List[str]:
         now = time.time()
@@ -341,38 +365,54 @@ class SystemState:
         )
 
     async def dispatch_next_pending(self):
-        """Attempts to dispatch buffered queued tasks when worker capacity frees up."""
-        if not self.pending_queue:
-            return
-
+        """Attempts to atomically claim and dispatch queued tasks when worker capacity is available."""
         dispatched_payloads = []
         async with self.lock:
-            for task_id in list(self.pending_queue):
-                task = self.tasks.get(task_id)
-                if not task or task.status != "QUEUED":
-                    if task_id in self.pending_queue:
-                        self.pending_queue.remove(task_id)
-                    continue
+            # Sort workers by lowest active_tasks and lowest ping for balanced placement
+            workers_sorted = sorted(
+                [w for w in self.workers.values() if w.worker_id in self.worker_sockets and w.active_tasks < w.max_containers],
+                key=lambda x: (x.active_tasks, x.ping_ms),
+            )
+            for worker in workers_sorted:
+                while worker.active_tasks < worker.max_containers:
+                    claimed = DurableScheduler.claim_next_task_for_worker(
+                        worker_id=worker.worker_id,
+                        worker_gpus=worker.gpus,
+                        worker_region=worker.region,
+                        max_containers=worker.max_containers,
+                        cpu_count=worker.cpu_count,
+                        ram_gb=worker.ram_gb,
+                        lease_ttl=DEFAULT_LEASE_TTL_SECONDS,
+                    )
+                    if not claimed:
+                        break
+                    tid = claimed["task_id"]
+                    if tid in self.pending_queue:
+                        self.pending_queue.remove(tid)
 
-                # Check per-function concurrency limit
-                if task.concurrency_limit:
-                    running_cnt = self.get_active_function_count(task.app_name, task.function_name)
-                    if running_cnt >= task.concurrency_limit:
-                        continue  # Wait for an instance of this specific function to complete
+                    task = self.tasks.get(tid)
+                    if task:
+                        task.status = "RUNNING"
+                        task.worker_id = worker.worker_id
+                        task.lease_owner = worker.worker_id
+                        task.attempt_id = claimed.get("attempt_id")
+                        task.fencing_token = claimed.get("fencing_token", 1)
+                        task.attempt_count = claimed.get("attempt_count", 1)
+                        task.lease_expires_at = claimed.get("lease_expires_at")
+                        task.heartbeat_at = claimed.get("heartbeat_at")
+                        task.started_at = claimed.get("started_at")
+                    else:
+                        task = TaskRecord(**claimed)
+                        self.tasks[tid] = task
 
-                worker = self.find_available_worker(require_gpu=task.gpu, require_region=task.region)
-                if worker and worker.worker_id in self.worker_sockets:
-                    self.pending_queue.remove(task_id)
-                    task.status = "RUNNING"
-                    task.worker_id = worker.worker_id
-                    task.started_at = time.time()
                     worker.active_tasks += 1
-                    Database.save_task(task.dict())
-
                     ws = self.worker_sockets[worker.worker_id]
                     msg = {
                         "type": "RUN_TASK",
                         "task_id": task.task_id,
+                        "attempt_id": task.attempt_id,
+                        "fencing_token": task.fencing_token,
+                        "lease_ttl": DEFAULT_LEASE_TTL_SECONDS,
                         "app_name": task.app_name,
                         "function_name": task.function_name,
                         "image": task.image,
@@ -393,7 +433,7 @@ class SystemState:
                     if task.invocation is not None:
                         msg["invocation"] = task.invocation
                     dispatched_payloads.append((task, worker, ws, msg))
-                    print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {task_id[:8]} to worker {worker.worker_id}")
+                    print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {tid[:8]} to worker {worker.worker_id} (fence={task.fencing_token})")
 
         for task, worker, ws, msg in dispatched_payloads:
             try:
@@ -440,10 +480,32 @@ class SystemState:
         for ws in dead_subs:
             subscribers.remove(ws)
 
-    async def notify_task_complete(self, task_id: str, result_b64: str, result_json: Optional[str] = None):
+    async def notify_task_complete(
+        self,
+        task_id: str,
+        result_b64: str,
+        result_json: Optional[str] = None,
+        worker_id: Optional[str] = None,
+        attempt_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
+    ) -> bool:
         async with self.lock:
-            if task_id in self.tasks:
-                task = self.tasks[task_id]
+            task = self.tasks.get(task_id)
+            effective_worker = worker_id or (task.lease_owner if task else None) or (task.worker_id if task else None)
+            if effective_worker:
+                res = DurableScheduler.complete_task_attempt(
+                    task_id=task_id,
+                    worker_id=effective_worker,
+                    result_b64=result_b64,
+                    result_json=result_json,
+                    attempt_id=attempt_id,
+                    fencing_token=fencing_token,
+                )
+                if not res["accepted"]:
+                    print(f"🛡️ [Fenced Completion Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
+                    return False
+
+            if task:
                 task.status = "COMPLETED"
                 task.completed_at = time.time()
                 task.result_b64 = result_b64
@@ -452,7 +514,6 @@ class SystemState:
                 if task.worker_id and task.worker_id in self.workers:
                     self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
                     self.workers[task.worker_id].total_tasks_completed += 1
-                Database.save_task(task.model_dump())
                 Database.record_compute_telemetry(task.model_dump())
 
         # Trigger event for web endpoint waiter if any
@@ -470,52 +531,83 @@ class SystemState:
                 pass
 
         asyncio.create_task(self.dispatch_next_pending())
+        return True
 
-    async def notify_task_failed(self, task_id: str, error: str, debug_context: Optional[Dict[str, Any]] = None):
+    async def notify_task_failed(
+        self,
+        task_id: str,
+        error: str,
+        debug_context: Optional[Dict[str, Any]] = None,
+        worker_id: Optional[str] = None,
+        attempt_id: Optional[str] = None,
+        fencing_token: Optional[int] = None,
+    ) -> bool:
         task = self.tasks.get(task_id)
         if not task:
-            return
+            return False
 
         async with self.lock:
-            if task.worker_id and task.worker_id in self.workers:
-                self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+            effective_worker = worker_id or task.lease_owner or task.worker_id
+            if effective_worker:
+                res = DurableScheduler.fail_task_attempt(
+                    task_id=task_id,
+                    worker_id=effective_worker,
+                    error=error,
+                    debug_context=debug_context,
+                    attempt_id=attempt_id,
+                    fencing_token=fencing_token,
+                )
+                if not res["accepted"]:
+                    print(f"🛡️ [Fenced Failure Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
+                    return False
 
-            if debug_context:
-                task.debug_context = debug_context
+                if task.worker_id and task.worker_id in self.workers:
+                    self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
+                if debug_context:
+                    task.debug_context = debug_context
 
-            # Check if task has retries remaining
-            if task.retries_remaining > 0:
-                task.retries_remaining -= 1
-                task.retry_count += 1
-                task.attempt_count += 1
-                delay = task.retry_backoff ** (task.retry_count - 1)
-                retry_log = f"\n⚠️  [Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
-                print(f"🔄 [Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
-                task.status = "QUEUED"
-                task.worker_id = None
-                task.started_at = None
-                Database.save_task(task.dict())
+                updated = res.get("task") or {}
+                if res["action"] == "requeued":
+                    delay = float(res.get("delay_seconds") or 1.0)
+                    task.status = "QUEUED"
+                    task.worker_id = None
+                    task.lease_owner = None
+                    task.attempt_id = None
+                    task.started_at = None
+                    task.retries_remaining = updated.get("retries_remaining", max(0, task.retries_remaining - 1))
+                    task.retry_count = updated.get("retry_count", task.retry_count + 1)
+                    task.next_retry_at = updated.get("next_retry_at")
+                    retry_log = f"\n⚠️  [Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
+                    print(f"🔄 [Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
+                    asyncio.create_task(self.broadcast_log(task_id, retry_log))
 
-                asyncio.create_task(self.broadcast_log(task_id, retry_log))
+                    async def _delayed_requeue(tid: str, wait_s: float):
+                        await asyncio.sleep(wait_s)
+                        if tid not in self.pending_queue:
+                            self.pending_queue.append(tid)
+                        await self.dispatch_next_pending()
 
-                async def _delayed_requeue(tid: str, wait_s: float):
-                    await asyncio.sleep(wait_s)
-                    if tid not in self.pending_queue:
-                        self.pending_queue.append(tid)
-                    await self.dispatch_next_pending()
+                    asyncio.create_task(_delayed_requeue(task_id, delay))
+                    asyncio.create_task(self.dispatch_next_pending())
+                    return True
 
-                asyncio.create_task(_delayed_requeue(task_id, delay))
-                asyncio.create_task(self.dispatch_next_pending())
-                return
-
-            # No retries remaining: mark FAILED
-            task.status = "FAILED"
-            task.completed_at = time.time()
-            task.error = error
-            Database.save_task(task.dict())
-            Database.record_compute_telemetry(task.dict())
+                task.status = "FAILED"
+                task.completed_at = updated.get("completed_at") or time.time()
+                task.error = error
+                task.dead_lettered = True
+                task.dead_letter_reason = error
+                Database.record_compute_telemetry(task.model_dump())
+            else:
+                if debug_context:
+                    task.debug_context = debug_context
+                task.status = "FAILED"
+                task.completed_at = time.time()
+                task.error = error
+                Database.save_task(task.model_dump())
+                Database.record_compute_telemetry(task.model_dump())
 
         await self._emit_terminal_failure(task, error)
         asyncio.create_task(self.dispatch_next_pending())
+        return True
 
 state = SystemState()
