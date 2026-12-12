@@ -89,7 +89,7 @@ async def add_domain(req: DomainAddRequest, auth=Depends(verify_api_key)):
         domain=clean_domain,
         app_name=req.app_name,
         endpoint_name=req.endpoint_name,
-        ssl_status="ACTIVE",
+        ssl_status="SELF_SIGNED" if cert_info["cert_path"] and cert_info["key_path"] else "ERROR",
         cert_path=cert_info["cert_path"],
         key_path=cert_info["key_path"],
         cert_fingerprint=cert_info["cert_fingerprint"],
@@ -108,10 +108,14 @@ async def register_acme_challenge(domain: str, req: AcmeChallengeRequest, auth=D
     existing = Database.get_custom_domain(clean_domain)
     if existing:
         enforce_org_ownership(existing.get("org_id"), auth, "Domain")
+    if not existing:
+        raise HTTPException(status_code=404, detail="Domain not found")
     token = req.token.strip()
     if not token or "/" in token or ".." in token:
         raise HTTPException(status_code=400, detail="Invalid ACME token")
-    key_auth = req.key_authorization or f"{token}.openmodal-acme-signature-tls"
+    if not req.key_authorization:
+        raise HTTPException(status_code=400, detail="ACME key authorization is required")
+    key_auth = req.key_authorization
     saved = Database.save_acme_challenge(token=token, domain=clean_domain, key_authorization=key_auth)
     return {"status": "CHALLENGE_REGISTERED", "challenge": saved}
 
@@ -128,7 +132,7 @@ async def renew_domain_cert(domain: str, auth=Depends(verify_api_key)):
         domain=clean_domain,
         app_name=existing["app_name"],
         endpoint_name=existing["endpoint_name"],
-        ssl_status="ACTIVE",
+        ssl_status="SELF_SIGNED" if cert_info["cert_path"] and cert_info["key_path"] else "ERROR",
         cert_path=cert_info["cert_path"],
         key_path=cert_info["key_path"],
         cert_fingerprint=cert_info["cert_fingerprint"],
@@ -176,10 +180,9 @@ async def delete_domain(domain: str, auth=Depends(verify_api_key)):
 # ACME HTTP-01 Automated TLS Challenge
 @router.get("/.well-known/acme-challenge/{token}")
 async def acme_challenge(token: str):
-    """Responds to ACME HTTP-01 certificate validation challenges from DB store or deterministic fallback."""
+    """Responds only to explicitly registered ACME HTTP-01 challenges."""
     stored = Database.get_acme_challenge(token)
     if stored:
         return PlainTextResponse(stored["key_authorization"])
-    key_auth = f"{token}.openmodal-acme-signature-tls"
-    return PlainTextResponse(key_auth)
+    raise HTTPException(status_code=404, detail="Unknown ACME challenge")
 
