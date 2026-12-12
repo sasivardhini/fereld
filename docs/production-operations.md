@@ -56,4 +56,19 @@ The default database remains SQLite. To start a new single-control-plane install
 
 An unreachable or invalid PostgreSQL configuration fails instead of falling back to SQLite. Readiness checks the configured database, and the HA status reports the actual backend, not an active-active cluster.
 
-This is fresh-install persistence support. Existing SQLite deployments are not automatically migrated; changing the environment variable starts against a different database. Preserve the old database and application data. For PostgreSQL use pg_dump/pg_restore and test restoration on an isolated instance; the SQLite backup script must not be used for PostgreSQL. Ensure an appropriately scoped DB role owns its schema and use one control-plane process. This preview does not implement connection pooling, a distributed scheduler, fencing or automatic failover. The runtime still uses in-memory scheduling state and bounded at-least-once recovery. Do not point multiple control planes at the same database. The PostgreSQL-specific CI job exercises a disposable database and a separate real Docker execution database.
+Existing SQLite deployments are not automatically migrated; changing the environment variable alone starts against a different database. Use the offline migration procedure below. Preserve the old database and application data. For PostgreSQL use pg_dump/pg_restore and test restoration on an isolated instance; the SQLite backup script must not be used for PostgreSQL. Ensure an appropriately scoped DB role owns its schema and use one control-plane process. This preview does not implement connection pooling, a distributed scheduler, fencing or automatic failover. The runtime still uses in-memory scheduling state and bounded at-least-once recovery. Do not point multiple control planes at the same database. The PostgreSQL-specific CI job exercises a disposable database and a separate real Docker execution database.
+
+### Offline SQLite to PostgreSQL migration
+
+1. Stop submissions, drain running tasks, and stop the control plane and workers. Keep the target service stopped.
+2. Make a verified SQLite backup with the existing backup tool. If it uses an older schema, upgrade a copy using the current SQLite release before migration.
+3. Create a dedicated, empty PostgreSQL database/schema with a suitably scoped role and configure its URL securely in OPENMODAL_DATABASE_URL. Preserve the existing control-plane credentials.
+4. From the repository root, run:
+
+```sh
+python -m scripts.migrate_sqlite_to_postgres /secure/backups/openmodal.db --confirm-offline
+```
+
+The migration reads a consistent SQLite snapshot, checks integrity and schema, refuses a nonempty target, copies all known tables in foreign-key order in one transaction, checks row counts and advances identity sequences. A failure rolls back the target transaction. It will refuse incompatible schemas, orphan foreign keys, or unknown tables rather than silently discarding data. It does not modify the source. Backups and migrated rows include secrets; protect access to both.
+
+Verify credentials, queue state, artifacts and application endpoints in an isolated environment before switching clients. External artifacts, local worker volumes, certificate files and application databases are not copied. Restore/copy them separately. Rollback means stopping the new installation and restoring the old SQLite snapshot; any writes after the cutover will not be automatically replicated back to SQLite.
