@@ -4,6 +4,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains
+from .routes import health
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE
 from .scheduler import scheduler
 from .autoscaler import autoscaler
@@ -92,6 +93,7 @@ app.add_middleware(
 )
 
 # Include routes
+app.include_router(health.router)
 app.include_router(dashboard.router)
 app.include_router(workers.router)
 app.include_router(tasks.router)
