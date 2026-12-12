@@ -28,7 +28,8 @@ echo "::add-mask::$OPENMODAL_API_KEY"
 echo "::add-mask::$OPENMODAL_CLUSTER_TOKEN"
 export PYTHONPATH=.
 docker info >/dev/null
-docker pull python:3.10-slim
+export OPENMODAL_SMOKE_IMAGE="$(python -c 'import sys; print(f"python:{sys.version_info.major}.{sys.version_info.minor}-slim")')"
+docker pull "$OPENMODAL_SMOKE_IMAGE"
 python -m uvicorn control_plane.main:app --host "$OPENMODAL_HOST" --port "$OPENMODAL_PORT" >"$work/control-plane.log" 2>&1 &
 cp_pid=$!
 python - <<'PY'
@@ -64,9 +65,10 @@ else:
     raise RuntimeError("Worker did not register")
 PY
 timeout 120s python - <<'PY'
+import os
 import openmodal
 app = openmodal.App("ci-real-docker")
-@app.function(image="python:3.10-slim", region="ci-smoke", timeout=60)
+@app.function(image=os.environ["OPENMODAL_SMOKE_IMAGE"], region="ci-smoke", timeout=60)
 def compute(value):
     import os
     return {"answer": value * value, "container": os.path.exists("/.dockerenv")}
