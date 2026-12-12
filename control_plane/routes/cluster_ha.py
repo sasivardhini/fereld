@@ -10,7 +10,7 @@ from ..auth import verify_api_key, require_role
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
 CURRENT_NODE_ID = os.getenv("OPENMODAL_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
-DB_BACKEND = "sqlite" if not os.getenv("OPENMODAL_DATABASE_URL") else "postgres"
+DB_BACKEND = "sqlite"  # The active database driver is SQLite.
 
 # Auto-register this control plane instance as leader or follower
 try:
@@ -35,7 +35,8 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
     nodes = Database.list_ha_nodes(ttl_seconds=15.0)
     leader = next((n for n in nodes if n["role"] == "LEADER" and n["is_active"] == 1), None)
     return {
-        "status": "HEALTHY",
+        "status": "SINGLE_CONTROL_PLANE",
+        "automatic_failover": False,
         "backend": DB_BACKEND,
         "lease_ttl_seconds": 15.0,
         "current_node_id": CURRENT_NODE_ID,
@@ -46,7 +47,9 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
     }
 
 @router.post("/heartbeat")
-async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(verify_api_key)):
+async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required")
     Database.register_ha_node(req.node_id, req.host, req.port, req.role)
     return {
         "status": "ACK",
@@ -55,7 +58,9 @@ async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(verify_api_key)
     }
 
 @router.post("/elect")
-async def elect_leader(req: ElectLeaderRequest, auth=Depends(verify_api_key)):
+async def elect_leader(req: ElectLeaderRequest, auth=Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required")
     Database.elect_ha_leader(req.node_id)
     return {
         "status": "ELECTED",

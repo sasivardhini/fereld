@@ -123,8 +123,8 @@ def verify_cluster_token(token: Optional[str]) -> bool:
 
 
 def enforce_org_ownership(resource_org_id: Optional[str], auth: dict, resource_name: str = "Resource") -> None:
-    """Enforces organization-scoped ownership on tenant resources. Admin role has superuser override."""
-    if (auth or {}).get("role") == "admin":
+    """Enforces organization-scoped ownership on tenant resources. Only the configured root administrator has a cross-organization override."""
+    if (auth or {}).get("is_root_admin") is True:
         return
     caller_org = (auth or {}).get("org_id") or "default-org"
     owner_org = resource_org_id or "default-org"
