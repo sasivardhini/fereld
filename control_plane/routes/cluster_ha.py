@@ -5,12 +5,12 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from ..database import Database
+from ..config import database_backend
 from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
 CURRENT_NODE_ID = os.getenv("OPENMODAL_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
-DB_BACKEND = "sqlite"  # The active database driver is SQLite.
 
 # Auto-register this control plane instance as leader or follower
 try:
@@ -37,7 +37,7 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
     return {
         "status": "SINGLE_CONTROL_PLANE",
         "automatic_failover": False,
-        "backend": DB_BACKEND,
+        "backend": database_backend(),
         "lease_ttl_seconds": 15.0,
         "current_node_id": CURRENT_NODE_ID,
         "is_leader": leader["node_id"] == CURRENT_NODE_ID if leader else False,

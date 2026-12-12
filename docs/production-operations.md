@@ -1,11 +1,11 @@
 # Production operations (trusted teams)
 
-OpenModal 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL, real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
+OpenModal 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL is an opt-in persistence backend; real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
 
 ## Health checks
 
 - GET /health/live: process liveness.
-- GET /health/ready: verifies the SQLite connection and tasks table; returns HTTP 503 if unavailable.
+- GET /health/ready: verifies the configured database connection and tasks table; returns HTTP 503 if unavailable.
 - Neither probe verifies worker capacity, GPU health, or availability of every downstream service.
 
 ## Consistent database backups
@@ -49,3 +49,30 @@ Before calling the platform production-ready, validate security boundaries, end-
 The database now stores a one-way SHA-256 digest of each API key rather than the replayable key itself. Newly generated keys are high-entropy random values, returned only at creation. Existing keys are migrated during database initialization and keep working without changing client configuration. Key listings no longer display token fragments. Root credentials are authenticated against current configuration, not a stale database record.
 
 Before upgrading, take a restricted, encrypted backup and test the migration on a copy. Older releases cannot authenticate hashed tenant keys; do not roll back the application alone without a compatible database restoration. Previous backups, SQLite free pages and WAL files may still contain historical plaintext keys; rotate credentials if exposure is suspected and follow your organization's storage-retention procedures. This migration is not full database encryption or secret-manager integration.
+
+## PostgreSQL persistence (preview)
+
+The default database remains SQLite. To start a new single-control-plane installation using PostgreSQL 17, install the control-plane requirements, create an empty database and dedicated database account, then configure the service environment with OPENMODAL_DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DB. Use a securely stored credential and TLS with certificate verification for remote PostgreSQL connections; never commit the connection string. Schema initialization is transactional and uses PostgreSQL advisory locks to serialize schema changes, wallet writes, queue pops and volume claims. Runtime SQL uses bound parameters and explicit conflict handling. PostgreSQL uses 64-bit integers and double precision for the shared schema's SQLite numeric fields.
+
+An unreachable or invalid PostgreSQL configuration fails instead of falling back to SQLite. Readiness checks the configured database, and the HA status reports the actual backend, not an active-active cluster.
+
+Existing SQLite deployments are not automatically migrated; changing the environment variable alone starts against a different database. Use the offline migration procedure below. Preserve the old database and application data. For PostgreSQL use pg_dump/pg_restore and test restoration on an isolated instance; the SQLite backup script must not be used for PostgreSQL. Ensure an appropriately scoped DB role owns its schema and use one control-plane process. This preview does not implement connection pooling, a distributed scheduler, fencing or automatic failover. The runtime still uses in-memory scheduling state and bounded at-least-once recovery. Do not point multiple control planes at the same database. The PostgreSQL-specific CI job exercises a disposable database and a separate real Docker execution database.
+
+### Offline SQLite to PostgreSQL migration
+
+1. Stop submissions, drain running tasks, and stop the control plane and workers. Keep the target service stopped.
+2. Make a verified SQLite backup with the existing backup tool. If it uses an older schema, upgrade a copy using the current SQLite release before migration.
+3. Create a dedicated, empty PostgreSQL database/schema with a suitably scoped role and configure its URL securely in OPENMODAL_DATABASE_URL. Preserve the existing control-plane credentials.
+4. From the repository root, run:
+
+```sh
+python -m scripts.migrate_sqlite_to_postgres /secure/backups/openmodal.db --confirm-offline
+```
+
+The migration reads a consistent SQLite snapshot, checks integrity and schema, refuses a nonempty target, copies all known tables in foreign-key order in one transaction, checks row counts and advances identity sequences. A failure rolls back the target transaction. It will refuse incompatible schemas, orphan foreign keys, or unknown tables rather than silently discarding data. It does not modify the source. Backups and migrated rows include secrets; protect access to both.
+
+Verify credentials, queue state, artifacts and application endpoints in an isolated environment before switching clients. External artifacts, local worker volumes, certificate files and application databases are not copied. Restore/copy them separately. Rollback means stopping the new installation and restoring the old SQLite snapshot; any writes after the cutover will not be automatically replicated back to SQLite.
+
+### Python serialization compatibility
+
+Serialized Python functions require a compatible Python interpreter in the client and task container. In particular, Python 3.11 function code cannot generally be deserialized by Python 3.10. Select an image with the same Python minor version as the submitting SDK, such as python:3.11-slim for a Python 3.11 client. This limitation does not apply to ordinary shell commands executed in a sandbox. The runtime smoke test selects its Python image to match the client and is not a claim of cross-version serialization compatibility.
