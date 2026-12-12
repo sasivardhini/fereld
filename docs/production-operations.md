@@ -1,0 +1,45 @@
+# Production operations (trusted teams)
+
+OpenModal 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL, real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
+
+## Health checks
+
+- GET /health/live: process liveness.
+- GET /health/ready: verifies the SQLite connection and tasks table; returns HTTP 503 if unavailable.
+- Neither probe verifies worker capacity, GPU health, or availability of every downstream service.
+
+## Consistent database backups
+
+Run from the repository root on the machine that owns the database:
+
+```sh
+python scripts/backup_sqlite.py /path/to/openmodal.db /secure/backups/openmodal-2026-12-12.db
+```
+
+Use a unique destination name on each invocation. The script takes a SQLite online backup, checks integrity and refuses to overwrite an existing file. Store copies off-host, encrypted, with restricted access. The database contains sensitive information.
+
+Back up worker volumes, artifacts and secrets configuration separately. Test restoration on an isolated instance before relying on these backups. Stop the control plane before replacing its database; preserve the old database and its sidecars as a unit and restore into a fresh directory without stale WAL files. Point OPENMODAL_DB_PATH to the restored database (unset OPENMODAL_DATABASE_URL if set). Restart and check readiness and task recovery. Do not allow two control planes to schedule from the same restored state.
+
+## Public HTTPS via an external reverse proxy
+
+For a trusted team with a DNS name and a reachable Linux host, run the control plane on loopback with explicit strong API and worker credentials. Use a separately installed Caddy instance to terminate TLS; example Caddyfile:
+
+```caddyfile
+compute.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Replace the hostname with your own DNS name, point DNS at the proxy, allow inbound TCP 80/443, and restrict direct access to port 8080. Caddy can obtain a public certificate when its ACME prerequisites are satisfied. WebSocket connections are proxied as well. Configure workers and SDK clients with the HTTPS control-plane URL; test task dispatch, streaming and reconnects before deployment.
+
+This is an external TLS deployment recipe, not automatic certificate issuance for arbitrary application domains. Do not use unrestricted on-demand TLS or expose the control plane to untrusted users. Review forwarded header trust and firewall rules.
+
+## Billing and capacity
+
+Manual wallet credits are root-admin only. Usage debits with a task ID are idempotent per organization and conflicting repeated amounts are rejected. Automatic Stripe credits remain disabled pending server-side payment ownership binding and verified reconciliation. Existing balances and floating-point ledger storage are retained; these are not a financial-grade accounting system.
+
+Only real joined workers provide capacity. Setting a cloud provider name alone does not enable provisioning.
+
+## Release gates
+
+Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.
