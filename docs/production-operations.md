@@ -72,3 +72,7 @@ python -m scripts.migrate_sqlite_to_postgres /secure/backups/openmodal.db --conf
 The migration reads a consistent SQLite snapshot, checks integrity and schema, refuses a nonempty target, copies all known tables in foreign-key order in one transaction, checks row counts and advances identity sequences. A failure rolls back the target transaction. It will refuse incompatible schemas, orphan foreign keys, or unknown tables rather than silently discarding data. It does not modify the source. Backups and migrated rows include secrets; protect access to both.
 
 Verify credentials, queue state, artifacts and application endpoints in an isolated environment before switching clients. External artifacts, local worker volumes, certificate files and application databases are not copied. Restore/copy them separately. Rollback means stopping the new installation and restoring the old SQLite snapshot; any writes after the cutover will not be automatically replicated back to SQLite.
+
+### Python serialization compatibility
+
+Serialized Python functions require a compatible Python interpreter in the client and task container. In particular, Python 3.11 function code cannot generally be deserialized by Python 3.10. Select an image with the same Python minor version as the submitting SDK, such as python:3.11-slim for a Python 3.11 client. This limitation does not apply to ordinary shell commands executed in a sandbox. The runtime smoke test selects its Python image to match the client and is not a claim of cross-version serialization compatibility.
