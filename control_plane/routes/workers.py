@@ -50,6 +50,12 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             data = json.loads(data_raw)
             msg_type = data.get("type")
             task_id = data.get("task_id")
+            if state.worker_sockets.get(worker_id) is not websocket:
+                return
+            if msg_type in ("LOG", "YIELD", "TASK_COMPLETE", "TASK_FAILED", "ASGI_WS_EVENT"):
+                task = state.tasks.get(task_id)
+                if not task or task.status != "RUNNING" or task.worker_id != worker_id:
+                    continue
 
             if msg_type == "HEARTBEAT":
                 sent_ts = data.get("timestamp")
@@ -77,12 +83,12 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
 
             elif msg_type == "TASK_COMPLETE":
                 result_b64 = data.get("result_b64", "")
-                await state.notify_task_complete(task_id, result_b64, result_json=data.get("result_json"))
+                await state.notify_task_complete(task_id, result_b64, result_json=data.get("result_json"), source_worker=worker_id)
 
             elif msg_type == "TASK_FAILED":
                 error_text = data.get("error", "Execution failed")
                 debug_ctx = data.get("debug_context")
-                await state.notify_task_failed(task_id, error_text, debug_context=debug_ctx)
+                await state.notify_task_failed(task_id, error_text, debug_context=debug_ctx, source_worker=worker_id)
 
             elif msg_type == "ASGI_WS_EVENT":
                 q = state.asgi_ws_out_queues.get(task_id)
@@ -100,12 +106,12 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
                     state.set_debug_response(req_id, data)
 
     except WebSocketDisconnect:
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id, reason="WebSocket disconnected")
     except Exception as e:
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id, reason=f"worker stream error: {e}")
         print(f"Worker socket exception: {e}")
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id)
 

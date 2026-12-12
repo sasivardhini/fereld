@@ -364,6 +364,8 @@ def init_db():
     """)
 
     migrations = [
+        ("tasks", "region", "TEXT"),
+        ("tasks", "sandbox", "TEXT DEFAULT 'docker'"),
         ("tasks", "debug_context", "TEXT"),
         ("tasks", "org_id", "TEXT DEFAULT 'default-org'"),
         ("tasks", "idempotency_key", "TEXT"),
@@ -506,8 +508,8 @@ class Database:
             volumes, mounts_json, ports_json, env_json, secrets_json, payload_b64, invocation_json,
             gpu, timeout, keep_warm, cpu, memory, retries, retry_count, retries_remaining, retry_backoff,
             concurrency_limit, max_worker_recoveries, worker_recovery_count, attempt_count,
-            status, worker_id, created_at, started_at, completed_at, logs, result_b64, result_json, error, debug_context
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, worker_id, created_at, started_at, completed_at, logs, result_b64, result_json, error, debug_context, region, sandbox
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             task["task_id"],
             task.get("org_id") or "default-org",
@@ -545,7 +547,9 @@ class Database:
             task.get("result_b64"),
             task.get("result_json"),
             task.get("error"),
-            json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None
+            json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None,
+            task.get("region"),
+            task.get("sandbox") or "docker",
         ))
         conn.commit()
         conn.close()
@@ -577,6 +581,8 @@ class Database:
             "secrets": _jload("secrets_json", []),
             "payload_b64": r["payload_b64"] if "payload_b64" in keys else None,
             "invocation": _jload("invocation_json", None),
+            "region": r["region"] if "region" in keys else None,
+            "sandbox": (r["sandbox"] or "docker") if "sandbox" in keys else "docker",
             "gpu": Database._decode_gpu_val(r["gpu"]),
             "timeout": r["timeout"],
             "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
@@ -614,6 +620,13 @@ class Database:
         tasks = [Database._hydrate_task_row(r) for r in rows]
         conn.close()
         return tasks
+
+    @staticmethod
+    def get_active_tasks() -> List[dict]:
+        from contextlib import closing
+        with closing(get_db()) as conn:
+            rows = conn.execute("SELECT * FROM tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY created_at ASC, task_id ASC").fetchall()
+            return [Database._hydrate_task_row(row) for row in rows]
 
     @staticmethod
     def get_task_by_idempotency_key(org_id: str, idempotency_key: str) -> Optional[dict]:
@@ -674,7 +687,7 @@ class Database:
             # Interrupted RUNNING task: apply bounded recovery budget
             rec_count = int(t.get("worker_recovery_count") or 0)
             max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
-            if rec_count < max_rec:
+            if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
                 cursor.execute(
                     "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, started_at = NULL, "
                     "worker_recovery_count = ?, attempt_count = ?, "
@@ -686,7 +699,7 @@ class Database:
                 cursor.execute(
                     "UPDATE tasks SET status = 'FAILED', worker_id = NULL, completed_at = ?, "
                     "error = ? WHERE task_id = ?",
-                    (now, f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})", t["task_id"]),
+                    (now, ("Control plane restarted during a non-resumable WebSocket invocation" if (t.get("invocation") or {}).get("mode") == "asgi_ws" else f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})"), t["task_id"]),
                 )
                 failed += 1
 
