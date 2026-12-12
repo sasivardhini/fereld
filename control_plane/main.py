@@ -41,6 +41,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        from .ha_coordinator import HACoordinator
+        HACoordinator.set_draining(True)
+        HACoordinator.release_lease("scheduler_leader")
         autoscaler.stop()
         scheduler.stop()
 

@@ -6,6 +6,7 @@ from fastapi import WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
 from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
+from .ha_coordinator import HACoordinator
 
 class WorkerInfo(BaseModel):
     worker_id: str
@@ -183,6 +184,7 @@ class SystemState:
                 max_containers=info.max_containers,
                 ping_ms=info.ping_ms,
             )
+            HACoordinator.set_worker_owner_node(info.worker_id)
             gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
             print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
         if self.pending_queue:
@@ -440,6 +442,21 @@ class SystemState:
                 await ws.send_json(msg)
             except Exception as e:
                 await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}")
+
+    async def send_to_worker(self, worker_id: str, payload: dict) -> bool:
+        """Sends a command to a worker locally or routes it across control-plane replicas."""
+        ws = self.worker_sockets.get(worker_id)
+        if ws:
+            try:
+                await ws.send_json(payload)
+                return True
+            except Exception:
+                return False
+        owner_node = HACoordinator.get_worker_owner_node(worker_id)
+        if owner_node and owner_node != HACoordinator.get_node_id():
+            HACoordinator.enqueue_replica_message(owner_node, worker_id, payload)
+            return True
+        return False
 
     async def broadcast_log(self, task_id: str, log_chunk: str):
         if task_id in self.tasks:

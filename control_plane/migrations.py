@@ -589,10 +589,83 @@ def _migration_0003_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP TABLE IF EXISTS backup_history")
 
 
+def _migration_0004_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+
+    # 1. Real scheduler leadership lease table (prevents split-brain scheduling)
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS scheduler_leases (
+            lease_name TEXT PRIMARY KEY,
+            holder_id TEXT NOT NULL,
+            fencing_token BIGINT NOT NULL DEFAULT 1,
+            acquired_at {real_t} NOT NULL,
+            expires_at {real_t} NOT NULL
+        )
+        """
+    )
+
+    # 2. Cross-replica worker message routing table
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS replica_messages (
+            id {auto_pk},
+            target_node_id TEXT NOT NULL,
+            worker_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            created_at {real_t} NOT NULL,
+            delivered_at {real_t}
+        )
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_replica_messages_target ON replica_messages (target_node_id, status, id ASC)"
+    )
+
+    # 3. Track which control-plane replica owns each worker socket & draining state
+    _ensure_column(conn, cur, "workers_state", "control_plane_node_id", "TEXT", None)
+    _ensure_column(conn, cur, "ha_cluster_nodes", "draining", "INTEGER NOT NULL DEFAULT 0", None)
+
+    # 4. Fix cross-tenant namespace collision on artifacts: PRIMARY KEY (org_id, name, version)
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS artifacts_v2 (
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            manifest TEXT,
+            total_bytes BIGINT,
+            created_at {real_t},
+            PRIMARY KEY (org_id, name, version)
+        )
+        """
+    )
+    cur.execute(
+        """
+        INSERT INTO artifacts_v2 (org_id, name, version, manifest, total_bytes, created_at)
+        SELECT COALESCE(org_id, 'default-org'), name, version, manifest, total_bytes, created_at
+        FROM artifacts
+        WHERE 1=1
+        ON CONFLICT (org_id, name, version) DO NOTHING
+        """
+    )
+    cur.execute("DROP TABLE artifacts")
+    cur.execute("ALTER TABLE artifacts_v2 RENAME TO artifacts")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_org_name ON artifacts (org_id, name, version)")
+
+
+def _migration_0004_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS replica_messages")
+    cur.execute("DROP TABLE IF EXISTS scheduler_leases")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
     Migration(version=3, name="0003_tenant_isolation_and_indexes", up=_migration_0003_up, down=_migration_0003_down),
+    Migration(version=4, name="0004_ha_leases_cross_replica_and_tenant_keys", up=_migration_0004_up, down=_migration_0004_down),
 ]
 
 

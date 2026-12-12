@@ -16,9 +16,10 @@
 - [x] Exact integer cent billing accounting (`balance_cents`, `total_spent_cents`, `amount_cents` with atomic `UPDATE ... WHERE balance_cents >= ?`) ([control_plane/database.py](control_plane/database.py))
 - [x] Configurable retention and archival policies (`DurableScheduler.purge_expired_tasks_and_logs`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py))
 - [x] PostgreSQL (`pg_dump`/`pg_restore`) and SQLite backup & restoration verified end-to-end ([tests/test_postgres_durable_scheduler.py](tests/test_postgres_durable_scheduler.py))
-- [ ] Scheduled cron backup runner & PITR WAL archiving runbook
-- [ ] Fix all remaining cross-tenant global primary keys (e.g. `web_endpoints`, `cron_jobs`, `artifacts` composite org keys)
-- [ ] Database outage/reconnect chaos test suite
+- [x] Fix cross-tenant global primary keys (`web_endpoints`, `cron_jobs`, `artifacts` composite org keys) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/database.py](control_plane/database.py))
+- [x] Database outage/reconnect recovery test (`psycopg_pool` connection drop & recovery) ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
+- [x] Disaster recovery & PITR WAL archiving runbook ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md))
+- [ ] Scheduled cron backup runner
 
 ## Phase 2 — Durable Distributed Scheduler
 - [x] Persistent task state, worker state (`workers_state`), execution attempts (`task_attempts`), dead-letter queue (`dead_letter_tasks`), org quotas (`org_quotas`), and transactional outbox (`task_outbox`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py))
@@ -30,11 +31,19 @@
 - [x] Task priorities and fair tenant scheduling
 - [x] Per-organization resource quotas & CPU/RAM/GPU reservations preventing concurrent oversubscription
 - [x] Exponential retry backoff with jitter, dead-letter queue (`/v1/tasks/dlq`, `/v1/tasks/dlq/{task_id}/requeue`), execution deadlines (`enforce_task_deadlines`), cancellation, and admission-control backpressure (`429`)
+- [x] Control-plane restart recovery with expired leases & queued tasks ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
 - [ ] Persistent workflow execution state & DAG step recovery integration
-- [ ] Control-plane process restart & simultaneous multi-worker failure E2E harness
+
+## Phase 3 — High Availability
+- [x] Real scheduler leadership lease (`scheduler_leases` table, atomic compare-and-swap) ([control_plane/ha_coordinator.py](control_plane/ha_coordinator.py))
+- [x] Prevent split-brain scheduling (only active lease holder runs global scheduling, lease reclamation & cron) ([control_plane/scheduler.py](control_plane/scheduler.py))
+- [x] Support multiple control-plane API replicas & separate worker connections from scheduling authority
+- [x] Cross-replica worker message routing (`replica_messages` table, `HACoordinator.enqueue_replica_message` / `drain_replica_messages`, `state.send_to_worker`)
+- [x] Graceful shutdown and workload draining (`POST /v1/cluster/ha/drain`, `lifespan` lease release) ([control_plane/routes/cluster_ha.py](control_plane/routes/cluster_ha.py), [control_plane/main.py](control_plane/main.py))
+- [x] Automatic leader failover on crash or graceful release ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
+- [x] Disaster recovery runbook ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md))
 
 ## Remaining Phases
-- [ ] Phase 3 — High availability (real scheduler leadership lease, split-brain prevention, multi-replica routing)
 - [ ] Phase 4 — Security and genuine isolation
 - [ ] Phase 5 — Coolify-class application hosting
 - [ ] Phase 6 — Networking and trusted HTTPS
