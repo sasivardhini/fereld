@@ -134,7 +134,7 @@ async def create_task(
 
     async with state.lock:
         if req.concurrency_limit:
-            running_cnt = state.get_active_function_count(req.app_name, req.function_name)
+            running_cnt = state.get_active_function_count(req.app_name, req.function_name, org_id)
             if running_cnt >= req.concurrency_limit:
                 task = _build_task(status="QUEUED")
                 state.tasks[task_id] = task
