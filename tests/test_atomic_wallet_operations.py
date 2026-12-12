@@ -96,8 +96,8 @@ class OperationsBoundaryTests(unittest.TestCase):
             autoscaler.AutoscalerConfigRequest(max_cloud_workers=-1)
 
     def test_unsupported_database_url_fails_closed(self):
-        with patch.object(config, "DATABASE_URL", "postgresql://localhost/openmodal"):
-            with self.assertRaisesRegex(RuntimeError, "SQLite only"):
+        with patch.object(config, "DATABASE_URL", "mysql://localhost/openmodal"):
+            with self.assertRaisesRegex(RuntimeError, "Unsupported OPENMODAL_DATABASE_URL"):
                 config.validate_startup_credentials("127.0.0.1")
 
     def test_invalid_topup_rejected_at_api_boundary(self):
