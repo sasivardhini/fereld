@@ -74,11 +74,11 @@ async def list_cron_jobs(auth: dict = Depends(require_role("read_only"))):
 
 @router.delete("/{app_name}/{function_name}")
 async def delete_cron_job(app_name: str, function_name: str, auth: dict = Depends(verify_api_key)):
-    job_key = f"{app_name}/{function_name}"
-    existing = Database.get_cron_job(job_key)
+    caller_org = auth.get("org_id", "default-org")
+    existing = Database.get_cron_job(f"{caller_org}/{app_name}/{function_name}") or Database.get_cron_job(f"{app_name}/{function_name}")
     if not existing:
         raise HTTPException(status_code=404, detail="Cron job not found")
     enforce_org_ownership(existing.get("org_id"), auth, "Cron job")
-    Database.delete_cron_job(job_key)
-    return {"status": "DELETED", "job_key": job_key}
+    Database.delete_cron_job(existing["job_key"])
+    return {"status": "DELETED", "job_key": existing["job_key"]}
 

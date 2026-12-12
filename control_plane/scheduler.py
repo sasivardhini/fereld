@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Set
 from .database import Database
 from .durable_scheduler import DurableScheduler
+from .ha_coordinator import HACoordinator
 from .state import state, TaskRecord
 
 _MONTH_NAMES = {
@@ -142,6 +143,10 @@ class CronScheduler:
 
     def stop(self):
         self.is_running = False
+        try:
+            HACoordinator.release_lease("scheduler_leader")
+        except Exception:
+            pass
         if self.task:
             self.task.cancel()
 
@@ -167,10 +172,28 @@ class CronScheduler:
         while self.is_running:
             try:
                 now = time.time()
-                # 1. Evict any dead workers with heartbeat timeouts (grace period for container image builds)
+                # 0. Deliver any cross-replica worker messages targeted at this control-plane node
+                for msg in HACoordinator.drain_replica_messages():
+                    ws = state.worker_sockets.get(msg["worker_id"])
+                    if ws:
+                        try:
+                            await ws.send_json(msg["payload"])
+                        except Exception:
+                            pass
+
+                # 1. Evict locally connected dead workers
                 await state.check_evict_dead_workers(timeout_seconds=90.0)
 
-                # 1b. Reclaim expired durable task leases and enforce execution deadlines
+                # 2. Acquire/renew scheduler leadership lease (only leader runs global scheduling & cron)
+                if HACoordinator.is_draining():
+                    await asyncio.sleep(2)
+                    continue
+                lease = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", ttl_seconds=15.0, now=now)
+                if not lease["is_leader"]:
+                    await asyncio.sleep(2)
+                    continue
+
+                # 2b. Reclaim expired durable task leases and enforce execution deadlines
                 reclaimed = DurableScheduler.reclaim_expired_leases(now=now)
                 for rt in reclaimed.get("requeued", []):
                     tid = rt["task_id"]

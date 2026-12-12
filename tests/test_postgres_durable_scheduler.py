@@ -31,16 +31,17 @@ class _DurableSchedulerTestMixin:
 
     def test_migrations_status_and_rollback(self):
         status = get_schema_status()
-        self.assertEqual(status["current_version"], 3)
+        self.assertEqual(status["current_version"], status["latest_version"])
         self.assertTrue(status["compatible"])
         self.assertEqual(status["pending"], [])
 
-        # Rollback v3 and re-apply cleanly
-        self.assertTrue(rollback_migration(3))
-        self.assertEqual(get_schema_status()["current_version"], 2)
+        # Rollback latest migration and re-apply cleanly
+        latest = status["latest_version"]
+        self.assertTrue(rollback_migration(latest))
+        self.assertEqual(get_schema_status()["current_version"], latest - 1)
         res = run_migrations()
-        self.assertEqual(res["current_version"], 3)
-        self.assertIn("0003_tenant_isolation_and_indexes", res["applied"])
+        self.assertEqual(res["current_version"], latest)
+        self.assertEqual(len(res["applied"]), 1)
 
     def test_exact_cent_billing_and_concurrency(self):
         org = f"org-bill-{uuid.uuid4().hex[:6]}"

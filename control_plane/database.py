@@ -412,6 +412,7 @@ class Database:
     def save_endpoint(ep: dict):
         conn = get_db()
         cursor = conn.cursor()
+        org = ep.get("org_id") or "default-org"
         cursor.execute("""
         INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
@@ -435,8 +436,8 @@ class Database:
             registered_at = EXCLUDED.registered_at,
             total_invocations = EXCLUDED.total_invocations
         """, (
-            f"{ep['app_name']}/{ep['function_name']}",
-            ep.get("org_id") or "default-org",
+            f"{org}/{ep['app_name']}/{ep['function_name']}",
+            org,
             ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
             json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
@@ -590,6 +591,7 @@ class Database:
     def save_cron_job(job: dict):
         conn = get_db()
         cursor = conn.cursor()
+        org = job.get("org_id") or "default-org"
         cursor.execute("""
         INSERT INTO cron_jobs (
             job_key, org_id, app_name, function_name, schedule_type, schedule_expr,
@@ -613,7 +615,7 @@ class Database:
             total_runs = EXCLUDED.total_runs,
             is_active = EXCLUDED.is_active
         """, (
-            f"{job['app_name']}/{job['function_name']}", job.get("org_id") or "default-org",
+            f"{org}/{job['app_name']}/{job['function_name']}", org,
             job["app_name"], job["function_name"],
             job["schedule_type"], job["schedule_expr"], job["image"], json.dumps(job.get("image_recipe")),
             json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0, job.get("timeout", 300),
@@ -662,6 +664,11 @@ class Database:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM cron_jobs WHERE job_key = ?", (job_key,))
         r = cursor.fetchone()
+        if not r and "/" in job_key:
+            parts = job_key.split("/", 2)
+            if len(parts) == 2:
+                cursor.execute("SELECT * FROM cron_jobs WHERE app_name = ? AND function_name = ? LIMIT 1", (parts[0], parts[1]))
+                r = cursor.fetchone()
         conn.close()
         if not r:
             return None
@@ -1121,14 +1128,13 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT INTO artifacts (name, version, org_id, manifest, total_bytes, created_at)
+        INSERT INTO artifacts (org_id, name, version, manifest, total_bytes, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (name, version) DO UPDATE SET
-            org_id = EXCLUDED.org_id,
+        ON CONFLICT (org_id, name, version) DO UPDATE SET
             manifest = EXCLUDED.manifest,
             total_bytes = EXCLUDED.total_bytes,
             created_at = EXCLUDED.created_at
-        """, (name, version, org_id or "default-org", json.dumps(manifest), total_bytes, time.time()))
+        """, (org_id or "default-org", name, version, json.dumps(manifest), total_bytes, time.time()))
         conn.commit()
         conn.close()
 
