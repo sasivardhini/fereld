@@ -1,9 +1,18 @@
 import sqlite3
+import hashlib
+import hmac
+import re
 import json
 import time
 import os
 from typing import Dict, List, Optional, Any
 from . import config
+
+def _api_key_digest(token: str) -> str:
+    # Generated tokens have high entropy; an indexed one-way SHA-256 digest
+    # avoids retaining replayable credentials or requiring a second secret.
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
 
 def get_db():
     conn = sqlite3.connect(str(config.DB_PATH), timeout=30.0, check_same_thread=False)
@@ -449,6 +458,14 @@ def init_db():
 
     # Seed Default Organization & Root Admin Key if not present (strip stale placeholder defaults)
     cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
+    # Existing installations retain their token values at the client, while
+    # the database representation is migrated in place exactly once.
+    for row in cursor.execute("SELECT key_id, token FROM api_keys").fetchall():
+        stored = row["token"]
+        if not stored:
+            cursor.execute("DELETE FROM api_keys WHERE key_id = ?", (row["key_id"],))
+        elif not re.fullmatch(r"sha256:[0-9a-f]{64}", stored):
+            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = ?", (_api_key_digest(stored), row["key_id"]))
     cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
     if cursor.fetchone()["cnt"] == 0:
         cursor.execute("INSERT OR IGNORE INTO organizations VALUES (?, ?, ?)", ("default-org", "Default Organization", time.time()))
@@ -456,9 +473,9 @@ def init_db():
     if config.ADMIN_API_KEY and config.ADMIN_API_KEY not in config.INSECURE_DEFAULT_KEYS:
         cursor.execute("SELECT key_id FROM api_keys WHERE key_id = 'key-root'")
         if cursor.fetchone():
-            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = 'key-root'", (config.ADMIN_API_KEY,))
+            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = 'key-root'", (_api_key_digest(config.ADMIN_API_KEY),))
         else:
-            cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", config.ADMIN_API_KEY, "admin", time.time()))
+            cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", _api_key_digest(config.ADMIN_API_KEY), "admin", time.time()))
 
     # Seed Default Organization Wallet with $50.00 Credit
     cursor.execute("SELECT COUNT(*) as cnt FROM billing_wallets WHERE org_id = 'default-org'")
@@ -1100,7 +1117,7 @@ class Database:
         cursor.execute("""
         INSERT INTO api_keys (key_id, org_id, name, token, role, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        """, (key_id, org_id, name, token, role, now))
+        """, (key_id, org_id, name, _api_key_digest(token), role, now))
         conn.commit()
         conn.close()
         return {
@@ -1122,8 +1139,7 @@ class Database:
             cursor.execute("SELECT key_id, org_id, name, token, role, created_at FROM api_keys ORDER BY created_at ASC")
         rows = []
         for r in cursor.fetchall():
-            tok = r["token"]
-            masked = tok[:7] + "..." + tok[-4:] if len(tok) > 12 else "***"
+            masked = "***"  # Raw tokens are returned only on creation.
             rows.append({
                 "key_id": r["key_id"],
                 "org_id": r["org_id"],
@@ -1139,7 +1155,7 @@ class Database:
     def revoke_api_key(key_id: str) -> bool:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM api_keys WHERE key_id = ? OR token = ?", (key_id, key_id))
+        cursor.execute("DELETE FROM api_keys WHERE key_id != 'key-root' AND (key_id = ? OR token = ?)", (key_id, _api_key_digest(key_id)))
         affected = cursor.rowcount > 0
         conn.commit()
         conn.close()
@@ -1150,11 +1166,11 @@ class Database:
         if not token:
             return None
         admin_key = config.ADMIN_API_KEY or ""
-        if admin_key and token == admin_key:
+        if admin_key and hmac.compare_digest(token.encode("utf-8"), admin_key.encode("utf-8")):
             return {"key_id": "key-root", "org_id": "default-org", "name": "root-admin", "role": "admin"}
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT key_id, org_id, name, role FROM api_keys WHERE token = ?", (token,))
+        cursor.execute("SELECT key_id, org_id, name, role FROM api_keys WHERE token = ? AND key_id != 'key-root'", (_api_key_digest(token),))
         row = cursor.fetchone()
         conn.close()
         if row:
