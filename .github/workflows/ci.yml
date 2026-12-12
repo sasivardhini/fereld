@@ -195,8 +195,15 @@ jobs:
         env:
           OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_test
         run: python -m unittest tests.test_postgresql -v
+      - name: Create separate runtime database
+        run: |
+          python - <<'PY'
+          import psycopg
+          with psycopg.connect("postgresql://openmodal:ci-only-password@127.0.0.1:5432/postgres", autocommit=True) as conn:
+              conn.execute("CREATE DATABASE openmodal_runtime")
+          PY
       - name: Verify SDK and Docker execution with PostgreSQL
         env:
-          OPENMODAL_DATABASE_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_test
+          OPENMODAL_DATABASE_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_runtime
           OPENMODAL_TEST_POSTGRES: "1"
         run: bash scripts/ci_runtime_smoke.sh
