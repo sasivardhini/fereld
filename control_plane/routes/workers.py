@@ -32,7 +32,8 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             cpu_count=handshake.get("cpu_count", 1),
             ram_gb=handshake.get("ram_gb", 1.0),
             max_containers=handshake.get("max_containers", 4),
-            region=handshake.get("region", "local")
+            region=handshake.get("region", "local"),
+            sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
         await state.register_worker(worker_info, websocket)
 
