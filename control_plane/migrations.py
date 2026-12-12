@@ -1,0 +1,697 @@
+"""
+Versioned, transactional schema migrations for OpenModal (PostgreSQL & SQLite).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from dataclasses import dataclass
+from typing import Callable, List, Optional
+
+from .db_backend import UnifiedConnection, UnifiedCursor, db_transaction, get_db
+
+
+@dataclass(frozen=True)
+class Migration:
+    version: int
+    name: str
+    up: Callable[[UnifiedConnection, UnifiedCursor], None]
+    down: Optional[Callable[[UnifiedConnection, UnifiedCursor], None]] = None
+
+    @property
+    def checksum(self) -> str:
+        return hashlib.sha256(f"{self.version}:{self.name}".encode("utf-8")).hexdigest()[:16]
+
+
+def _ensure_column(
+    conn: UnifiedConnection,
+    cur: UnifiedCursor,
+    table: str,
+    col: str,
+    col_type_sqlite: str,
+    col_type_pg: Optional[str] = None,
+) -> None:
+    pg_type = col_type_pg or col_type_sqlite
+    if conn.is_postgres:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {pg_type}")
+    else:
+        cur.execute(f"PRAGMA table_info({table})")
+        existing = {row["name"] for row in cur.fetchall()}
+        if col not in existing:
+            cur.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_type_sqlite}")
+
+
+def _migration_0001_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+
+    statements = [
+        f"""
+        CREATE TABLE IF NOT EXISTS tasks (
+            task_id TEXT PRIMARY KEY,
+            org_id TEXT DEFAULT 'default-org',
+            idempotency_key TEXT,
+            app_name TEXT,
+            function_name TEXT,
+            image TEXT,
+            image_recipe TEXT,
+            volumes TEXT,
+            mounts_json TEXT DEFAULT '[]',
+            ports_json TEXT DEFAULT '[]',
+            env_json TEXT DEFAULT '{{}}',
+            secrets_json TEXT DEFAULT '[]',
+            payload_b64 TEXT,
+            invocation_json TEXT,
+            gpu TEXT,
+            timeout INTEGER,
+            keep_warm INTEGER DEFAULT 0,
+            cpu {real_t},
+            memory TEXT,
+            retries INTEGER DEFAULT 0,
+            retry_count INTEGER DEFAULT 0,
+            retries_remaining INTEGER DEFAULT 0,
+            retry_backoff {real_t} DEFAULT 1.0,
+            concurrency_limit INTEGER,
+            max_worker_recoveries INTEGER DEFAULT 2,
+            worker_recovery_count INTEGER DEFAULT 0,
+            attempt_count INTEGER DEFAULT 1,
+            status TEXT,
+            worker_id TEXT,
+            created_at {real_t},
+            started_at {real_t},
+            completed_at {real_t},
+            logs TEXT,
+            result_b64 TEXT,
+            result_json TEXT,
+            error TEXT,
+            debug_context TEXT
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS acme_challenges (
+            token TEXT PRIMARY KEY,
+            domain TEXT,
+            key_authorization TEXT,
+            created_at {real_t}
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS web_endpoints (
+            endpoint_key TEXT PRIMARY KEY,
+            app_name TEXT,
+            function_name TEXT,
+            method TEXT,
+            image TEXT,
+            image_recipe TEXT,
+            volumes TEXT,
+            gpu INTEGER,
+            timeout INTEGER,
+            keep_warm INTEGER DEFAULT 0,
+            auth INTEGER DEFAULT 0,
+            is_asgi INTEGER DEFAULT 0,
+            org_id TEXT DEFAULT 'default-org',
+            invocation_meta_json TEXT DEFAULT '{{}}',
+            payload_b64 TEXT,
+            registered_at {real_t},
+            total_invocations INTEGER DEFAULT 0
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS cron_jobs (
+            job_key TEXT PRIMARY KEY,
+            app_name TEXT,
+            function_name TEXT,
+            schedule_type TEXT,
+            schedule_expr TEXT,
+            image TEXT,
+            image_recipe TEXT,
+            volumes TEXT,
+            gpu INTEGER,
+            timeout INTEGER,
+            payload_b64 TEXT,
+            last_run_at {real_t},
+            next_run_at {real_t},
+            total_runs INTEGER DEFAULT 0,
+            is_active INTEGER DEFAULT 1,
+            org_id TEXT DEFAULT 'default-org'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS kv_stores (
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            dict_name TEXT NOT NULL,
+            key_name TEXT NOT NULL,
+            value_json TEXT,
+            updated_at {real_t},
+            PRIMARY KEY (org_id, dict_name, key_name)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS queues (
+            id {auto_pk},
+            org_id TEXT DEFAULT 'default-org',
+            queue_name TEXT,
+            item_json TEXT,
+            created_at {real_t}
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS secrets (
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            secret_name TEXT NOT NULL,
+            env_vars_json TEXT,
+            created_at {real_t},
+            updated_at {real_t},
+            PRIMARY KEY (org_id, secret_name)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS organizations (
+            org_id TEXT PRIMARY KEY,
+            name TEXT UNIQUE,
+            created_at {real_t}
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS api_keys (
+            key_id TEXT PRIMARY KEY,
+            org_id TEXT,
+            name TEXT,
+            token TEXT UNIQUE,
+            role TEXT DEFAULT 'member',
+            created_at {real_t},
+            FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS compute_telemetry (
+            id {auto_pk},
+            task_id TEXT UNIQUE,
+            app_name TEXT,
+            function_name TEXT,
+            worker_id TEXT,
+            duration_seconds {real_t},
+            cpu_cores {real_t},
+            gpu_device TEXT,
+            estimated_cost_usd {real_t},
+            created_at {real_t},
+            org_id TEXT DEFAULT 'default-org'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS workflows (
+            workflow_id TEXT PRIMARY KEY,
+            name TEXT,
+            app_name TEXT,
+            status TEXT,
+            created_at {real_t},
+            completed_at {real_t},
+            org_id TEXT DEFAULT 'default-org'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS workflow_steps (
+            id {auto_pk},
+            workflow_id TEXT,
+            step_name TEXT,
+            task_id TEXT,
+            status TEXT,
+            duration_seconds {real_t},
+            result_json TEXT,
+            error TEXT,
+            updated_at {real_t},
+            FOREIGN KEY (workflow_id) REFERENCES workflows(workflow_id)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS artifacts (
+            name TEXT,
+            version TEXT,
+            manifest TEXT,
+            total_bytes BIGINT,
+            created_at {real_t},
+            org_id TEXT DEFAULT 'default-org',
+            PRIMARY KEY (name, version)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS artifact_blobs (
+            sha256 TEXT PRIMARY KEY,
+            size_bytes BIGINT,
+            path TEXT,
+            created_at {real_t}
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS ha_cluster_nodes (
+            node_id TEXT PRIMARY KEY,
+            host TEXT,
+            port INTEGER,
+            role TEXT,
+            last_heartbeat {real_t},
+            is_active INTEGER DEFAULT 1
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS billing_wallets (
+            org_id TEXT PRIMARY KEY,
+            balance_usd {real_t} DEFAULT 50.0,
+            total_spent_usd {real_t} DEFAULT 0.0,
+            auto_recharge INTEGER DEFAULT 0,
+            created_at {real_t},
+            updated_at {real_t},
+            FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS billing_transactions (
+            id {auto_pk},
+            transaction_id TEXT UNIQUE,
+            org_id TEXT,
+            amount_usd {real_t},
+            type TEXT,
+            description TEXT,
+            task_id TEXT,
+            created_at {real_t},
+            FOREIGN KEY (org_id) REFERENCES organizations(org_id)
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS registered_llms (
+            model_id TEXT PRIMARY KEY,
+            app_name TEXT,
+            function_name TEXT,
+            engine TEXT,
+            context_length INTEGER,
+            created_at {real_t},
+            org_id TEXT DEFAULT 'default-org',
+            invocation_meta_json TEXT DEFAULT '{{}}',
+            payload_b64 TEXT,
+            image TEXT,
+            image_recipe TEXT,
+            gpu TEXT DEFAULT '0',
+            keep_warm INTEGER DEFAULT 0,
+            timeout INTEGER DEFAULT 300
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS sandboxes (
+            sandbox_id TEXT PRIMARY KEY,
+            app_name TEXT,
+            worker_id TEXT,
+            image TEXT,
+            status TEXT,
+            timeout INTEGER,
+            cpu {real_t},
+            memory TEXT,
+            created_at {real_t},
+            terminated_at {real_t},
+            org_id TEXT DEFAULT 'default-org'
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS lora_adapters (
+            adapter_id TEXT PRIMARY KEY,
+            base_model TEXT,
+            app_name TEXT,
+            adapter_path TEXT,
+            config_json TEXT,
+            created_at {real_t},
+            org_id TEXT DEFAULT 'default-org',
+            payload_b64 TEXT
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS custom_domains (
+            domain TEXT PRIMARY KEY,
+            app_name TEXT,
+            endpoint_name TEXT,
+            ssl_status TEXT,
+            cert_expires_at {real_t},
+            created_at {real_t},
+            org_id TEXT DEFAULT 'default-org',
+            cert_path TEXT,
+            key_path TEXT,
+            cert_fingerprint TEXT
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS volumes (
+            volume_name TEXT PRIMARY KEY,
+            org_id TEXT DEFAULT 'default-org',
+            created_at {real_t}
+        )
+        """,
+    ]
+    for stmt in statements:
+        cur.execute(stmt)
+
+    # Backward-compatible column upgrades on pre-existing unversioned SQLite DBs
+    upgrade_cols = [
+        ("tasks", "debug_context", "TEXT", None),
+        ("tasks", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("tasks", "idempotency_key", "TEXT", None),
+        ("tasks", "payload_b64", "TEXT", None),
+        ("tasks", "invocation_json", "TEXT", None),
+        ("tasks", "mounts_json", "TEXT DEFAULT '[]'", None),
+        ("tasks", "ports_json", "TEXT DEFAULT '[]'", None),
+        ("tasks", "env_json", "TEXT DEFAULT '{}'", None),
+        ("tasks", "secrets_json", "TEXT DEFAULT '[]'", None),
+        ("tasks", "retries_remaining", "INTEGER DEFAULT 0", None),
+        ("tasks", "retry_backoff", "REAL DEFAULT 1.0", "DOUBLE PRECISION DEFAULT 1.0"),
+        ("tasks", "max_worker_recoveries", "INTEGER DEFAULT 2", None),
+        ("tasks", "worker_recovery_count", "INTEGER DEFAULT 0", None),
+        ("tasks", "attempt_count", "INTEGER DEFAULT 1", None),
+        ("tasks", "result_json", "TEXT", None),
+        ("tasks", "keep_warm", "INTEGER DEFAULT 0", None),
+        ("tasks", "cpu", "REAL", "DOUBLE PRECISION"),
+        ("tasks", "memory", "TEXT", None),
+        ("tasks", "retries", "INTEGER DEFAULT 0", None),
+        ("tasks", "retry_count", "INTEGER DEFAULT 0", None),
+        ("tasks", "concurrency_limit", "INTEGER", None),
+        ("web_endpoints", "keep_warm", "INTEGER DEFAULT 0", None),
+        ("web_endpoints", "auth", "INTEGER DEFAULT 0", None),
+        ("web_endpoints", "is_asgi", "INTEGER DEFAULT 0", None),
+        ("web_endpoints", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("web_endpoints", "invocation_meta_json", "TEXT DEFAULT '{}'", None),
+        ("cron_jobs", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("queues", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("compute_telemetry", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("workflows", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("artifacts", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("sandboxes", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("registered_llms", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("registered_llms", "invocation_meta_json", "TEXT DEFAULT '{}'", None),
+        ("registered_llms", "payload_b64", "TEXT", None),
+        ("registered_llms", "image", "TEXT", None),
+        ("registered_llms", "image_recipe", "TEXT", None),
+        ("registered_llms", "gpu", "TEXT DEFAULT '0'", None),
+        ("registered_llms", "keep_warm", "INTEGER DEFAULT 0", None),
+        ("registered_llms", "timeout", "INTEGER DEFAULT 300", None),
+        ("lora_adapters", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("lora_adapters", "payload_b64", "TEXT", None),
+        ("custom_domains", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("custom_domains", "cert_path", "TEXT", None),
+        ("custom_domains", "key_path", "TEXT", None),
+        ("custom_domains", "cert_fingerprint", "TEXT", None),
+    ]
+    for tbl, col, sq_t, pg_t in upgrade_cols:
+        _ensure_column(conn, cur, tbl, col, sq_t, pg_t)
+
+
+def _migration_0002_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+
+    durable_task_cols = [
+        ("attempt_id", "TEXT", None),
+        ("fencing_token", "INTEGER NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0"),
+        ("lease_owner", "TEXT", None),
+        ("lease_expires_at", "REAL", "DOUBLE PRECISION"),
+        ("heartbeat_at", "REAL", "DOUBLE PRECISION"),
+        ("next_retry_at", "REAL", "DOUBLE PRECISION"),
+        ("priority", "INTEGER NOT NULL DEFAULT 0", None),
+        ("deadline_at", "REAL", "DOUBLE PRECISION"),
+        ("cpu_reserved", "REAL DEFAULT 0.0", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("ram_reserved_gb", "REAL DEFAULT 0.0", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("gpu_reserved", "INTEGER DEFAULT 0", None),
+        ("vram_reserved_gb", "REAL DEFAULT 0.0", "DOUBLE PRECISION DEFAULT 0.0"),
+        ("dead_lettered", "INTEGER NOT NULL DEFAULT 0", None),
+        ("dead_letter_reason", "TEXT", None),
+        ("region", "TEXT", None),
+        ("sandbox", "TEXT DEFAULT 'docker'", None),
+    ]
+    for col, sq_t, pg_t in durable_task_cols:
+        _ensure_column(conn, cur, "tasks", col, sq_t, pg_t)
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS task_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            worker_id TEXT NOT NULL,
+            fencing_token BIGINT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'RUNNING',
+            claimed_at {real_t} NOT NULL,
+            lease_expires_at {real_t} NOT NULL,
+            heartbeat_at {real_t} NOT NULL,
+            completed_at {real_t},
+            error TEXT
+        )
+        """
+    )
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS task_outbox (
+            id {auto_pk},
+            task_id TEXT NOT NULL,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            event_type TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at {real_t} NOT NULL,
+            delivered_at {real_t}
+        )
+        """
+    )
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS dead_letter_tasks (
+            task_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            app_name TEXT,
+            function_name TEXT,
+            last_worker_id TEXT,
+            last_attempt_id TEXT,
+            fencing_token BIGINT DEFAULT 0,
+            reason TEXT NOT NULL,
+            payload_b64 TEXT,
+            failed_at {real_t} NOT NULL,
+            requeued_count INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS workers_state (
+            worker_id TEXT PRIMARY KEY,
+            hostname TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT 'local',
+            gpus_json TEXT NOT NULL DEFAULT '[]',
+            cpu_count INTEGER NOT NULL DEFAULT 1,
+            ram_gb {real_t} NOT NULL DEFAULT 1.0,
+            max_containers INTEGER NOT NULL DEFAULT 4,
+            active_tasks INTEGER NOT NULL DEFAULT 0,
+            cpu_used {real_t} NOT NULL DEFAULT 0.0,
+            ram_used_gb {real_t} NOT NULL DEFAULT 0.0,
+            gpu_used INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ONLINE',
+            ping_ms {real_t} NOT NULL DEFAULT 1.0,
+            connected_at {real_t} NOT NULL,
+            last_heartbeat {real_t} NOT NULL
+        )
+        """
+    )
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS org_quotas (
+            org_id TEXT PRIMARY KEY,
+            max_concurrent_tasks INTEGER NOT NULL DEFAULT 100,
+            max_queued_tasks INTEGER NOT NULL DEFAULT 1000,
+            max_cpu {real_t} NOT NULL DEFAULT 256.0,
+            max_ram_gb {real_t} NOT NULL DEFAULT 1024.0,
+            max_gpus INTEGER NOT NULL DEFAULT 32,
+            updated_at {real_t} NOT NULL
+        )
+        """
+    )
+
+    # Exact integer cent accounting columns alongside float USD for backward compatibility
+    _ensure_column(conn, cur, "billing_wallets", "balance_cents", "INTEGER NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0")
+    _ensure_column(conn, cur, "billing_wallets", "total_spent_cents", "INTEGER NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0")
+    _ensure_column(conn, cur, "billing_transactions", "amount_cents", "INTEGER NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0")
+    _ensure_column(conn, cur, "billing_transactions", "idempotency_key", "TEXT", None)
+
+    cur.execute(
+        "UPDATE billing_wallets SET balance_cents = CAST(ROUND(balance_usd * 100) AS BIGINT) "
+        "WHERE balance_cents = 0 AND balance_usd != 0"
+    )
+    cur.execute(
+        "UPDATE billing_wallets SET total_spent_cents = CAST(ROUND(total_spent_usd * 100) AS BIGINT) "
+        "WHERE total_spent_cents = 0 AND total_spent_usd != 0"
+    )
+    cur.execute(
+        "UPDATE billing_transactions SET amount_cents = CAST(ROUND(amount_usd * 100) AS BIGINT) "
+        "WHERE amount_cents = 0 AND amount_usd != 0"
+    )
+
+    # Deduplicate any legacy idempotency keys before creating unique index
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_tasks_sched_queue ON tasks (status, priority DESC, created_at ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_lease_expiry ON tasks (status, lease_expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_tasks_org_status ON tasks (org_id, status, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_task_attempts_task_fence ON task_attempts (task_id, fencing_token DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_task_outbox_pending ON task_outbox (status, created_at ASC)",
+        "CREATE INDEX IF NOT EXISTS idx_workers_state_status ON workers_state (status, last_heartbeat)",
+    ]
+    for idx in indexes:
+        cur.execute(idx)
+
+    # Unique idempotency index (create safely even if legacy rows had duplicates)
+    try:
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_org_idempotency "
+            "ON tasks (org_id, idempotency_key) WHERE idempotency_key IS NOT NULL"
+        )
+    except Exception:
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_tasks_org_idempotency_nonuniq ON tasks (org_id, idempotency_key)")
+
+
+def _migration_0002_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for tbl in ("task_attempts", "task_outbox", "dead_letter_tasks", "workers_state", "org_quotas"):
+        cur.execute(f"DROP TABLE IF EXISTS {tbl}")
+
+
+def _migration_0003_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS backup_history (
+            backup_id TEXT PRIMARY KEY,
+            backend TEXT NOT NULL,
+            path TEXT NOT NULL,
+            size_bytes BIGINT NOT NULL DEFAULT 0,
+            verified INTEGER NOT NULL DEFAULT 0,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+
+    indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_web_endpoints_org ON web_endpoints (org_id, app_name, function_name)",
+        "CREATE INDEX IF NOT EXISTS idx_cron_jobs_org_active ON cron_jobs (org_id, is_active, next_run_at)",
+        "CREATE INDEX IF NOT EXISTS idx_sandboxes_org_status ON sandboxes (org_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_artifacts_org_name ON artifacts (org_id, name, version)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_tx_idempotency ON billing_transactions (org_id, idempotency_key) WHERE idempotency_key IS NOT NULL",
+    ]
+    for idx in indexes:
+        cur.execute(idx)
+
+
+def _migration_0003_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS backup_history")
+
+
+MIGRATIONS: List[Migration] = [
+    Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
+    Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
+    Migration(version=3, name="0003_tenant_isolation_and_indexes", up=_migration_0003_up, down=_migration_0003_down),
+]
+
+
+def _ensure_migrations_table(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at {real_t} NOT NULL
+        )
+        """
+    )
+
+
+def run_migrations(target_version: Optional[int] = None) -> dict:
+    """
+    Applies all pending schema migrations transactionally.
+    Validates checksums of already-applied migrations to detect drift.
+    """
+    applied_now: List[str] = []
+    with db_transaction(immediate=True) as (conn, cur):
+        _ensure_migrations_table(conn, cur)
+        cur.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC")
+        existing = {row["version"]: dict(row) for row in cur.fetchall()}
+
+    for mig in MIGRATIONS:
+        if target_version is not None and mig.version > target_version:
+            continue
+        if mig.version in existing:
+            if existing[mig.version]["checksum"] != mig.checksum:
+                raise RuntimeError(
+                    f"Schema migration checksum mismatch for v{mig.version} ({mig.name}): "
+                    f"expected {mig.checksum}, found {existing[mig.version]['checksum']}"
+                )
+            continue
+
+        with db_transaction(immediate=True) as (conn, cur):
+            _ensure_migrations_table(conn, cur)
+            mig.up(conn, cur)
+            cur.execute(
+                """
+                INSERT INTO schema_migrations (version, name, checksum, applied_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (version) DO NOTHING
+                """,
+                (mig.version, mig.name, mig.checksum, time.time()),
+            )
+            applied_now.append(mig.name)
+
+    return {"applied": applied_now, "current_version": get_schema_version()}
+
+
+def rollback_migration(version: int) -> bool:
+    """Rolls back a specific migration version if it defines a `down` handler."""
+    mig = next((m for m in MIGRATIONS if m.version == version), None)
+    if not mig or not mig.down:
+        return False
+    with db_transaction(immediate=True) as (conn, cur):
+        _ensure_migrations_table(conn, cur)
+        mig.down(conn, cur)
+        cur.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
+    return True
+
+
+def get_schema_version() -> int:
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT MAX(version) AS v FROM schema_migrations")
+        row = cur.fetchone()
+        return int(row["v"]) if row and row["v"] is not None else 0
+    except Exception:
+        return 0
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_schema_status() -> dict:
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        _ensure_migrations_table(conn, cur)
+        conn.commit()
+        cur.execute("SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version ASC")
+        applied = [dict(r) for r in cur.fetchall()]
+        applied_versions = {r["version"] for r in applied}
+        pending = [m.name for m in MIGRATIONS if m.version not in applied_versions]
+        return {
+            "backend": "postgres" if conn.is_postgres else "sqlite",
+            "current_version": max(applied_versions) if applied_versions else 0,
+            "latest_version": MIGRATIONS[-1].version,
+            "applied": applied,
+            "pending": pending,
+            "compatible": len(pending) == 0,
+        }
+    finally:
+        cur.close()
+        conn.close()

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
+from ..durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
 from ..auth import (
     verify_api_key,
     require_role,
@@ -38,6 +39,8 @@ class TaskCreateRequest(BaseModel):
     payload_b64: str
     idempotency_key: Optional[str] = None
     max_worker_recoveries: int = 2
+    priority: int = 0
+    deadline_seconds: Optional[float] = None
 
 
 def _has_matching_worker(require_gpu: Union[bool, str], require_region: Optional[str]) -> bool:
@@ -92,10 +95,16 @@ async def create_task(
                 if s.get("env_vars") and isinstance(s["env_vars"], dict):
                     resolved_env.update(s["env_vars"])
 
+    # Backpressure & admission control
+    admitted, reason = DurableScheduler.check_admission_control(org_id)
+    if not admitted:
+        raise HTTPException(status_code=429, detail=reason or "Queue capacity exceeded")
+
     task_id = str(uuid.uuid4())
     resolved_env.setdefault("OPENMODAL_STORE_TOKEN", mint_task_store_token(task_id, org_id))
+    deadline_at = (time.time() + req.deadline_seconds) if req.deadline_seconds and req.deadline_seconds > 0 else None
 
-    def _build_task(status: str, worker_id: Optional[str] = None, started_at: Optional[float] = None, attempt_count: int = 0) -> TaskRecord:
+    def _build_task(status: str = "QUEUED", worker_id: Optional[str] = None, started_at: Optional[float] = None, attempt_count: int = 0) -> TaskRecord:
         return TaskRecord(
             task_id=task_id,
             org_id=org_id,
@@ -124,6 +133,8 @@ async def create_task(
             payload_b64=req.payload_b64,
             max_worker_recoveries=max(0, req.max_worker_recoveries),
             attempt_count=attempt_count,
+            priority=req.priority,
+            deadline_at=deadline_at,
             status=status,
             worker_id=worker_id,
             started_at=started_at,
@@ -131,60 +142,79 @@ async def create_task(
 
     dispatch_ws = None
     dispatch_worker_id = None
+    claimed_data = None
 
     async with state.lock:
-        if req.concurrency_limit:
-            running_cnt = state.get_active_function_count(req.app_name, req.function_name)
-            if running_cnt >= req.concurrency_limit:
-                task = _build_task(status="QUEUED")
-                state.tasks[task_id] = task
-                Database.save_task(task.dict())
-                state.pending_queue.append(task_id)
-                print(f"⏳ [Concurrency Throttled] Function {req.app_name}.{req.function_name} reached limit ({running_cnt}/{req.concurrency_limit}). Task {task_id[:8]} queued.")
-                return {
-                    "task_id": task_id,
-                    "worker_id": "queued",
-                    "status": "QUEUED"
-                }
-
-        worker = state.find_available_worker(require_gpu=req.gpu, require_region=req.region)
-        if not worker:
-            if not _has_matching_worker(req.gpu, req.region):
-                if req.region:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"No worker nodes available in region '{req.region}'. Connect a worker in this region first!"
-                    )
-                req_name = req.gpu if isinstance(req.gpu, str) else "any"
-                if req.gpu:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
-                    )
+        has_worker = _has_matching_worker(req.gpu, req.region)
+        if not has_worker:
+            if req.region:
                 raise HTTPException(
                     status_code=503,
-                    detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+                    detail=f"No worker nodes available in region '{req.region}'. Connect a worker in this region first!"
                 )
+            req_name = req.gpu if isinstance(req.gpu, str) else "any"
+            if req.gpu:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"No worker nodes with GPU matching '{req_name}' available. Connect a matching GPU node first!"
+                )
+            raise HTTPException(
+                status_code=503,
+                detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+            )
 
-            task = _build_task(status="QUEUED")
-            state.tasks[task_id] = task
-            Database.save_task(task.dict())
+        task = _build_task(status="QUEUED", attempt_count=0)
+        enq = DurableScheduler.enqueue_task(task.model_dump())
+        if enq.get("deduplicated"):
+            ex = enq["task"]
+            ex_id = ex["task_id"]
+            status_val = ex["status"]
+            worker_val = ex.get("worker_id") or "queued"
+            return {
+                "task_id": ex_id,
+                "worker_id": worker_val,
+                "status": "DISPATCHED" if status_val == "RUNNING" else status_val,
+                "task_status": status_val,
+                "deduplicated": True,
+            }
+
+        state.tasks[task_id] = task
+        if task_id not in state.pending_queue:
             state.pending_queue.append(task_id)
-            print(f"⏳ [Queue Buffered] All workers at capacity. Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
+
+        # Try immediate atomic claim on an available worker
+        worker = state.find_available_worker(require_gpu=req.gpu, require_region=req.region)
+        if worker and worker.worker_id in state.worker_sockets:
+            claimed_data = DurableScheduler.claim_next_task_for_worker(
+                worker_id=worker.worker_id,
+                worker_gpus=worker.gpus,
+                worker_region=worker.region,
+                max_containers=worker.max_containers,
+                cpu_count=worker.cpu_count,
+                ram_gb=worker.ram_gb,
+                lease_ttl=DEFAULT_LEASE_TTL_SECONDS,
+                target_task_id=task_id,
+            )
+
+        if not claimed_data:
+            print(f"⏳ [Queue Buffered] Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
             return {
                 "task_id": task_id,
                 "worker_id": "queued",
                 "status": "QUEUED"
             }
 
-        task = _build_task(
-            status="RUNNING",
-            worker_id=worker.worker_id,
-            started_at=time.time(),
-            attempt_count=1,
-        )
-        state.tasks[task_id] = task
-        Database.save_task(task.dict())
+        if task_id in state.pending_queue:
+            state.pending_queue.remove(task_id)
+        task.status = "RUNNING"
+        task.worker_id = worker.worker_id
+        task.lease_owner = worker.worker_id
+        task.attempt_id = claimed_data.get("attempt_id")
+        task.fencing_token = claimed_data.get("fencing_token", 1)
+        task.attempt_count = claimed_data.get("attempt_count", 1)
+        task.lease_expires_at = claimed_data.get("lease_expires_at")
+        task.heartbeat_at = claimed_data.get("heartbeat_at")
+        task.started_at = claimed_data.get("started_at")
         worker.active_tasks += 1
         dispatch_worker_id = worker.worker_id
         dispatch_ws = state.worker_sockets.get(worker.worker_id)
@@ -195,6 +225,9 @@ async def create_task(
             await dispatch_ws.send_json({
                 "type": "RUN_TASK",
                 "task_id": task_id,
+                "attempt_id": task.attempt_id,
+                "fencing_token": task.fencing_token,
+                "lease_ttl": DEFAULT_LEASE_TTL_SECONDS,
                 "org_id": org_id,
                 "app_name": req.app_name,
                 "function_name": req.function_name,
@@ -224,9 +257,10 @@ async def create_task(
                 w.active_tasks = max(0, w.active_tasks - 1)
             task.status = "QUEUED"
             task.worker_id = None
+            task.lease_owner = None
+            task.attempt_id = None
             task.started_at = None
-            task.attempt_count = 0
-            Database.save_task(task.dict())
+            Database.save_task(task.model_dump())
             if task_id not in state.pending_queue:
                 state.pending_queue.append(task_id)
         return {
@@ -238,6 +272,8 @@ async def create_task(
     return {
         "task_id": task_id,
         "worker_id": dispatch_worker_id,
+        "attempt_id": task.attempt_id,
+        "fencing_token": task.fencing_token,
         "status": "DISPATCHED"
     }
 
@@ -345,6 +381,28 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
 
     asyncio.create_task(state.dispatch_next_pending())
     return {"status": "canceled", "task_id": task.task_id}
+
+@router.get("/v1/tasks/dlq")
+async def list_dead_letter_tasks(auth: dict = Depends(require_role("read_only"))):
+    org_id = auth.get("org_id", "default-org")
+    return {"org_id": org_id, "tasks": DurableScheduler.list_dead_letter_tasks(org_id=org_id)}
+
+
+@router.post("/v1/tasks/dlq/{task_id}/requeue")
+async def requeue_dead_letter_task(task_id: str, auth: dict = Depends(verify_api_key)):
+    org_id = auth.get("org_id", "default-org")
+    ok = DurableScheduler.requeue_dead_letter_task(task_id, org_id=org_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Dead-letter task not found")
+    if task_id in state.tasks:
+        state.tasks[task_id].status = "QUEUED"
+        state.tasks[task_id].dead_lettered = False
+        state.tasks[task_id].error = None
+    if task_id not in state.pending_queue:
+        state.pending_queue.append(task_id)
+    asyncio.create_task(state.dispatch_next_pending())
+    return {"status": "requeued", "task_id": task_id}
+
 
 @router.get("/v1/tasks/{task_id}")
 async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))):

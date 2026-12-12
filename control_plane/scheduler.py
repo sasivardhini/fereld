@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Set
 from .database import Database
+from .durable_scheduler import DurableScheduler
 from .state import state, TaskRecord
 
 _MONTH_NAMES = {
@@ -168,6 +169,34 @@ class CronScheduler:
                 now = time.time()
                 # 1. Evict any dead workers with heartbeat timeouts (grace period for container image builds)
                 await state.check_evict_dead_workers(timeout_seconds=90.0)
+
+                # 1b. Reclaim expired durable task leases and enforce execution deadlines
+                reclaimed = DurableScheduler.reclaim_expired_leases(now=now)
+                for rt in reclaimed.get("requeued", []):
+                    tid = rt["task_id"]
+                    if tid in state.tasks:
+                        state.tasks[tid].status = "QUEUED"
+                        state.tasks[tid].worker_id = None
+                        state.tasks[tid].lease_owner = None
+                        state.tasks[tid].attempt_id = None
+                    if tid not in state.pending_queue:
+                        state.pending_queue.append(tid)
+                for ft in reclaimed.get("failed", []):
+                    tid = ft["task_id"]
+                    if tid in state.tasks:
+                        state.tasks[tid].status = "FAILED"
+                        state.tasks[tid].error = ft.get("error")
+                        await state._emit_terminal_failure(state.tasks[tid], ft.get("error") or "Lease expired")
+
+                for dt in DurableScheduler.enforce_task_deadlines(now=now):
+                    tid = dt["task_id"]
+                    if tid in state.tasks:
+                        state.tasks[tid].status = "FAILED"
+                        state.tasks[tid].error = dt.get("error")
+                        await state._emit_terminal_failure(state.tasks[tid], dt.get("error") or "Deadline exceeded")
+
+                # 1c. Dispatch any queued or retry-ready tasks
+                await state.dispatch_next_pending()
 
                 # 2. Enforce Sandbox TTL expirations
                 await self._reap_expired_sandboxes(now)

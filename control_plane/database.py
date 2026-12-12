@@ -1,473 +1,66 @@
-import sqlite3
 import json
-import time
 import os
-from typing import Dict, List, Optional, Any
-from . import config
+import shutil
+import subprocess
+import time
+from typing import Any, Dict, List, Optional
 
-def get_db():
-    conn = sqlite3.connect(str(config.DB_PATH), timeout=30.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    return conn
+from . import config
+from .db_backend import db_transaction, get_db, is_postgres
+from .migrations import get_schema_status, run_migrations
+
 
 def init_db():
-    """Initializes persistent SQLite schema."""
+    """Initializes persistent database schema (PostgreSQL or SQLite) and runs versioned migrations."""
     conn = get_db()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA synchronous=NORMAL;")
-    except Exception:
-        pass
-
-    # Tasks Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS tasks (
-        task_id TEXT PRIMARY KEY,
-        app_name TEXT,
-        function_name TEXT,
-        image TEXT,
-        image_recipe TEXT,
-        volumes TEXT,
-        gpu TEXT,
-        timeout INTEGER,
-        keep_warm INTEGER DEFAULT 0,
-        status TEXT,
-        worker_id TEXT,
-        created_at REAL,
-        started_at REAL,
-        completed_at REAL,
-        logs TEXT,
-        result_b64 TEXT,
-        error TEXT
-    )
-    """)
-
-    # Ensure columns exist if table was already created in earlier versions
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN keep_warm INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN cpu REAL")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN memory TEXT")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN retries INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN retry_count INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE tasks ADD COLUMN concurrency_limit INTEGER")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN keep_warm INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN auth INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE web_endpoints ADD COLUMN is_asgi INTEGER DEFAULT 0")
-    except sqlite3.OperationalError:
-        pass
-
-    # ACME HTTP-01 Challenge Tokens Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS acme_challenges (
-        token TEXT PRIMARY KEY,
-        domain TEXT,
-        key_authorization TEXT,
-        created_at REAL
-    )
-    """)
-
-    # Web Endpoints Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS web_endpoints (
-        endpoint_key TEXT PRIMARY KEY,
-        app_name TEXT,
-        function_name TEXT,
-        method TEXT,
-        image TEXT,
-        image_recipe TEXT,
-        volumes TEXT,
-        gpu INTEGER,
-        timeout INTEGER,
-        payload_b64 TEXT,
-        registered_at REAL,
-        total_invocations INTEGER DEFAULT 0
-    )
-    """)
-
-    # Cron / Scheduled Jobs Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS cron_jobs (
-        job_key TEXT PRIMARY KEY,
-        app_name TEXT,
-        function_name TEXT,
-        schedule_type TEXT, -- 'CRON' or 'PERIOD'
-        schedule_expr TEXT, -- e.g. '*/5 * * * *' or seconds as string '60'
-        image TEXT,
-        image_recipe TEXT,
-        volumes TEXT,
-        gpu INTEGER,
-        timeout INTEGER,
-        payload_b64 TEXT,
-        last_run_at REAL,
-        next_run_at REAL,
-        total_runs INTEGER DEFAULT 0,
-        is_active INTEGER DEFAULT 1
-    )
-    """)
-
-    # Distributed KV Store (openmodal.Dict)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS kv_stores (
-        org_id TEXT NOT NULL DEFAULT 'default-org',
-        dict_name TEXT NOT NULL,
-        key_name TEXT NOT NULL,
-        value_json TEXT,
-        updated_at REAL,
-        PRIMARY KEY (org_id, dict_name, key_name)
-    )
-    """)
-
-    # Distributed Queues (openmodal.Queue)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS queues (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        org_id TEXT DEFAULT 'default-org',
-        queue_name TEXT,
-        item_json TEXT,
-        created_at REAL
-    )
-    """)
-
-    # Secrets Table (openmodal.Secret)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS secrets (
-        org_id TEXT NOT NULL DEFAULT 'default-org',
-        secret_name TEXT NOT NULL,
-        env_vars_json TEXT,
-        created_at REAL,
-        updated_at REAL,
-        PRIMARY KEY (org_id, secret_name)
-    )
-    """)
-
-    # Organizations Table (Multi-Tenancy)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS organizations (
-        org_id TEXT PRIMARY KEY,
-        name TEXT UNIQUE,
-        created_at REAL
-    )
-    """)
-
-    # API Keys & RBAC Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS api_keys (
-        key_id TEXT PRIMARY KEY,
-        org_id TEXT,
-        name TEXT,
-        token TEXT UNIQUE,
-        role TEXT DEFAULT 'member', -- 'admin', 'member', 'read_only'
-        created_at REAL,
-        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
-    )
-    """)
-
-    # Compute Telemetry & Cost Metering Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS compute_telemetry (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        task_id TEXT UNIQUE,
-        app_name TEXT,
-        function_name TEXT,
-        worker_id TEXT,
-        duration_seconds REAL,
-        cpu_cores REAL,
-        gpu_device TEXT,
-        estimated_cost_usd REAL,
-        created_at REAL
-    )
-    """)
-
-    # Workflows Table (DAG Pipelines)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS workflows (
-        workflow_id TEXT PRIMARY KEY,
-        name TEXT,
-        app_name TEXT,
-        status TEXT, -- 'RUNNING', 'COMPLETED', 'FAILED'
-        created_at REAL,
-        completed_at REAL
-    )
-    """)
-
-    # Workflow Steps Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS workflow_steps (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        workflow_id TEXT,
-        step_name TEXT,
-        task_id TEXT,
-        status TEXT, -- 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED'
-        duration_seconds REAL,
-        result_json TEXT,
-        error TEXT,
-        updated_at REAL,
-        FOREIGN KEY (workflow_id) REFERENCES workflows(workflow_id)
-    )
-    """)
-
-    # Model Artifacts Table (Content-Addressable Model Hub)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS artifacts (
-        name TEXT,
-        version TEXT,
-        manifest TEXT,
-        total_bytes INTEGER,
-        created_at REAL,
-        PRIMARY KEY (name, version)
-    )
-    """)
-
-    # Model Artifact Blobs (Content-Addressable Deduplicated Storage)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS artifact_blobs (
-        sha256 TEXT PRIMARY KEY,
-        size_bytes INTEGER,
-        path TEXT,
-        created_at REAL
-    )
-    """)
-
-    # High-Availability Control Plane Clustering Nodes
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS ha_cluster_nodes (
-        node_id TEXT PRIMARY KEY,
-        host TEXT,
-        port INTEGER,
-        role TEXT, -- 'LEADER', 'FOLLOWER'
-        last_heartbeat REAL,
-        is_active INTEGER DEFAULT 1
-    )
-    """)
-
-    # Multi-Tenant Billing Wallets & Micro-Metering
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS billing_wallets (
-        org_id TEXT PRIMARY KEY,
-        balance_usd REAL DEFAULT 50.0,
-        total_spent_usd REAL DEFAULT 0.0,
-        auto_recharge INTEGER DEFAULT 0,
-        created_at REAL,
-        updated_at REAL,
-        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
-    )
-    """)
-
-    # Billing Credit & Usage Transactions Table
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS billing_transactions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        transaction_id TEXT UNIQUE,
-        org_id TEXT,
-        amount_usd REAL,
-        type TEXT, -- 'TOPUP', 'TASK_DEDUCTION', 'STRIPE_CHARGE'
-        description TEXT,
-        task_id TEXT,
-        created_at REAL,
-        FOREIGN KEY (org_id) REFERENCES organizations(org_id)
-    )
-    """)
-
-    # Registered LLM Engines (vLLM / Continuous Batching)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS registered_llms (
-        model_id TEXT PRIMARY KEY,
-        app_name TEXT,
-        function_name TEXT,
-        engine TEXT, -- 'vllm', 'transformers', 'mps', 'sglang'
-        context_length INTEGER,
-        created_at REAL
-    )
-    """)
-
-    # Programmatic Sandboxes
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS sandboxes (
-        sandbox_id TEXT PRIMARY KEY,
-        app_name TEXT,
-        worker_id TEXT,
-        image TEXT,
-        status TEXT, -- 'RUNNING', 'TERMINATED', 'ERROR'
-        timeout INTEGER,
-        cpu REAL,
-        memory TEXT,
-        created_at REAL,
-        terminated_at REAL
-    )
-    """)
-
-    # Multi-Tenant Dynamic LoRA Adapters
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS lora_adapters (
-        adapter_id TEXT PRIMARY KEY,
-        base_model TEXT,
-        app_name TEXT,
-        adapter_path TEXT,
-        config_json TEXT,
-        created_at REAL
-    )
-    """)
-
-    # Custom Vanity Domains & TLS
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS custom_domains (
-        domain TEXT PRIMARY KEY,
-        app_name TEXT,
-        endpoint_name TEXT,
-        ssl_status TEXT, -- 'ACTIVE', 'PROVISIONING', 'SELF_SIGNED'
-        cert_expires_at REAL,
-        created_at REAL
-    )
-    """)
-
-    # Incremental migrations for v1.6.x features (after all CREATE TABLE IF NOT EXISTS statements)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS volumes (
-        volume_name TEXT PRIMARY KEY,
-        org_id TEXT DEFAULT 'default-org',
-        created_at REAL
-    )
-    """)
-
-    migrations = [
-        ("tasks", "debug_context", "TEXT"),
-        ("tasks", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("tasks", "idempotency_key", "TEXT"),
-        ("tasks", "payload_b64", "TEXT"),
-        ("tasks", "invocation_json", "TEXT"),
-        ("tasks", "mounts_json", "TEXT DEFAULT '[]'"),
-        ("tasks", "ports_json", "TEXT DEFAULT '[]'"),
-        ("tasks", "env_json", "TEXT DEFAULT '{}'"),
-        ("tasks", "secrets_json", "TEXT DEFAULT '[]'"),
-        ("tasks", "retries_remaining", "INTEGER DEFAULT 0"),
-        ("tasks", "retry_backoff", "REAL DEFAULT 1.0"),
-        ("tasks", "max_worker_recoveries", "INTEGER DEFAULT 2"),
-        ("tasks", "worker_recovery_count", "INTEGER DEFAULT 0"),
-        ("tasks", "attempt_count", "INTEGER DEFAULT 1"),
-        ("tasks", "result_json", "TEXT"),
-        ("web_endpoints", "keep_warm", "INTEGER DEFAULT 0"),
-        ("web_endpoints", "auth", "INTEGER DEFAULT 0"),
-        ("web_endpoints", "is_asgi", "INTEGER DEFAULT 0"),
-        ("web_endpoints", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("web_endpoints", "invocation_meta_json", "TEXT DEFAULT '{}'"),
-        ("cron_jobs", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("queues", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("compute_telemetry", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("workflows", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("artifacts", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("sandboxes", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("registered_llms", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("registered_llms", "invocation_meta_json", "TEXT DEFAULT '{}'"),
-        ("registered_llms", "payload_b64", "TEXT"),
-        ("registered_llms", "image", "TEXT"),
-        ("registered_llms", "image_recipe", "TEXT"),
-        ("registered_llms", "gpu", "TEXT DEFAULT '0'"),
-        ("registered_llms", "keep_warm", "INTEGER DEFAULT 0"),
-        ("registered_llms", "timeout", "INTEGER DEFAULT 300"),
-        ("lora_adapters", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("lora_adapters", "payload_b64", "TEXT"),
-        ("custom_domains", "org_id", "TEXT DEFAULT 'default-org'"),
-        ("custom_domains", "cert_path", "TEXT"),
-        ("custom_domains", "key_path", "TEXT"),
-        ("custom_domains", "cert_fingerprint", "TEXT"),
-    ]
-    for table_name, col_name, col_def in migrations:
+    if not conn.is_postgres:
+        cursor = conn.cursor()
         try:
-            cursor.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_def}")
-        except sqlite3.OperationalError:
+            cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA synchronous=NORMAL;")
+            conn.commit()
+        except Exception:
             pass
-
-    # Migrate single-tenant secrets / kv_stores tables to org-isolated composite primary keys
-    cursor.execute("PRAGMA table_info(secrets)")
-    secret_cols = [r["name"] for r in cursor.fetchall()]
-    if "org_id" not in secret_cols:
-        cursor.execute("""
-        CREATE TABLE secrets_v2 (
-            org_id TEXT NOT NULL DEFAULT 'default-org',
-            secret_name TEXT NOT NULL,
-            env_vars_json TEXT,
-            created_at REAL,
-            updated_at REAL,
-            PRIMARY KEY (org_id, secret_name)
-        )
-        """)
-        cursor.execute("""
-        INSERT OR IGNORE INTO secrets_v2 (org_id, secret_name, env_vars_json, created_at, updated_at)
-        SELECT 'default-org', secret_name, env_vars_json, created_at, updated_at FROM secrets
-        """)
-        cursor.execute("DROP TABLE secrets")
-        cursor.execute("ALTER TABLE secrets_v2 RENAME TO secrets")
-
-    cursor.execute("PRAGMA table_info(kv_stores)")
-    kv_cols = [r["name"] for r in cursor.fetchall()]
-    if "org_id" not in kv_cols:
-        cursor.execute("""
-        CREATE TABLE kv_stores_v2 (
-            org_id TEXT NOT NULL DEFAULT 'default-org',
-            dict_name TEXT NOT NULL,
-            key_name TEXT NOT NULL,
-            value_json TEXT,
-            updated_at REAL,
-            PRIMARY KEY (org_id, dict_name, key_name)
-        )
-        """)
-        cursor.execute("""
-        INSERT OR IGNORE INTO kv_stores_v2 (org_id, dict_name, key_name, value_json, updated_at)
-        SELECT 'default-org', dict_name, key_name, value_json, updated_at FROM kv_stores
-        """)
-        cursor.execute("DROP TABLE kv_stores")
-        cursor.execute("ALTER TABLE kv_stores_v2 RENAME TO kv_stores")
-
-    cursor.execute(
-        "CREATE INDEX IF NOT EXISTS idx_tasks_org_idempotency ON tasks (org_id, idempotency_key)"
-    )
-
-    # Seed Default Organization & Root Admin Key if not present (strip stale placeholder defaults)
-    cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
-    cursor.execute("SELECT COUNT(*) as cnt FROM organizations")
-    if cursor.fetchone()["cnt"] == 0:
-        cursor.execute("INSERT OR IGNORE INTO organizations VALUES (?, ?, ?)", ("default-org", "Default Organization", time.time()))
-
-    if config.ADMIN_API_KEY and config.ADMIN_API_KEY not in config.INSECURE_DEFAULT_KEYS:
-        cursor.execute("SELECT key_id FROM api_keys WHERE key_id = 'key-root'")
-        if cursor.fetchone():
-            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = 'key-root'", (config.ADMIN_API_KEY,))
-        else:
-            cursor.execute("INSERT OR IGNORE INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("key-root", "default-org", "root-admin", config.ADMIN_API_KEY, "admin", time.time()))
-
-    # Seed Default Organization Wallet with $50.00 Credit
-    cursor.execute("SELECT COUNT(*) as cnt FROM billing_wallets WHERE org_id = 'default-org'")
-    if cursor.fetchone()["cnt"] == 0:
-        now = time.time()
-        cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", ("default-org", 50.0, 0.0, 0, now, now))
-
-    conn.commit()
+        cursor.close()
     conn.close()
+
+    run_migrations()
+
+    # Seed Default Organization, Root Admin Key, and Default Wallet idempotently
+    with db_transaction(immediate=True) as (conn, cursor):
+        now = time.time()
+        cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
+        cursor.execute(
+            """
+            INSERT INTO organizations (org_id, name, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (org_id) DO NOTHING
+            """,
+            ("default-org", "Default Organization", now),
+        )
+
+        if config.ADMIN_API_KEY and config.ADMIN_API_KEY not in config.INSECURE_DEFAULT_KEYS:
+            cursor.execute(
+                """
+                INSERT INTO api_keys (key_id, org_id, name, token, role, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (key_id) DO UPDATE SET token = EXCLUDED.token
+                """,
+                ("key-root", "default-org", "root-admin", config.ADMIN_API_KEY, "admin", now),
+            )
+
+        cursor.execute(
+            """
+            INSERT INTO billing_wallets (
+                org_id, balance_usd, total_spent_usd, auto_recharge,
+                created_at, updated_at, balance_cents, total_spent_cents
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org_id) DO NOTHING
+            """,
+            ("default-org", 50.0, 0.0, 0, now, now, 5000, 0),
+        )
+
 
 # Database helper functions
 class Database:
@@ -484,13 +77,69 @@ class Database:
             gpu_str = "0"
 
         cursor.execute("""
-        INSERT OR REPLACE INTO tasks (
+        INSERT INTO tasks (
             task_id, org_id, idempotency_key, app_name, function_name, image, image_recipe,
             volumes, mounts_json, ports_json, env_json, secrets_json, payload_b64, invocation_json,
             gpu, timeout, keep_warm, cpu, memory, retries, retry_count, retries_remaining, retry_backoff,
             concurrency_limit, max_worker_recoveries, worker_recovery_count, attempt_count,
-            status, worker_id, created_at, started_at, completed_at, logs, result_b64, result_json, error, debug_context
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, worker_id, created_at, started_at, completed_at, logs, result_b64, result_json, error, debug_context,
+            attempt_id, fencing_token, lease_owner, lease_expires_at, heartbeat_at, next_retry_at,
+            priority, deadline_at, cpu_reserved, ram_reserved_gb, gpu_reserved, vram_reserved_gb,
+            dead_lettered, dead_letter_reason, region, sandbox
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (task_id) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            idempotency_key = EXCLUDED.idempotency_key,
+            app_name = EXCLUDED.app_name,
+            function_name = EXCLUDED.function_name,
+            image = EXCLUDED.image,
+            image_recipe = EXCLUDED.image_recipe,
+            volumes = EXCLUDED.volumes,
+            mounts_json = EXCLUDED.mounts_json,
+            ports_json = EXCLUDED.ports_json,
+            env_json = EXCLUDED.env_json,
+            secrets_json = EXCLUDED.secrets_json,
+            payload_b64 = EXCLUDED.payload_b64,
+            invocation_json = EXCLUDED.invocation_json,
+            gpu = EXCLUDED.gpu,
+            timeout = EXCLUDED.timeout,
+            keep_warm = EXCLUDED.keep_warm,
+            cpu = EXCLUDED.cpu,
+            memory = EXCLUDED.memory,
+            retries = EXCLUDED.retries,
+            retry_count = EXCLUDED.retry_count,
+            retries_remaining = EXCLUDED.retries_remaining,
+            retry_backoff = EXCLUDED.retry_backoff,
+            concurrency_limit = EXCLUDED.concurrency_limit,
+            max_worker_recoveries = EXCLUDED.max_worker_recoveries,
+            worker_recovery_count = EXCLUDED.worker_recovery_count,
+            attempt_count = EXCLUDED.attempt_count,
+            status = EXCLUDED.status,
+            worker_id = EXCLUDED.worker_id,
+            created_at = EXCLUDED.created_at,
+            started_at = EXCLUDED.started_at,
+            completed_at = EXCLUDED.completed_at,
+            logs = EXCLUDED.logs,
+            result_b64 = EXCLUDED.result_b64,
+            result_json = EXCLUDED.result_json,
+            error = EXCLUDED.error,
+            debug_context = EXCLUDED.debug_context,
+            attempt_id = EXCLUDED.attempt_id,
+            fencing_token = EXCLUDED.fencing_token,
+            lease_owner = EXCLUDED.lease_owner,
+            lease_expires_at = EXCLUDED.lease_expires_at,
+            heartbeat_at = EXCLUDED.heartbeat_at,
+            next_retry_at = EXCLUDED.next_retry_at,
+            priority = EXCLUDED.priority,
+            deadline_at = EXCLUDED.deadline_at,
+            cpu_reserved = EXCLUDED.cpu_reserved,
+            ram_reserved_gb = EXCLUDED.ram_reserved_gb,
+            gpu_reserved = EXCLUDED.gpu_reserved,
+            vram_reserved_gb = EXCLUDED.vram_reserved_gb,
+            dead_lettered = EXCLUDED.dead_lettered,
+            dead_letter_reason = EXCLUDED.dead_letter_reason,
+            region = EXCLUDED.region,
+            sandbox = EXCLUDED.sandbox
         """, (
             task["task_id"],
             task.get("org_id") or "default-org",
@@ -528,7 +177,23 @@ class Database:
             task.get("result_b64"),
             task.get("result_json"),
             task.get("error"),
-            json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None
+            json.dumps(task.get("debug_context")) if task.get("debug_context") is not None else None,
+            task.get("attempt_id"),
+            int(task.get("fencing_token") or 0),
+            task.get("lease_owner"),
+            task.get("lease_expires_at"),
+            task.get("heartbeat_at"),
+            task.get("next_retry_at"),
+            int(task.get("priority") or 0),
+            task.get("deadline_at"),
+            float(task.get("cpu_reserved") or 0.0),
+            float(task.get("ram_reserved_gb") or 0.0),
+            int(task.get("gpu_reserved") or 0),
+            float(task.get("vram_reserved_gb") or 0.0),
+            1 if task.get("dead_lettered") else 0,
+            task.get("dead_letter_reason"),
+            task.get("region"),
+            task.get("sandbox") or "docker",
         ))
         conn.commit()
         conn.close()
@@ -583,14 +248,48 @@ class Database:
             "result_json": r["result_json"] if "result_json" in keys else None,
             "error": r["error"],
             "debug_context": _jload("debug_context", None),
+            "attempt_id": r["attempt_id"] if "attempt_id" in keys else None,
+            "fencing_token": int(r["fencing_token"]) if "fencing_token" in keys and r["fencing_token"] is not None else 0,
+            "lease_owner": r["lease_owner"] if "lease_owner" in keys else None,
+            "lease_expires_at": r["lease_expires_at"] if "lease_expires_at" in keys else None,
+            "heartbeat_at": r["heartbeat_at"] if "heartbeat_at" in keys else None,
+            "next_retry_at": r["next_retry_at"] if "next_retry_at" in keys else None,
+            "priority": int(r["priority"]) if "priority" in keys and r["priority"] is not None else 0,
+            "deadline_at": r["deadline_at"] if "deadline_at" in keys else None,
+            "cpu_reserved": float(r["cpu_reserved"]) if "cpu_reserved" in keys and r["cpu_reserved"] is not None else 0.0,
+            "ram_reserved_gb": float(r["ram_reserved_gb"]) if "ram_reserved_gb" in keys and r["ram_reserved_gb"] is not None else 0.0,
+            "gpu_reserved": int(r["gpu_reserved"]) if "gpu_reserved" in keys and r["gpu_reserved"] is not None else 0,
+            "vram_reserved_gb": float(r["vram_reserved_gb"]) if "vram_reserved_gb" in keys and r["vram_reserved_gb"] is not None else 0.0,
+            "dead_lettered": bool(r["dead_lettered"]) if "dead_lettered" in keys and r["dead_lettered"] is not None else False,
+            "dead_letter_reason": r["dead_letter_reason"] if "dead_letter_reason" in keys else None,
+            "region": r["region"] if "region" in keys else None,
+            "sandbox": r["sandbox"] if "sandbox" in keys and r["sandbox"] else "docker",
         }
 
     @staticmethod
-    def get_all_tasks(limit: int = 100, org_id: Optional[str] = None) -> List[dict]:
+    def get_all_tasks(
+        limit: int = 100,
+        org_id: Optional[str] = None,
+        *,
+        include_queued: bool = False,
+    ) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
         if org_id:
             cursor.execute("SELECT * FROM tasks WHERE org_id = ? ORDER BY created_at DESC LIMIT ?", (org_id, limit))
+        elif include_queued:
+            cursor.execute(
+                """
+                SELECT * FROM tasks WHERE status = 'QUEUED'
+                UNION ALL
+                SELECT * FROM (
+                    SELECT * FROM tasks WHERE status != 'QUEUED'
+                    ORDER BY created_at DESC LIMIT ?
+                ) AS recent_tasks
+                ORDER BY created_at DESC
+                """,
+                (limit,),
+            )
         else:
             cursor.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,))
         rows = cursor.fetchall()
@@ -714,10 +413,27 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO web_endpoints (
+        INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
             volumes, gpu, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (endpoint_key) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            app_name = EXCLUDED.app_name,
+            function_name = EXCLUDED.function_name,
+            method = EXCLUDED.method,
+            image = EXCLUDED.image,
+            image_recipe = EXCLUDED.image_recipe,
+            volumes = EXCLUDED.volumes,
+            gpu = EXCLUDED.gpu,
+            timeout = EXCLUDED.timeout,
+            keep_warm = EXCLUDED.keep_warm,
+            auth = EXCLUDED.auth,
+            is_asgi = EXCLUDED.is_asgi,
+            invocation_meta_json = EXCLUDED.invocation_meta_json,
+            payload_b64 = EXCLUDED.payload_b64,
+            registered_at = EXCLUDED.registered_at,
+            total_invocations = EXCLUDED.total_invocations
         """, (
             f"{ep['app_name']}/{ep['function_name']}",
             ep.get("org_id") or "default-org",
@@ -786,8 +502,11 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO kv_stores (org_id, dict_name, key_name, value_json, updated_at)
+        INSERT INTO kv_stores (org_id, dict_name, key_name, value_json, updated_at)
         VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (org_id, dict_name, key_name) DO UPDATE SET
+            value_json = EXCLUDED.value_json,
+            updated_at = EXCLUDED.updated_at
         """, (org_id or "default-org", dict_name, key, json.dumps(value), time.time()))
         conn.commit()
         conn.close()
@@ -872,11 +591,27 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO cron_jobs (
+        INSERT INTO cron_jobs (
             job_key, org_id, app_name, function_name, schedule_type, schedule_expr,
             image, image_recipe, volumes, gpu, timeout, payload_b64,
             last_run_at, next_run_at, total_runs, is_active
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (job_key) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            app_name = EXCLUDED.app_name,
+            function_name = EXCLUDED.function_name,
+            schedule_type = EXCLUDED.schedule_type,
+            schedule_expr = EXCLUDED.schedule_expr,
+            image = EXCLUDED.image,
+            image_recipe = EXCLUDED.image_recipe,
+            volumes = EXCLUDED.volumes,
+            gpu = EXCLUDED.gpu,
+            timeout = EXCLUDED.timeout,
+            payload_b64 = EXCLUDED.payload_b64,
+            last_run_at = EXCLUDED.last_run_at,
+            next_run_at = EXCLUDED.next_run_at,
+            total_runs = EXCLUDED.total_runs,
+            is_active = EXCLUDED.is_active
         """, (
             f"{job['app_name']}/{job['function_name']}", job.get("org_id") or "default-org",
             job["app_name"], job["function_name"],
@@ -967,9 +702,12 @@ class Database:
         now = time.time()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO secrets (org_id, secret_name, env_vars_json, created_at, updated_at)
-        VALUES (?, ?, ?, COALESCE((SELECT created_at FROM secrets WHERE org_id = ? AND secret_name = ?), ?), ?)
-        """, (org, name, json.dumps(env_vars), org, name, now, now))
+        INSERT INTO secrets (org_id, secret_name, env_vars_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (org_id, secret_name) DO UPDATE SET
+            env_vars_json = EXCLUDED.env_vars_json,
+            updated_at = EXCLUDED.updated_at
+        """, (org, name, json.dumps(env_vars), now, now))
         conn.commit()
         conn.close()
 
@@ -1040,7 +778,7 @@ class Database:
             conn.close()
             return owner
         org = org_id or "default-org"
-        cursor.execute("INSERT OR IGNORE INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?)", (volume_name, org, time.time()))
+        cursor.execute("INSERT INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?) ON CONFLICT (volume_name) DO NOTHING", (volume_name, org, time.time()))
         conn.commit()
         conn.close()
         return org
@@ -1184,10 +922,20 @@ class Database:
 
         try:
             cursor.execute("""
-            INSERT OR REPLACE INTO compute_telemetry (
+            INSERT INTO compute_telemetry (
                 task_id, org_id, app_name, function_name, worker_id,
                 duration_seconds, cpu_cores, gpu_device, estimated_cost_usd, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (task_id) DO UPDATE SET
+                org_id = EXCLUDED.org_id,
+                app_name = EXCLUDED.app_name,
+                function_name = EXCLUDED.function_name,
+                worker_id = EXCLUDED.worker_id,
+                duration_seconds = EXCLUDED.duration_seconds,
+                cpu_cores = EXCLUDED.cpu_cores,
+                gpu_device = EXCLUDED.gpu_device,
+                estimated_cost_usd = EXCLUDED.estimated_cost_usd,
+                created_at = EXCLUDED.created_at
             """, (
                 task["task_id"], task.get("org_id") or "default-org",
                 task.get("app_name", "default"), task.get("function_name", "fn"),
@@ -1259,8 +1007,15 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
+        INSERT INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (workflow_id) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            name = EXCLUDED.name,
+            app_name = EXCLUDED.app_name,
+            status = EXCLUDED.status,
+            created_at = EXCLUDED.created_at,
+            completed_at = EXCLUDED.completed_at
         """, (
             wf["workflow_id"],
             wf.get("org_id") or "default-org",
@@ -1366,8 +1121,13 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO artifacts (name, version, org_id, manifest, total_bytes, created_at)
+        INSERT INTO artifacts (name, version, org_id, manifest, total_bytes, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (name, version) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            manifest = EXCLUDED.manifest,
+            total_bytes = EXCLUDED.total_bytes,
+            created_at = EXCLUDED.created_at
         """, (name, version, org_id or "default-org", json.dumps(manifest), total_bytes, time.time()))
         conn.commit()
         conn.close()
@@ -1429,8 +1189,12 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO artifact_blobs (sha256, size_bytes, path, created_at)
+        INSERT INTO artifact_blobs (sha256, size_bytes, path, created_at)
         VALUES (?, ?, ?, ?)
+        ON CONFLICT (sha256) DO UPDATE SET
+            size_bytes = EXCLUDED.size_bytes,
+            path = EXCLUDED.path,
+            created_at = EXCLUDED.created_at
         """, (sha256, size_bytes, path, time.time()))
         conn.commit()
         conn.close()
@@ -1450,8 +1214,14 @@ class Database:
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO ha_cluster_nodes (node_id, host, port, role, last_heartbeat, is_active)
+        INSERT INTO ha_cluster_nodes (node_id, host, port, role, last_heartbeat, is_active)
         VALUES (?, ?, ?, ?, ?, 1)
+        ON CONFLICT (node_id) DO UPDATE SET
+            host = EXCLUDED.host,
+            port = EXCLUDED.port,
+            role = EXCLUDED.role,
+            last_heartbeat = EXCLUDED.last_heartbeat,
+            is_active = 1
         """, (node_id, host, port, role, time.time()))
         conn.commit()
         conn.close()
@@ -1512,72 +1282,113 @@ class Database:
 
     # ---------------- Billing & Micro-Metering Methods ----------------
     @staticmethod
-    def get_wallet(org_id: str = "default-org") -> dict:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-        row = cursor.fetchone()
-        if not row:
-            now = time.time()
-            init_bal = 50.0 if org_id == "default-org" else 0.0
-            cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, init_bal, 0.0, 0, now, now))
-            conn.commit()
-            cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-            row = cursor.fetchone()
-        conn.close()
-        return dict(row) if row else {"org_id": org_id, "balance_usd": 0.0, "total_spent_usd": 0.0}
+    def _usd_to_cents(amount_usd: float) -> int:
+        from decimal import Decimal, ROUND_HALF_UP
+        return int((Decimal(str(amount_usd)) * Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
     @staticmethod
-    def topup_wallet(org_id: str, amount_usd: float, description: str = "Wallet Top-Up") -> dict:
-        import uuid
-        conn = get_db()
-        cursor = conn.cursor()
+    def _ensure_org_and_wallet(cursor, org_id: str, initial_cents: int = 0) -> None:
         now = time.time()
-        # Ensure wallet exists
-        cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 0.0, 0.0, 0, now, now))
-        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, now, org_id))
-        
-        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
-        cursor.execute("""
-        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
-        VALUES (?, ?, ?, 'TOPUP', ?, NULL, ?)
-        """, (tx_id, org_id, amount_usd, description, now))
-        conn.commit()
-        
-        cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-        updated = dict(cursor.fetchone())
-        conn.close()
-        return updated
+        cursor.execute(
+            "INSERT INTO organizations (org_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT (org_id) DO NOTHING",
+            (org_id, org_id, now),
+        )
+        cursor.execute(
+            """
+            INSERT INTO billing_wallets (
+                org_id, balance_usd, total_spent_usd, auto_recharge,
+                created_at, updated_at, balance_cents, total_spent_cents
+            )
+            VALUES (?, ?, ?, 0, ?, ?, ?, 0)
+            ON CONFLICT (org_id) DO NOTHING
+            """,
+            (org_id, initial_cents / 100.0, 0.0, now, now, initial_cents),
+        )
+
+    @staticmethod
+    def get_wallet(org_id: str = "default-org") -> dict:
+        with db_transaction(immediate=True) as (conn, cursor):
+            init_cents = 5000 if org_id == "default-org" else 0
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
+            cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else {"org_id": org_id, "balance_usd": 0.0, "balance_cents": 0, "total_spent_usd": 0.0, "total_spent_cents": 0}
+
+    @staticmethod
+    def topup_wallet(org_id: str, amount_usd: float, description: str = "Wallet Top-Up", idempotency_key: Optional[str] = None) -> dict:
+        import uuid
+        cents = Database._usd_to_cents(amount_usd)
+        if cents <= 0:
+            raise ValueError("Top-up amount must be positive")
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cursor):
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            if idempotency_key:
+                cursor.execute(
+                    "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
+                    (org_id, idempotency_key),
+                )
+                if cursor.fetchone():
+                    cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+                    return dict(cursor.fetchone())
+
+            cursor.execute(
+                """
+                UPDATE billing_wallets
+                SET balance_cents = balance_cents + ?,
+                    balance_usd = (balance_cents + ?) / 100.0,
+                    updated_at = ?
+                WHERE org_id = ?
+                """,
+                (cents, cents, now, org_id),
+            )
+            tx_id = f"tx_{uuid.uuid4().hex[:12]}"
+            cursor.execute(
+                """
+                INSERT INTO billing_transactions (
+                    transaction_id, org_id, amount_usd, amount_cents, type, description, task_id, idempotency_key, created_at
+                )
+                VALUES (?, ?, ?, ?, 'TOPUP', ?, NULL, ?, ?)
+                """,
+                (tx_id, org_id, cents / 100.0, cents, description, idempotency_key, now),
+            )
+            cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+            return dict(cursor.fetchone())
 
     @staticmethod
     def deduct_wallet(org_id: str, amount_usd: float, task_id: Optional[str] = None, description: str = "Compute Usage") -> bool:
         import uuid
-        conn = get_db()
-        cursor = conn.cursor()
+        cents = Database._usd_to_cents(amount_usd)
+        if cents <= 0:
+            return True
         now = time.time()
-        cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
-        row = cursor.fetchone()
-        if not row:
-            # Seed wallet with $50 credit
-            cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 50.0, 0.0, 0, now, now))
-            conn.commit()
-            cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
-            row = cursor.fetchone()
-        
-        bal = row["balance_usd"]
-        if bal < amount_usd:
-            conn.close()
-            return False  # Insufficient funds
-        
-        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd - ?, total_spent_usd = total_spent_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, amount_usd, now, org_id))
-        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
-        cursor.execute("""
-        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
-        VALUES (?, ?, ?, 'TASK_DEDUCTION', ?, ?, ?)
-        """, (tx_id, org_id, amount_usd, description, task_id, now))
-        conn.commit()
-        conn.close()
-        return True
+        with db_transaction(immediate=True) as (conn, cursor):
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=5000)
+            cursor.execute(
+                """
+                UPDATE billing_wallets
+                SET balance_cents = balance_cents - ?,
+                    total_spent_cents = total_spent_cents + ?,
+                    balance_usd = (balance_cents - ?) / 100.0,
+                    total_spent_usd = (total_spent_cents + ?) / 100.0,
+                    updated_at = ?
+                WHERE org_id = ? AND balance_cents >= ?
+                """,
+                (cents, cents, cents, cents, now, org_id, cents),
+            )
+            if cursor.rowcount == 0:
+                return False
+            tx_id = f"tx_{uuid.uuid4().hex[:12]}"
+            cursor.execute(
+                """
+                INSERT INTO billing_transactions (
+                    transaction_id, org_id, amount_usd, amount_cents, type, description, task_id, created_at
+                )
+                VALUES (?, ?, ?, ?, 'TASK_DEDUCTION', ?, ?, ?)
+                """,
+                (tx_id, org_id, cents / 100.0, cents, description, task_id, now),
+            )
+            return True
 
     @staticmethod
     def list_transactions(org_id: str = "default-org", limit: int = 50) -> List[dict]:
@@ -1623,10 +1434,24 @@ class Database:
         else:
             gpu_str = "0"
         cursor.execute("""
-        INSERT OR REPLACE INTO registered_llms (
+        INSERT INTO registered_llms (
             model_id, org_id, app_name, function_name, engine, context_length, created_at,
             payload_b64, image, image_recipe, gpu, keep_warm, timeout, invocation_meta_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (model_id) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            app_name = EXCLUDED.app_name,
+            function_name = EXCLUDED.function_name,
+            engine = EXCLUDED.engine,
+            context_length = EXCLUDED.context_length,
+            created_at = EXCLUDED.created_at,
+            payload_b64 = EXCLUDED.payload_b64,
+            image = EXCLUDED.image,
+            image_recipe = EXCLUDED.image_recipe,
+            gpu = EXCLUDED.gpu,
+            keep_warm = EXCLUDED.keep_warm,
+            timeout = EXCLUDED.timeout,
+            invocation_meta_json = EXCLUDED.invocation_meta_json
         """, (
             model_id, org_id or "default-org", app_name, function_name, engine, context_length, now,
             payload_b64 or "", image or "python:3.10-slim",
@@ -1683,8 +1508,19 @@ class Database:
         now = time.time()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
+        INSERT INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        ON CONFLICT (sandbox_id) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            app_name = EXCLUDED.app_name,
+            worker_id = EXCLUDED.worker_id,
+            image = EXCLUDED.image,
+            status = EXCLUDED.status,
+            timeout = EXCLUDED.timeout,
+            cpu = EXCLUDED.cpu,
+            memory = EXCLUDED.memory,
+            created_at = EXCLUDED.created_at,
+            terminated_at = NULL
         """, (sandbox_id, org, app_name, worker_id, image, status, timeout, cpu, memory, now))
         conn.commit()
         conn.close()
@@ -1764,8 +1600,16 @@ class Database:
         now = time.time()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO lora_adapters (adapter_id, org_id, base_model, app_name, adapter_path, config_json, created_at, payload_b64)
+        INSERT INTO lora_adapters (adapter_id, org_id, base_model, app_name, adapter_path, config_json, created_at, payload_b64)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (adapter_id) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            base_model = EXCLUDED.base_model,
+            app_name = EXCLUDED.app_name,
+            adapter_path = EXCLUDED.adapter_path,
+            config_json = EXCLUDED.config_json,
+            created_at = EXCLUDED.created_at,
+            payload_b64 = EXCLUDED.payload_b64
         """, (adapter_id, org, base_model, app_name, adapter_path, config_json, now, payload_b64 or ""))
         conn.commit()
         conn.close()
@@ -1825,10 +1669,20 @@ class Database:
         dom_clean = domain.lower().strip()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO custom_domains (
+        INSERT INTO custom_domains (
             domain, org_id, app_name, endpoint_name, ssl_status, cert_expires_at, created_at,
             cert_path, key_path, cert_fingerprint
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (domain) DO UPDATE SET
+            org_id = EXCLUDED.org_id,
+            app_name = EXCLUDED.app_name,
+            endpoint_name = EXCLUDED.endpoint_name,
+            ssl_status = EXCLUDED.ssl_status,
+            cert_expires_at = EXCLUDED.cert_expires_at,
+            created_at = EXCLUDED.created_at,
+            cert_path = EXCLUDED.cert_path,
+            key_path = EXCLUDED.key_path,
+            cert_fingerprint = EXCLUDED.cert_fingerprint
         """, (dom_clean, org, app_name, endpoint_name, ssl_status, expires_at, now, cert_path, key_path, cert_fingerprint))
         conn.commit()
         conn.close()
@@ -1851,7 +1705,14 @@ class Database:
         cursor = conn.cursor()
         now = time.time()
         cursor.execute(
-            "INSERT OR REPLACE INTO acme_challenges (token, domain, key_authorization, created_at) VALUES (?, ?, ?, ?)",
+            """
+            INSERT INTO acme_challenges (token, domain, key_authorization, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (token) DO UPDATE SET
+                domain = EXCLUDED.domain,
+                key_authorization = EXCLUDED.key_authorization,
+                created_at = EXCLUDED.created_at
+            """,
             (token, domain.lower().strip(), key_authorization, now),
         )
         conn.commit()

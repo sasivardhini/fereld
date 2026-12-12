@@ -920,14 +920,10 @@ fn(*args, **kwargs)
                 is_warm_execution = False
 
         if not is_warm_execution:
-            # Cold container boot
-            if keep_warm > 0:
-                safe_pool_name = pool_key.replace("/", "_").replace(":", "_")
-                workdir = os.path.abspath(f"/tmp/openmodal_warm/{safe_pool_name}")
-            else:
-                workdir = os.path.abspath(f"/tmp/openmodal_runs/{task_id}")
-
-            os.makedirs(workdir, exist_ok=True)
+            # A recovered task can overlap its previous attempt on the same host.
+            workspace_root = "/tmp/openmodal_warm" if keep_warm > 0 else "/tmp/openmodal_runs"
+            workdir = os.path.join(workspace_root, uuid.uuid4().hex)
+            os.makedirs(workdir, exist_ok=False)
             ctx["workdir"] = workdir
             volume_mounts[workdir] = {"bind": "/workspace", "mode": "rw"}
 
@@ -1218,15 +1214,24 @@ fn(*args, **kwargs)
                         "task_id": task_id,
                         "data_b64": yield_b64,
                     }
+                    if task_data.get("attempt_id") is not None:
+                        yield_payload["attempt_id"] = task_data.get("attempt_id")
+                    if task_data.get("fencing_token") is not None:
+                        yield_payload["fencing_token"] = task_data.get("fencing_token")
                     if data_json_val is not None:
                         yield_payload["data_json"] = data_json_val
                     await ws.send(json.dumps(yield_payload))
                 else:
-                    await ws.send(json.dumps({
+                    log_payload = {
                         "type": "LOG",
                         "task_id": task_id,
                         "data": line
-                    }))
+                    }
+                    if task_data.get("attempt_id") is not None:
+                        log_payload["attempt_id"] = task_data.get("attempt_id")
+                    if task_data.get("fencing_token") is not None:
+                        log_payload["fencing_token"] = task_data.get("fencing_token")
+                    await ws.send(json.dumps(log_payload))
 
             # Check completion result (with retry for host filesystem flush on macOS Docker VirtioFS)
             result_found = False
@@ -1253,6 +1258,10 @@ fn(*args, **kwargs)
                     "task_id": task_id,
                     "result_b64": result_b64
                 }
+                if task_data.get("attempt_id") is not None:
+                    complete_msg["attempt_id"] = task_data.get("attempt_id")
+                if task_data.get("fencing_token") is not None:
+                    complete_msg["fencing_token"] = task_data.get("fencing_token")
                 if result_json_str is not None:
                     complete_msg["result_json"] = result_json_str
                 await ws.send(json.dumps(complete_msg))
@@ -1292,6 +1301,10 @@ fn(*args, **kwargs)
                     "task_id": task_id,
                     "error": err_msg,
                 }
+                if task_data.get("attempt_id") is not None:
+                    fail_payload["attempt_id"] = task_data.get("attempt_id")
+                if task_data.get("fencing_token") is not None:
+                    fail_payload["fencing_token"] = task_data.get("fencing_token")
                 if dbg_ctx is not None:
                     fail_payload["debug_context"] = dbg_ctx
 
@@ -1308,11 +1321,16 @@ fn(*args, **kwargs)
                 except Exception:
                     self.warm_pool.pop(pool_key, None)
             try:
-                await ws.send(json.dumps({
+                err_payload = {
                     "type": "TASK_FAILED",
                     "task_id": task_id,
                     "error": f"Worker execution error: {str(e)}"
-                }))
+                }
+                if task_data.get("attempt_id") is not None:
+                    err_payload["attempt_id"] = task_data.get("attempt_id")
+                if task_data.get("fencing_token") is not None:
+                    err_payload["fencing_token"] = task_data.get("fencing_token")
+                await ws.send(json.dumps(err_payload))
             except Exception as send_err:
                 print(f"⚠️  [Worker] Could not send TASK_FAILED for {task_id[:8]}: {send_err}")
             print(f"❌ [Task Error] {task_id[:8]}: {e}")
@@ -1343,11 +1361,12 @@ fn(*args, **kwargs)
                     sync_volume_up(vol_meta, host_vol_dir)
 
             # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
-            if keep_warm <= 0 and container:
-                try:
-                    await loop.run_in_executor(None, lambda: container.remove(force=True))
-                except Exception:
-                    pass
+            if keep_warm <= 0:
+                if container:
+                    try:
+                        await loop.run_in_executor(None, lambda: container.remove(force=True))
+                    except Exception:
+                        pass
                 if not held_for_debug and workdir and os.path.exists(workdir):
                     shutil.rmtree(workdir, ignore_errors=True)
 
