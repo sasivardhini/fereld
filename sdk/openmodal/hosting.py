@@ -48,10 +48,25 @@ def add_host_parser(subparsers):
             p.add_argument("--follow", action="store_true")
         if action == "remove":
             p.add_argument("--yes", action="store_true", help="Confirm removal of project containers and networks")
+    for action in ("git-deploy", "rollback", "history"):
+        p = sub.add_parser(action)
+        p.add_argument("--project", required=True)
+        if action == "git-deploy":
+            p.add_argument("--repo", required=True, help="Trusted local Git checkout")
+            p.add_argument("--ref", default="HEAD")
+            p.add_argument("--file", required=True, help="Repository-relative tracked Compose manifest")
+        if action == "rollback":
+            p.add_argument("--release", required=True, help="Successful release ID from host history")
+            p.add_argument("--yes", action="store_true")
+        if action != "history":
+            p.add_argument("--wait-timeout", type=int, default=120)
     return parser
 
 
 def run_host(args):
+    if args.host_action in ("git-deploy", "rollback", "history"):
+        from .releases import run_release
+        return run_release(args)
     try:
         if args.host_action == "remove" and not args.yes:
             raise ValueError("Removal requires --yes; named volumes are retained")

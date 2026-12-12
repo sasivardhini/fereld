@@ -132,3 +132,5 @@ jobs:
         run: python -m pip install -e sdk/
       - name: Verify hosted HTTP service lifecycle
         run: bash scripts/ci_hosting_smoke.sh
+      - name: Verify Git release upgrade and rollback
+        run: bash scripts/ci_host_releases.sh
