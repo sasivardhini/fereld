@@ -138,9 +138,11 @@ class SystemState:
             self.pending_queue.clear()
             self.web_endpoints.clear()
 
-            db_tasks = Database.get_all_tasks(limit=250)
+            # Restore every active task, independent of recent history limits.
+            db_tasks = {t["task_id"]: t for t in Database.get_all_tasks(limit=250)}
+            db_tasks.update({t["task_id"]: t for t in Database.get_active_tasks()})
             queued_to_restore = []
-            for t in db_tasks:
+            for t in db_tasks.values():
                 rec = TaskRecord(**t)
                 self.tasks[rec.task_id] = rec
                 if rec.status == "QUEUED" and rec.payload_b64:
@@ -333,11 +335,11 @@ class SystemState:
 
         return evicted
 
-    def get_active_function_count(self, app_name: str, function_name: str) -> int:
+    def get_active_function_count(self, app_name: str, function_name: str, org_id: str = "default-org") -> int:
         """Returns the number of currently running tasks for a specific app and function."""
         return sum(
             1 for t in self.tasks.values()
-            if t.status == "RUNNING" and t.app_name == app_name and t.function_name == function_name
+            if t.status == "RUNNING" and t.app_name == app_name and t.function_name == function_name and t.org_id == org_id
         )
 
     async def dispatch_next_pending(self):
@@ -356,7 +358,7 @@ class SystemState:
 
                 # Check per-function concurrency limit
                 if task.concurrency_limit:
-                    running_cnt = self.get_active_function_count(task.app_name, task.function_name)
+                    running_cnt = self.get_active_function_count(task.app_name, task.function_name, task.org_id)
                     if running_cnt >= task.concurrency_limit:
                         continue  # Wait for an instance of this specific function to complete
 
@@ -373,6 +375,7 @@ class SystemState:
                     msg = {
                         "type": "RUN_TASK",
                         "task_id": task.task_id,
+                        "org_id": task.org_id,
                         "app_name": task.app_name,
                         "function_name": task.function_name,
                         "image": task.image,
@@ -440,10 +443,12 @@ class SystemState:
         for ws in dead_subs:
             subscribers.remove(ws)
 
-    async def notify_task_complete(self, task_id: str, result_b64: str, result_json: Optional[str] = None):
+    async def notify_task_complete(self, task_id: str, result_b64: str, result_json: Optional[str] = None, source_worker: Optional[str] = None):
         async with self.lock:
+            task = self.tasks.get(task_id)
+            if not task or task.status != "RUNNING" or (source_worker is not None and task.worker_id != source_worker):
+                return
             if task_id in self.tasks:
-                task = self.tasks[task_id]
                 task.status = "COMPLETED"
                 task.completed_at = time.time()
                 task.result_b64 = result_b64
@@ -471,12 +476,14 @@ class SystemState:
 
         asyncio.create_task(self.dispatch_next_pending())
 
-    async def notify_task_failed(self, task_id: str, error: str, debug_context: Optional[Dict[str, Any]] = None):
+    async def notify_task_failed(self, task_id: str, error: str, debug_context: Optional[Dict[str, Any]] = None, source_worker: Optional[str] = None):
         task = self.tasks.get(task_id)
         if not task:
             return
 
         async with self.lock:
+            if task.status != "RUNNING" or (source_worker is not None and task.worker_id != source_worker):
+                return
             if task.worker_id and task.worker_id in self.workers:
                 self.workers[task.worker_id].active_tasks = max(0, self.workers[task.worker_id].active_tasks - 1)
 
