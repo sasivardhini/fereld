@@ -470,6 +470,14 @@ class OpenModalWorker:
         # Held failed workspaces for interactive post-mortem debugging: task_id -> {workdir, image, expires_at}
         self.held_debug_sessions: Dict[str, Dict[str, Any]] = {}
 
+    def _sandbox_runtimes(self) -> list:
+        """Advertise only explicitly installed supported runtimes."""
+        try:
+            runtimes = self.docker_client.info().get("Runtimes") or {}
+            return ["docker", "gvisor"] if "runsc" in runtimes else ["docker"]
+        except Exception:
+            return ["docker"]
+
     @staticmethod
     def _build_gpu_device_requests(use_gpu, specs: dict) -> list:
         """Builds Docker NVIDIA GPU DeviceRequest list when NVIDIA hardware is advertised."""
@@ -521,7 +529,8 @@ class OpenModalWorker:
                         "ram_gb": self.specs["ram_gb"],
                         "gpus": self.specs["gpus"],
                         "max_containers": self.max_containers,
-                        "region": self.region
+                        "region": self.region,
+                        "sandbox_runtimes": await asyncio.get_running_loop().run_in_executor(None, self._sandbox_runtimes),
                     }
                     await ws.send(json.dumps(handshake))
 
@@ -1429,11 +1438,18 @@ fn(*args, **kwargs)
         req_id = msg.get("request_id")
         sandbox_id = msg.get("sandbox_id")
         image = msg.get("image", "python:3.10-slim")
-        allow_network = msg.get("allow_network", True)
+        runtime = msg.get("runtime", "docker")
+        allow_network = msg.get("allow_network", runtime == "docker")
         extra_run_kwargs = self._build_resource_kwargs(msg.get("cpu"), msg.get("memory"), allow_network=allow_network)
         loop = asyncio.get_running_loop()
 
         def _boot():
+            if runtime not in self._sandbox_runtimes():
+                raise RuntimeError(f"Sandbox runtime {runtime!r} is unavailable; no fallback is permitted")
+            if runtime == "gvisor":
+                if allow_network:
+                    raise RuntimeError("gVisor sandbox preview requires network isolation")
+                extra_run_kwargs.update(runtime="runsc", network_mode="none", cap_drop=["ALL"], user="65534:65534")
             try:
                 self.docker_client.images.get(image)
             except Exception:
@@ -1441,14 +1457,23 @@ fn(*args, **kwargs)
                     self.docker_client.images.pull(image)
                 except Exception:
                     pass
-            return self.docker_client.containers.run(
+            container = self.docker_client.containers.run(
                 image=image,
                 command=["tail", "-f", "/dev/null"],
                 detach=True,
                 remove=False,
-                name=f"om-sb-{sandbox_id[:12]}",
+                name=f"om-sb-{sandbox_id}",
                 **extra_run_kwargs
             )
+            if runtime == "gvisor":
+                try:
+                    container.reload()
+                    if container.attrs.get("HostConfig", {}).get("Runtime") != "runsc":
+                        raise RuntimeError("Docker did not confirm the requested runsc runtime")
+                except Exception:
+                    container.remove(force=True)
+                    raise
+            return container
 
         try:
             container = await loop.run_in_executor(None, _boot)
@@ -1462,6 +1487,7 @@ fn(*args, **kwargs)
                 "type": "SANDBOX_RESPONSE",
                 "request_id": req_id,
                 "status": "CREATED",
+                "runtime": runtime,
                 "sandbox_id": sandbox_id
             }))
             print(f"📦 [Sandbox Created] {sandbox_id[:8]} ({image}, ttl={int(ttl_s)}s)")

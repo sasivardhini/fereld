@@ -2,7 +2,7 @@ import uuid
 import time
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any, Union
+from typing import Literal, Optional, List, Dict, Any, Union
 from ..database import Database
 from ..state import state
 from ..auth import verify_api_key, enforce_org_ownership
@@ -12,10 +12,11 @@ router = APIRouter(prefix="/v1/sandboxes", tags=["sandboxes"])
 class SandboxCreateRequest(BaseModel):
     image: str = "python:3.10-slim"
     app_name: str = "default-app"
-    timeout: int = 600
-    cpu: float = 1.0
-    memory: str = "2GiB"
-    allow_network: bool = True
+    timeout: int = Field(default=600, ge=1, le=86400)
+    cpu: float = Field(default=1.0, gt=0, le=64, allow_inf_nan=False)
+    memory: str = Field(default="2GiB", pattern=r"^[1-9][0-9]*(?:MiB|GiB|Mi|Gi|m|g|M|G)$")
+    allow_network: Optional[bool] = None
+    runtime: Literal["docker", "gvisor"] = "docker"
 
 class SandboxExecRequest(BaseModel):
     command: Union[str, List[str]]
@@ -23,9 +24,12 @@ class SandboxExecRequest(BaseModel):
 
 @router.post("")
 async def create_sandbox(req: SandboxCreateRequest, auth=Depends(verify_api_key)):
-    worker = state.find_available_worker()
+    if req.runtime == "gvisor" and req.allow_network is True:
+        raise HTTPException(status_code=400, detail="gVisor preview requires network isolation")
+    candidates = [w for w in state.workers.values() if req.runtime in w.sandbox_runtimes and w.worker_id in state.worker_sockets and w.active_tasks < w.max_containers]
+    worker = min(candidates, key=lambda w: (w.active_tasks, w.ping_ms), default=None)
     if not worker:
-        raise HTTPException(status_code=503, detail="No worker nodes available to host sandbox")
+        raise HTTPException(status_code=503, detail=f"No available worker supports the requested sandbox runtime {req.runtime!r}")
 
     ws = state.worker_sockets.get(worker.worker_id)
     if not ws:
@@ -42,13 +46,18 @@ async def create_sandbox(req: SandboxCreateRequest, auth=Depends(verify_api_key)
         "cpu": req.cpu,
         "memory": req.memory,
         "timeout": req.timeout,
-        "allow_network": req.allow_network,
+        "runtime": req.runtime,
+        "allow_network": req.allow_network if req.allow_network is not None else req.runtime == "docker",
     })
 
     resp = await state.await_sandbox_response(req_id, timeout=30.0)
-    if not resp or resp.get("status") == "ERROR":
-        err_msg = resp.get("error", "Timeout waiting for sandbox boot") if resp else "Worker timeout"
+    if not resp or resp.get("status") != "CREATED":
+        err_msg = resp.get("error", "Unexpected sandbox boot response") if resp else "Worker timeout"
         raise HTTPException(status_code=500, detail=f"Failed to create sandbox: {err_msg}")
+
+    if req.runtime == "gvisor" and resp.get("runtime") != "gvisor":
+        await ws.send_json({"type": "TERMINATE_SANDBOX", "request_id": f"req-{uuid.uuid4().hex[:8]}", "sandbox_id": sandbox_id})
+        raise HTTPException(status_code=502, detail="Worker did not confirm gVisor execution")
 
     sb_record = Database.save_sandbox(
         sandbox_id=sandbox_id,
@@ -60,6 +69,7 @@ async def create_sandbox(req: SandboxCreateRequest, auth=Depends(verify_api_key)
         cpu=req.cpu,
         memory=req.memory,
         org_id=auth.get("org_id", "default-org"),
+        runtime=req.runtime,
     )
     return {
         "status": "RUNNING",

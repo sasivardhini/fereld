@@ -16,6 +16,7 @@ class WorkerInfo(BaseModel):
     active_tasks: int = 0
     total_tasks_completed: int = 0
     region: str = "local"
+    sandbox_runtimes: List[str] = Field(default_factory=lambda: ["docker"])
     ping_ms: float = 1.0
     connected_at: float = Field(default_factory=time.time)
     last_heartbeat: float = Field(default_factory=time.time)
@@ -124,7 +125,8 @@ class SystemState:
         ev = asyncio.Event()
         self.sandbox_wait_events[req_id] = ev
         try:
-            await asyncio.wait_for(ev.wait(), timeout=timeout)
+            if req_id not in self.sandbox_responses:
+                await asyncio.wait_for(ev.wait(), timeout=timeout)
             return self.sandbox_responses.pop(req_id, None)
         except asyncio.TimeoutError:
             return None

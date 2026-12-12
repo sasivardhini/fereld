@@ -41,7 +41,8 @@ class Sandbox:
         timeout: int = 600,
         cpu: float = 1.0,
         memory: str = "2GiB",
-        allow_network: bool = True,
+        allow_network: Optional[bool] = None,
+        runtime: str = "docker",
     ) -> "Sandbox":
         """
         Programmatically creates an isolated, long-lived sandbox container on a worker node.
@@ -56,6 +57,7 @@ class Sandbox:
             "cpu": cpu,
             "memory": memory,
             "allow_network": allow_network,
+            "runtime": runtime,
         }).encode("utf-8")
 
         req = urllib.request.Request(

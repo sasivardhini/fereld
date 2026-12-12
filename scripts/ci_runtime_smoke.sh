@@ -74,3 +74,27 @@ result = compute.remote(7)
 assert result == {"answer": 49, "container": True}, result
 print("Verified real Docker task result:", result)
 PY
+
+if [ "${OPENMODAL_TEST_GVISOR:-0}" = "1" ]; then
+timeout 120s python - <<'PY'
+import json
+import os
+import subprocess
+import openmodal
+import requests
+from openmodal.config import config
+
+with openmodal.Sandbox.create(runtime="gvisor", image="python:3.10-slim", timeout=90, memory="512MiB") as sb:
+    info = requests.get(config.control_plane_url + "/v1/sandboxes/" + sb.sandbox_id, headers={"Authorization": "Bearer " + config.api_key}, timeout=5)
+    info.raise_for_status()
+    assert info.json()["sandbox"]["runtime"] == "gvisor"
+    result = sb.exec("python", "-c", "import os, socket; s=socket.socket(); s.settimeout(1); print(os.getuid()); print(s.connect_ex(('192.0.2.1', 80)))")
+    assert result.returncode == 0, result.stderr.read()
+    uid, network_status = result.stdout.read().strip().splitlines()
+    assert uid == "65534" and int(network_status) != 0
+    inspect = json.loads(subprocess.check_output(["docker", "inspect", "om-sb-" + sb.sandbox_id], text=True))[0]
+    assert inspect["HostConfig"]["Runtime"] == "runsc"
+    assert inspect["HostConfig"]["NetworkMode"] == "none"
+    print("Verified live runsc sandbox, unprivileged execution and disabled networking")
+PY
+fi
