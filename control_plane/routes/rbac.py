@@ -24,6 +24,8 @@ async def list_orgs(auth: dict = Depends(require_role("read_only"))):
 
 @router.post("/orgs")
 async def create_org(req: OrgCreateRequest, auth: dict = Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required to create organizations")
     try:
         org = Database.create_organization(req.name)
         return org

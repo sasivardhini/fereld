@@ -66,7 +66,9 @@ STRIPE_WEBHOOK_SECRET = os.getenv("OPENMODAL_STRIPE_WEBHOOK_SECRET", "")
 
 
 def validate_startup_credentials(host: str = HOST) -> None:
-    """Fails closed if binding non-loopback without explicit non-placeholder credentials."""
+    """Reject unsupported persistence configuration and unsafe remote credentials."""
+    if DATABASE_URL and not DATABASE_URL.startswith("sqlite:///"):
+        raise RuntimeError("Unsupported OPENMODAL_DATABASE_URL: this release supports SQLite only.")
     if is_loopback_host(host):
         if not ADMIN_API_KEY or not CLUSTER_TOKEN:
             raise RuntimeError("Control plane credentials could not be initialized.")

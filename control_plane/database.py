@@ -1529,55 +1529,57 @@ class Database:
 
     @staticmethod
     def topup_wallet(org_id: str, amount_usd: float, description: str = "Wallet Top-Up") -> dict:
+        import math
         import uuid
-        conn = get_db()
-        cursor = conn.cursor()
+        from contextlib import closing
+        if not math.isfinite(amount_usd) or amount_usd <= 0:
+            raise ValueError("Credit amount must be finite and positive")
         now = time.time()
-        # Ensure wallet exists
-        cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 0.0, 0.0, 0, now, now))
-        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, now, org_id))
-        
-        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
-        cursor.execute("""
-        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
-        VALUES (?, ?, ?, 'TOPUP', ?, NULL, ?)
-        """, (tx_id, org_id, amount_usd, description, now))
-        conn.commit()
-        
-        cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-        updated = dict(cursor.fetchone())
-        conn.close()
-        return updated
+        with closing(get_db()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 0.0, 0.0, 0, now, now))
+            conn.execute("UPDATE billing_wallets SET balance_usd = balance_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, now, org_id))
+            conn.execute("""
+                INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
+                VALUES (?, ?, ?, 'TOPUP', ?, NULL, ?)
+            """, (f"tx_{uuid.uuid4().hex}", org_id, amount_usd, description, now))
+            return dict(conn.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,)).fetchone())
 
     @staticmethod
     def deduct_wallet(org_id: str, amount_usd: float, task_id: Optional[str] = None, description: str = "Compute Usage") -> bool:
+        import math
         import uuid
-        conn = get_db()
-        cursor = conn.cursor()
+        from contextlib import closing
+        if not math.isfinite(amount_usd) or amount_usd <= 0:
+            raise ValueError("Debit amount must be finite and positive")
         now = time.time()
-        cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
-        row = cursor.fetchone()
-        if not row:
-            # Seed wallet with $50 credit
-            cursor.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, 50.0, 0.0, 0, now, now))
-            conn.commit()
-            cursor.execute("SELECT balance_usd FROM billing_wallets WHERE org_id = ?", (org_id,))
-            row = cursor.fetchone()
-        
-        bal = row["balance_usd"]
-        if bal < amount_usd:
-            conn.close()
-            return False  # Insufficient funds
-        
-        cursor.execute("UPDATE billing_wallets SET balance_usd = balance_usd - ?, total_spent_usd = total_spent_usd + ?, updated_at = ? WHERE org_id = ?", (amount_usd, amount_usd, now, org_id))
-        tx_id = f"tx_{uuid.uuid4().hex[:12]}"
-        cursor.execute("""
-        INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
-        VALUES (?, ?, ?, 'TASK_DEDUCTION', ?, ?, ?)
-        """, (tx_id, org_id, amount_usd, description, task_id, now))
-        conn.commit()
-        conn.close()
-        return True
+        # Serialize the duplicate check, conditional debit and ledger insert.
+        # No funds can be spent twice by concurrent SQLite writers.
+        with closing(get_db()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if task_id is not None:
+                prior = conn.execute(
+                    "SELECT amount_usd FROM billing_transactions WHERE org_id = ? AND task_id = ? AND type = 'TASK_DEDUCTION'",
+                    (org_id, task_id),
+                ).fetchone()
+                if prior is not None:
+                    if prior["amount_usd"] != amount_usd:
+                        raise ValueError("Conflicting amount for previously charged task")
+                    return True
+            initial_balance = 50.0 if org_id == "default-org" else 0.0
+            conn.execute("INSERT OR IGNORE INTO billing_wallets VALUES (?, ?, ?, ?, ?, ?)", (org_id, initial_balance, 0.0, 0, now, now))
+            updated = conn.execute("""
+                UPDATE billing_wallets
+                SET balance_usd = balance_usd - ?, total_spent_usd = total_spent_usd + ?, updated_at = ?
+                WHERE org_id = ? AND balance_usd >= ?
+            """, (amount_usd, amount_usd, now, org_id, amount_usd))
+            if updated.rowcount != 1:
+                return False
+            conn.execute("""
+                INSERT INTO billing_transactions (transaction_id, org_id, amount_usd, type, description, task_id, created_at)
+                VALUES (?, ?, ?, 'TASK_DEDUCTION', ?, ?, ?)
+            """, (f"tx_{uuid.uuid4().hex}", org_id, amount_usd, description, task_id, now))
+            return True
 
     @staticmethod
     def list_transactions(org_id: str = "default-org", limit: int = 50) -> List[dict]:
