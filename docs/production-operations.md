@@ -43,3 +43,9 @@ Only real joined workers provide capacity. Setting a cloud provider name alone d
 ## Release gates
 
 Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.
+
+## API credential storage and upgrade
+
+The database now stores a one-way SHA-256 digest of each API key rather than the replayable key itself. Newly generated keys are high-entropy random values, returned only at creation. Existing keys are migrated during database initialization and keep working without changing client configuration. Key listings no longer display token fragments. Root credentials are authenticated against current configuration, not a stale database record.
+
+Before upgrading, take a restricted, encrypted backup and test the migration on a copy. Older releases cannot authenticate hashed tenant keys; do not roll back the application alone without a compatible database restoration. Previous backups, SQLite free pages and WAL files may still contain historical plaintext keys; rotate credentials if exposure is suspected and follow your organization's storage-retention procedures. This migration is not full database encryption or secret-manager integration.
