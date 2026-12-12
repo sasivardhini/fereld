@@ -21,7 +21,7 @@ export OPENMODAL_HOST=127.0.0.1
 export OPENMODAL_PORT=18080
 export OPENMODAL_CONTROL_PLANE_URL=http://127.0.0.1:18080
 export OPENMODAL_DB_PATH="$work/openmodal.db"
-unset OPENMODAL_DATABASE_URL
+if [ "${OPENMODAL_TEST_POSTGRES:-0}" != "1" ]; then unset OPENMODAL_DATABASE_URL; fi
 export OPENMODAL_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export OPENMODAL_CLUSTER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 echo "::add-mask::$OPENMODAL_API_KEY"
