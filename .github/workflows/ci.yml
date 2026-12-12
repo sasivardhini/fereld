@@ -201,7 +201,12 @@ jobs:
           import psycopg
           with psycopg.connect("postgresql://openmodal:ci-only-password@127.0.0.1:5432/postgres", autocommit=True) as conn:
               conn.execute("CREATE DATABASE openmodal_runtime")
+              conn.execute("CREATE DATABASE openmodal_migration")
           PY
+      - name: Verify offline SQLite migration
+        env:
+          OPENMODAL_POSTGRES_MIGRATION_TEST_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_migration
+        run: python -m unittest tests.test_sqlite_postgres_migration -v
       - name: Verify SDK and Docker execution with PostgreSQL
         env:
           OPENMODAL_DATABASE_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_runtime
