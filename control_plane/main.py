@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains
 from .routes import health
-from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE
+from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
 from .scheduler import scheduler
 from .autoscaler import autoscaler
 from .database import init_db, Database
@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
     ║   • API Documentation: http://{HOST}:{PORT}/docs
     ║   • OpenAI Gateway:   http://{HOST}:{PORT}/v1/chat/completions
     ║   • Scale-to-Zero:    http://{HOST}:{PORT}/web/{{app}}/{{fn}}
-    ║   • Storage:          Persistent SQLite ({os.getenv('OPENMODAL_DB_PATH', 'openmodal.db')})
+    ║   • Storage:          Persistent {database_backend()}
     ╚════════════════════════════════════════════════════════════════════╝{dev_note}
     """
     print(banner)
