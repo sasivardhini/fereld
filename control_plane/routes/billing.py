@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 import uuid
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, HTTPException, Depends, Request, Query
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from .. import config
@@ -14,7 +14,7 @@ from ..auth import verify_api_key, enforce_org_ownership, require_role
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 
 class TopupRequest(BaseModel):
-    amount_usd: float = Field(gt=0.0, description="Amount in USD to add to wallet")
+    amount_usd: float = Field(gt=0.0, le=1000000.0, allow_inf_nan=False, description="Amount in USD to add to wallet")
     org_id: Optional[str] = None
     description: Optional[str] = "Manual Wallet Top-Up"
 
@@ -49,7 +49,7 @@ async def topup_wallet(req: TopupRequest, auth=Depends(require_role("admin"))):
     }
 
 @router.get("/transactions")
-async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=Depends(verify_api_key)):
+async def list_transactions(org_id: Optional[str] = None, limit: int = Query(default=50, ge=1, le=500), auth=Depends(verify_api_key)):
     target_org = org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing transactions")
     txs = Database.list_transactions(target_org, limit=limit)
@@ -94,9 +94,7 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> N
 @router.post("/webhook/stripe")
 async def stripe_webhook(request: Request):
     """
-    Stripe-compatible webhook handler for automated credit recharging.
-    Parses checkout.session.completed or charge.succeeded and adds credits.
-    Verifies Stripe-Signature HMAC when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured.
+    Authenticate Stripe webhooks, but do not credit wallets until reconciliation is implemented.
     """
     raw_body = await request.body()
     webhook_secret = STRIPE_WEBHOOK_SECRET or getattr(config, "STRIPE_WEBHOOK_SECRET", "")
@@ -105,7 +103,7 @@ async def stripe_webhook(request: Request):
     else:
         raise HTTPException(
             status_code=503,
-            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required when binding to a non-loopback host.",
+            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required.",
         )
 
     try:
