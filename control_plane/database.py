@@ -392,6 +392,7 @@ def init_db():
         ("workflows", "org_id", "TEXT DEFAULT 'default-org'"),
         ("artifacts", "org_id", "TEXT DEFAULT 'default-org'"),
         ("sandboxes", "org_id", "TEXT DEFAULT 'default-org'"),
+        ("sandboxes", "runtime", "TEXT DEFAULT 'docker'"),
         ("registered_llms", "org_id", "TEXT DEFAULT 'default-org'"),
         ("registered_llms", "invocation_meta_json", "TEXT DEFAULT '{}'"),
         ("registered_llms", "payload_b64", "TEXT"),
@@ -1708,19 +1709,20 @@ class Database:
 
     # ---------------- Programmatic Sandboxes Methods ----------------
     @staticmethod
-    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB", org_id: str = "default-org") -> dict:
+    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB", org_id: str = "default-org", runtime: str = "docker") -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT OR REPLACE INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-        """, (sandbox_id, org, app_name, worker_id, image, status, timeout, cpu, memory, now))
+        INSERT OR REPLACE INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at, runtime)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+        """, (sandbox_id, org, app_name, worker_id, image, status, timeout, cpu, memory, now, runtime))
         conn.commit()
         conn.close()
         return {
             "sandbox_id": sandbox_id,
+            "runtime": runtime,
             "org_id": org,
             "app_name": app_name,
             "worker_id": worker_id,
