@@ -1046,19 +1046,12 @@ class Database:
 
     @staticmethod
     def claim_volume(volume_name: str, org_id: str = "default-org") -> str:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,))
-        row = cursor.fetchone()
-        if row:
-            owner = row["org_id"] or "default-org"
-            conn.close()
-            return owner
         org = org_id or "default-org"
-        cursor.execute("INSERT INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (volume_name, org, time.time()))
-        conn.commit()
-        conn.close()
-        return org
+        with closing(get_db()) as conn, conn:
+            _begin_serialized_write(conn, 761004)
+            conn.execute("INSERT INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (volume_name, org, time.time()))
+            row = conn.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,)).fetchone()
+            return row["org_id"] or "default-org"
 
     # App Lifecycle Management
     @staticmethod
