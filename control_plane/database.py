@@ -1877,8 +1877,7 @@ class Database:
         cursor = conn.cursor()
         now = time.time()
         cursor.execute(
-            "INSERT INTO acme_challenges (token, domain, key_authorization, created_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT (token) DO UPDATE SET domain = excluded.domain, key_authorization = excluded.key_authorization, created_at = excluded.created_at",
+            "INSERT INTO acme_challenges (token, domain, key_authorization, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (token) DO UPDATE SET domain = excluded.domain, key_authorization = excluded.key_authorization, created_at = excluded.created_at",
             (token, domain.lower().strip(), key_authorization, now),
         )
         conn.commit()
