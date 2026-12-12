@@ -294,7 +294,7 @@ class TestV16CompleteFeatures(unittest.TestCase):
             status, raw = asyncio.run(_asgi_request(app, "POST", "/v1/domains", headers=headers, body=reg_body))
             self.assertEqual(status, 200)
             dom = json.loads(raw.decode("utf-8"))["domain"]
-            self.assertEqual(dom["ssl_status"], "ACTIVE")
+            self.assertEqual(dom["ssl_status"], "SELF_SIGNED" if shutil.which("openssl") else "ERROR")
             if shutil.which("openssl"):
                 self.assertTrue(Path(dom["cert_path"]).exists())
                 self.assertTrue(dom["cert_fingerprint"])
@@ -307,6 +307,8 @@ class TestV16CompleteFeatures(unittest.TestCase):
             status, acme_raw = asyncio.run(_asgi_request(app, "GET", "/.well-known/acme-challenge/tok-xyz"))
             self.assertEqual(status, 200)
             self.assertEqual(acme_raw.decode("utf-8"), "tok-xyz.custom-jwk-thumbprint")
+            status, _ = asyncio.run(_asgi_request(app, "GET", "/.well-known/acme-challenge/unknown-token"))
+            self.assertEqual(status, 404)
 
             # Test subpath middleware rewrite on Host header -> hits /web/nonexistent-app/infer/v1/predict -> 404 from web_endpoints
             status, err_raw = asyncio.run(
