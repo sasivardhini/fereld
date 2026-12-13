@@ -1003,6 +1003,56 @@ class Phase291314GateTests(unittest.TestCase):
                 sock.sendall(b"GET openmodal:e2e\r\n")
                 get_resp = sock.recv(1024).decode("utf-8", errors="replace")
                 self.assertIn("verified", get_resp)
+
+                sock.sendall(b"SAVE\r\n")
+                save_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                self.assertTrue(save_resp.startswith("+OK"), f"Unexpected SAVE reply: {save_resp!r}")
+
+            # Verify persistent volume survives container replacement
+            subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True, check=True, timeout=10)
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    f"openmodal-svc-{sid}",
+                    "-p",
+                    "127.0.0.1::6379",
+                    "-v",
+                    f"openmodal-svc-{sid}-data:/data",
+                    "redis:7-alpine",
+                    "redis-server",
+                    "--requirepass",
+                    password,
+                ],
+                capture_output=True,
+                check=True,
+                timeout=15,
+            )
+            port_out2 = subprocess.run(
+                ["docker", "port", f"openmodal-svc-{sid}", "6379/tcp"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            ).stdout.strip()
+            host_port2 = int(port_out2.splitlines()[0].rsplit(":", 1)[1])
+            for _ in range(15):
+                try:
+                    with socket.create_connection(("127.0.0.1", host_port2), timeout=2.0) as sock2:
+                        sock2.sendall(f"AUTH {password}\r\n".encode("utf-8"))
+                        if not sock2.recv(1024).decode("utf-8", errors="replace").startswith("+OK"):
+                            time.sleep(0.2)
+                            continue
+                        sock2.sendall(b"GET openmodal:e2e\r\n")
+                        get_resp2 = sock2.recv(1024).decode("utf-8", errors="replace")
+                        self.assertIn("verified", get_resp2)
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            else:
+                self.fail("Managed Redis volume did not persist across container replacement")
         finally:
             if sid:
                 subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
