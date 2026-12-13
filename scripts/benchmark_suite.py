@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import shutil
@@ -27,7 +28,7 @@ def _free_port() -> int:
 
 def _percentile(values: List[float], pct: float) -> float:
     ordered = sorted(values)
-    idx = min(len(ordered) - 1, max(0, int((pct / 100.0) * len(ordered))))
+    idx = math.ceil(pct / 100 * len(ordered)) - 1
     return ordered[idx]
 
 
@@ -70,7 +71,8 @@ def main() -> None:
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
-    commit_sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=str(repo_root), text=True).strip()
+    commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo_root, text=True).strip())
     api_key = f"om_bench_{uuid.uuid4().hex}"
     cluster_token = f"om_cluster_{uuid.uuid4().hex}"
     pg_url = (
@@ -82,6 +84,7 @@ def main() -> None:
 
     report: Dict[str, Any] = {
         "commit": commit_sha,
+        "dirty_worktree": dirty,
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hardware": {
             "system": platform.system(),
