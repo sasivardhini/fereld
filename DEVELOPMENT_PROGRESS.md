@@ -54,9 +54,19 @@
 - [x] Adversarial security & isolation test suite ([tests/test_phase4_security.py](tests/test_phase4_security.py))
 - [ ] OpenID Connect (OIDC) / enterprise SSO & OpenBao external secret manager adapter
 
+## Phase 5 — Coolify-Class Application Hosting
+- [x] Persistent deployment control plane (`projects`, `environments`, `hosted_apps`, `app_deployments`, `app_volumes`, `managed_services`, `webhook_deliveries`) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/hosting.py](control_plane/hosting.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
+- [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication)
+- [x] Immutable image-digest deployments, health-aware rollout preservation, and exact image-digest rollback
+- [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with encrypted credentials & persistent app volumes
+- [ ] Live BuildKit / Docker Compose / Nixpacks build runner integration
+
+## Phase 6 — Networking and Trusted HTTPS
+- [x] Managed Caddyfile & Traefik v3 dynamic gateway config generation with HTTP->HTTPS, SSE/WS streaming (`flush_interval -1`), and health checks ([control_plane/networking.py](control_plane/networking.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
+- [x] Domain ownership DNS TXT verification token & tenant-isolated internal service discovery (`resolve_internal_service`)
+- [ ] Live ACME Let's Encrypt production DNS-01/HTTP-01 issuance & renewal integration test
+
 ## Remaining Phases
-- [ ] Phase 5 — Coolify-class application hosting
-- [ ] Phase 6 — Networking and trusted HTTPS
 - [ ] Phase 7 — GPU compute and cloud provisioning
 - [ ] Phase 8 — High-performance AI inference
 - [ ] Phase 9 — AI agent execution platform
