@@ -60,6 +60,48 @@ TOOLS: List[Dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "openmodal_plan_rollback",
+        "description": "Create a server-side, action-bound approval request (`gate_id`) to roll back an application to a previous verified deployment.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app_id": {"type": "string"},
+                "target_deployment_id": {"type": "string"},
+            },
+            "required": ["app_id", "target_deployment_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "openmodal_execute_rollback",
+        "description": "Execute an application rollback using a server-issued, single-use, action-bound (`approval_gate_id`, `approval_token`).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app_id": {"type": "string"},
+                "target_deployment_id": {"type": "string"},
+                "approval_gate_id": {"type": "string"},
+                "approval_token": {"type": "string"},
+            },
+            "required": ["app_id", "target_deployment_id", "approval_gate_id", "approval_token"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "openmodal_inference_chat",
+        "description": "Send a chat completion request through OpenModal's OpenAI-compatible inference gateway.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "engine": {"type": "string"},
+                "model": {"type": "string"},
+                "messages": {"type": "array"},
+            },
+            "required": ["model", "messages"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -128,6 +170,52 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "image_tag": str(arguments["image_tag"]).strip(),
                 "approval_gate_id": gate_id,
                 "approval_token": approval_token,
+            },
+        )
+
+    if name == "openmodal_plan_rollback":
+        app_id = str(arguments["app_id"]).strip()
+        target_dep_id = str(arguments["target_deployment_id"]).strip()
+        if not app_id or not target_dep_id:
+            raise ValueError("app_id and target_deployment_id must not be empty")
+        action_payload = {"app_id": app_id, "target_deployment_id": target_dep_id}
+        gate = _api_request(
+            "POST",
+            "/v1/agents/approvals",
+            {"action_name": "hosting.rollback", "payload": action_payload},
+        )
+        return {
+            "dry_run": True,
+            "requires_human_approval": True,
+            "approval_gate_id": gate["gate_id"],
+            "action_hash": gate.get("action_hash"),
+            "expires_at": gate.get("expires_at"),
+            "plan": action_payload,
+        }
+
+    if name == "openmodal_execute_rollback":
+        gate_id = str(arguments.get("approval_gate_id") or "").strip()
+        approval_token = str(arguments.get("approval_token") or "").strip()
+        if not gate_id or not approval_token:
+            raise PermissionError("Server-issued approval_gate_id and approval_token are required.")
+        return _api_request(
+            "POST",
+            f"/v1/hosting/apps/{arguments['app_id']}/rollback",
+            {
+                "target_deployment_id": str(arguments["target_deployment_id"]).strip(),
+                "approval_gate_id": gate_id,
+                "approval_token": approval_token,
+            },
+        )
+
+    if name == "openmodal_inference_chat":
+        return _api_request(
+            "POST",
+            "/v1/inference/chat/completions",
+            {
+                "engine": str(arguments.get("engine") or "vllm").strip(),
+                "model": str(arguments["model"]).strip(),
+                "messages": list(arguments["messages"]),
             },
         )
 
