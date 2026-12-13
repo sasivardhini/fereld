@@ -207,6 +207,96 @@ class TemporalWorkflowAdapter:
             "task_queue": task_queue.strip(),
         }
 
+    @classmethod
+    async def execute_workflow(
+        cls,
+        *,
+        org_id: str,
+        workflow_name: str,
+        steps: List[Dict[str, Any]],
+        task_queue: str = "openmodal-workflows",
+        namespace: str = "default",
+        address: Optional[str] = None,
+        require_temporal: bool = False,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes a workflow on a real Temporal server when `temporalio` + `address` are available;
+        if `require_temporal=True`, fails closed instead of falling back to PersistentWorkflowEngine.
+        """
+        import os
+
+        target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
+        if cls.is_temporal_available() and target_addr:
+            from temporalio.client import Client
+
+            wf_id = f"om-wf-{uuid.uuid4().hex[:12]}"
+            client = await Client.connect(target_addr, namespace=namespace)
+            handle = await client.start_workflow(
+                workflow_name,
+                {"org_id": org_id, "steps": steps, "payload": payload or {}},
+                id=wf_id,
+                task_queue=task_queue,
+            )
+            return {
+                "backend": "temporal",
+                "workflow_id": handle.id,
+                "run_id": handle.result_run_id,
+                "namespace": namespace,
+                "task_queue": task_queue,
+                "status": "STARTED",
+            }
+        if require_temporal:
+            reason = "temporalio SDK not installed" if not cls.is_temporal_available() else "OPENMODAL_TEMPORAL_ADDRESS not configured"
+            raise RuntimeError(f"Temporal execution required but unavailable: {reason}")
+        from .durable_scheduler import PersistentWorkflowEngine
+
+        dag_run = PersistentWorkflowEngine.create_run(
+            org_id=org_id,
+            workflow_name=workflow_name,
+            steps=steps,
+            payload=payload,
+        )
+        return {"backend": "persistent_local_dag", **dag_run}
+
+
+class InferenceEngineAdapter:
+    """
+    Fail-closed adapter for real vLLM, SGLang, and llama.cpp OpenAI-compatible inference servers.
+    """
+
+    @staticmethod
+    def probe_engines() -> Dict[str, Dict[str, Any]]:
+        import importlib.util
+        import os
+        import shutil
+
+        return {
+            "vllm": {
+                "installed": importlib.util.find_spec("vllm") is not None,
+                "endpoint": os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
+            },
+            "sglang": {
+                "installed": importlib.util.find_spec("sglang") is not None,
+                "endpoint": os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
+            },
+            "llama_cpp": {
+                "installed": (importlib.util.find_spec("llama_cpp") is not None) or bool(shutil.which("llama-server")),
+                "endpoint": os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
+            },
+        }
+
+    @classmethod
+    def resolve_endpoint(cls, engine: str) -> str:
+        key = (engine or "").strip().lower()
+        engines = cls.probe_engines()
+        if key not in engines:
+            raise ValueError(f"Unsupported inference engine '{engine}'; expected one of {list(engines.keys())}")
+        endpoint = engines[key].get("endpoint")
+        if not endpoint:
+            raise RuntimeError(f"Inference engine '{key}' is not configured with a live runtime endpoint")
+        return endpoint
+
 
 class BrowserSandboxRunner:
     """

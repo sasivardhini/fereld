@@ -1661,6 +1661,45 @@ class Phase291314GateTests(unittest.TestCase):
             with psycopg.connect(admin_url, autocommit=True) as conn:
                 conn.execute(f"DROP DATABASE IF EXISTS {dr_db} WITH (FORCE)")
 
+    def test_temporal_and_inference_engine_adapters_fail_closed(self):
+        import asyncio
+        from control_plane.agent_platform import InferenceEngineAdapter, TemporalWorkflowAdapter
+
+        # 1. InferenceEngineAdapter fails closed unless endpoint URL is configured
+        probes = InferenceEngineAdapter.probe_engines()
+        self.assertIn("vllm", probes)
+        self.assertIn("sglang", probes)
+        self.assertIn("llama_cpp", probes)
+        with self.assertRaises(ValueError):
+            InferenceEngineAdapter.resolve_endpoint("unknown-engine")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OPENMODAL_VLLM_URL", None)
+            with self.assertRaises(RuntimeError):
+                InferenceEngineAdapter.resolve_endpoint("vllm")
+        with patch.dict(os.environ, {"OPENMODAL_VLLM_URL": "http://127.0.0.1:8001/v1"}):
+            self.assertEqual(InferenceEngineAdapter.resolve_endpoint("vllm"), "http://127.0.0.1:8001/v1")
+
+        # 2. TemporalWorkflowAdapter fails closed when require_temporal=True and Temporal is unavailable
+        with self.assertRaises(RuntimeError):
+            asyncio.run(
+                TemporalWorkflowAdapter.execute_workflow(
+                    org_id="org-tmp",
+                    workflow_name="wf-fail-closed",
+                    steps=[{"step_id": "s1", "action": "noop"}],
+                    require_temporal=True,
+                )
+            )
+        res = asyncio.run(
+            TemporalWorkflowAdapter.execute_workflow(
+                org_id="org-tmp",
+                workflow_name="wf-local-dag",
+                steps=[{"step_id": "s1", "action": "noop"}],
+                require_temporal=False,
+            )
+        )
+        self.assertEqual(res["backend"], "persistent_local_dag")
+        self.assertIn("run_id", res)
+
 
 if __name__ == "__main__":
     unittest.main()

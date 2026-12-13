@@ -163,6 +163,15 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.click("button:has-text('Theme: dark')")
                         self.assertIn("Theme: light", page.text_content("header"))
 
+                        page.click("button:has-text('WORKERS')")
+                        self.assertIn("Registered GPUs: 0", page.text_content("main"))
+
+                        page.click("button:has-text('HOSTING')")
+                        page.wait_for_function("document.body.innerText.includes('postgres')", timeout=10000)
+
+                        page.click("button:has-text('BILLING')")
+                        page.wait_for_function("document.body.innerText.includes('$50.00')", timeout=10000)
+
                         page.click("button:has-text('PLAYGROUND')")
                         page.click("button:has-text('Send GET')")
                         page.wait_for_function("document.body.innerText.includes('node_id')", timeout=10000)
