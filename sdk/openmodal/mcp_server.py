@@ -1,7 +1,8 @@
 """OpenModal Model Context Protocol (MCP) stdio server for coding agents.
 
-Allows Claude Code, Cursor, Codex, and Antigravity to inspect cluster capacity,
-list AI infrastructure templates, generate dry-run deployment plans, and execute
+Standalone SDK module (zero control_plane imports) allowing Claude Code, Cursor,
+Codex, and Antigravity to inspect cluster capacity, list live API-backed AI
+templates, request server-side action-bound deployment approvals, and execute
 approved deployments over scoped API keys.
 """
 from __future__ import annotations
@@ -24,36 +25,38 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "openmodal_list_templates",
-        "description": "List pinned AI and database service templates (Ollama, vLLM, Open WebUI, Qdrant, Postgres, n8n, Langfuse, etc.).",
+        "description": "List live API-backed AI and database service templates from the OpenModal control plane.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
         "name": "openmodal_plan_deploy",
-        "description": "Generate a non-destructive dry-run deployment plan before requesting human approval.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "app_name": {"type": "string"},
-                "image_tag": {"type": "string"},
-                "template": {"type": "string"},
-                "gpu_type": {"type": "string"},
-            },
-            "required": ["app_name"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "openmodal_execute_deploy",
-        "description": "Execute a deployment on OpenModal. Requires explicit human approval (`approved=true`) when approval policy is enabled.",
+        "description": "Create a server-side, action-bound approval request (`gate_id`) for a deployment before requesting human admin authorization.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "app_id": {"type": "string"},
                 "commit_sha": {"type": "string"},
                 "image_tag": {"type": "string"},
-                "approved": {"type": "boolean"},
+                "template": {"type": "string"},
+                "gpu_type": {"type": "string"},
             },
-            "required": ["app_id", "image_tag", "approved"],
+            "required": ["app_id", "image_tag"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "openmodal_execute_deploy",
+        "description": "Execute a deployment using a server-issued, single-use, action-bound (`gate_id`, `approval_token`) granted by a human admin.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app_id": {"type": "string"},
+                "commit_sha": {"type": "string"},
+                "image_tag": {"type": "string"},
+                "approval_gate_id": {"type": "string"},
+                "approval_token": {"type": "string"},
+            },
+            "required": ["app_id", "image_tag", "approval_gate_id", "approval_token"],
             "additionalProperties": False,
         },
     },
@@ -84,36 +87,47 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": status, "inference_engines": engines.get("engines", {})}
 
     if name == "openmodal_list_templates":
-        from control_plane.hosting import SERVICE_TEMPLATES
-
-        return {"templates": SERVICE_TEMPLATES}
+        return _api_request("GET", "/v1/hosting/templates")
 
     if name == "openmodal_plan_deploy":
-        app_name = str(arguments["app_name"]).strip()
-        if not app_name:
-            raise ValueError("app_name must not be empty")
+        app_id = str(arguments["app_id"]).strip()
+        image_tag = str(arguments["image_tag"]).strip()
+        commit_sha = str(arguments.get("commit_sha") or "HEAD").strip()
+        if not app_id or not image_tag:
+            raise ValueError("app_id and image_tag must not be empty")
+        action_payload = {"app_id": app_id, "commit_sha": commit_sha, "image_tag": image_tag}
+        gate = _api_request(
+            "POST",
+            "/v1/agents/approvals",
+            {"action_name": "hosting.deploy", "payload": action_payload},
+        )
         return {
             "dry_run": True,
             "requires_human_approval": True,
+            "approval_gate_id": gate["gate_id"],
+            "action_hash": gate.get("action_hash"),
+            "expires_at": gate.get("expires_at"),
             "plan": {
-                "app_name": app_name,
-                "image_tag": arguments.get("image_tag") or "auto-build",
+                **action_payload,
                 "template": arguments.get("template"),
                 "gpu_type": arguments.get("gpu_type"),
-                "next_step": "Confirm plan with user and call openmodal_execute_deploy with approved=true.",
+                "next_step": f"Ask an org admin to approve gate '{gate['gate_id']}' via POST /v1/agents/approvals/{gate['gate_id']}/resolve, then call openmodal_execute_deploy with the issued approval_token.",
             },
         }
 
     if name == "openmodal_execute_deploy":
-        require_approval = os.getenv("OPENMODAL_MCP_REQUIRE_APPROVAL", "1").strip() != "0"
-        if require_approval and not arguments.get("approved"):
-            raise PermissionError("Deployment blocked: explicit human approval (approved=true) is required.")
+        gate_id = str(arguments.get("approval_gate_id") or "").strip()
+        approval_token = str(arguments.get("approval_token") or "").strip()
+        if not gate_id or not approval_token:
+            raise PermissionError("Server-issued approval_gate_id and approval_token are required.")
         return _api_request(
             "POST",
             f"/v1/hosting/apps/{arguments['app_id']}/deploy",
             {
-                "commit_sha": arguments.get("commit_sha") or "HEAD",
-                "image_tag": arguments["image_tag"],
+                "commit_sha": str(arguments.get("commit_sha") or "HEAD").strip(),
+                "image_tag": str(arguments["image_tag"]).strip(),
+                "approval_gate_id": gate_id,
+                "approval_token": approval_token,
             },
         )
 
@@ -133,7 +147,7 @@ def handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             result = {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "openmodal-mcp", "version": "0.1.0"},
+                "serverInfo": {"name": "openmodal-mcp", "version": "0.2.0"},
             }
         elif method == "tools/list":
             result = {"tools": TOOLS}

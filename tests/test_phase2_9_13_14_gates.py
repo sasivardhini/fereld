@@ -2355,48 +2355,159 @@ class Phase291314GateTests(unittest.TestCase):
             srv.server_close()
 
     def test_ai_templates_and_mcp_server_approval_gate(self):
-        from sdk.openmodal.mcp_server import handle_jsonrpc_message
+        import asyncio
+        import json as _json
+        from fastapi import HTTPException
+        from control_plane.database import Database
+        from control_plane.hosting import HostingPlatform
+        from control_plane.routes.hosting import DeployReq, deploy_app, list_service_templates
+        from control_plane.routes.platform import ApprovalCreateReq, ApprovalResolveReq, request_approval, resolve_approval
+        from control_plane.routes.security import require_role
+        from sdk.openmodal import mcp_server
 
-        init_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        init_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "openmodal-mcp")
 
-        tools_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tools_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
         self.assertIn("openmodal_plan_deploy", tool_names)
         self.assertIn("openmodal_execute_deploy", tool_names)
 
-        tpl_resp = handle_jsonrpc_message(
-            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "openmodal_list_templates", "arguments": {}}}
-        )
-        import json as _json
-        tpls = _json.loads(tpl_resp["result"]["content"][0]["text"])["templates"]
-        for expected in ("ollama", "open-webui", "vllm", "qdrant", "postgres", "langfuse"):
-            self.assertIn(expected, tpls)
+        org_id = Database.create_organization("mcp-org")["org_id"]
+        member_key = Database.create_api_key("mcp-member", org_id=org_id, role="member")["token"]
+        member_auth = {"org_id": org_id, "role": "member", "key_id": "mcp-member"}
+        admin_auth = {"org_id": org_id, "role": "admin", "key_id": "mcp-admin"}
+        proj = HostingPlatform.create_project(org_id, "mcp-proj")
+        env = HostingPlatform.create_environment(org_id, proj["project_id"], "prod")
+        app_rec = HostingPlatform.create_app(org_id, proj["project_id"], env["env_id"], "mcp-app")
 
-        plan_resp = handle_jsonrpc_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {"name": "openmodal_plan_deploy", "arguments": {"app_name": "rag-api", "template": "ollama"}},
-            }
-        )
-        plan = _json.loads(plan_resp["result"]["content"][0]["text"])
-        self.assertTrue(plan["dry_run"])
-        self.assertTrue(plan["requires_human_approval"])
+        def _fake_api_request(method: str, path: str, body=None, auth=member_auth):
+            try:
+                if method == "GET" and path == "/v1/hosting/templates":
+                    return asyncio.run(list_service_templates(auth=auth))
+                if method == "POST" and path == "/v1/agents/approvals":
+                    return asyncio.run(request_approval(ApprovalCreateReq(**body), auth=auth))
+                if method == "POST" and path == f"/v1/hosting/apps/{app_rec['app_id']}/deploy":
+                    return asyncio.run(deploy_app(app_rec["app_id"], DeployReq(**body), auth=auth))
+                raise AssertionError(f"Unexpected MCP call: {method} {path}")
+            except HTTPException as exc:
+                raise RuntimeError(f"OpenModal API HTTP {exc.status_code}: {exc.detail}") from exc
 
-        denied_resp = handle_jsonrpc_message(
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "openmodal_execute_deploy",
-                    "arguments": {"app_id": "app_1", "image_tag": "app:v1", "approved": False},
-                },
-            }
-        )
-        self.assertIn("explicit human approval", denied_resp["error"]["message"])
+        with patch.object(mcp_server, "_api_request", side_effect=_fake_api_request):
+            # 1. Live API-backed templates (zero control_plane import in mcp_server)
+            tpl_resp = mcp_server.handle_jsonrpc_message(
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "openmodal_list_templates", "arguments": {}}}
+            )
+            tpls = _json.loads(tpl_resp["result"]["content"][0]["text"])["templates"]
+            for expected in ("ollama", "open-webui", "vllm", "qdrant", "postgres", "langfuse"):
+                self.assertIn(expected, tpls)
+
+            # 2. Dry-run plan creates server-side action-bound gate_id
+            plan_resp = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "openmodal_plan_deploy",
+                        "arguments": {"app_id": app_rec["app_id"], "commit_sha": "abc123", "image_tag": "app:v1"},
+                    },
+                }
+            )
+            plan = _json.loads(plan_resp["result"]["content"][0]["text"])
+            self.assertTrue(plan["dry_run"])
+            gate_id = plan["approval_gate_id"]
+
+            # 3. Caller cannot bypass with missing/forged token
+            denied_resp = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "openmodal_execute_deploy",
+                        "arguments": {
+                            "app_id": app_rec["app_id"],
+                            "commit_sha": "abc123",
+                            "image_tag": "app:v1",
+                            "approval_gate_id": gate_id,
+                            "approval_token": "forged",
+                        },
+                    },
+                }
+            )
+            self.assertIn("403", denied_resp["error"]["message"])
+
+        # 4. Member cannot approve; admin approves and gets single-use token
+        with self.assertRaises(HTTPException) as ctx_mem:
+            asyncio.run(require_role("admin")(f"Bearer {member_key}"))
+        self.assertEqual(ctx_mem.exception.status_code, 403)
+        adm_res = asyncio.run(resolve_approval(gate_id, ApprovalResolveReq(approved=True), auth=admin_auth))
+        approval_token = adm_res["approval_token"]
+
+        # 5. Tampering with image_tag fails action_hash verification, exact match consumes once, replay fails
+        with patch.object(mcp_server, "_api_request", side_effect=_fake_api_request):
+            tamper_resp = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "openmodal_execute_deploy",
+                        "arguments": {
+                            "app_id": app_rec["app_id"],
+                            "commit_sha": "abc123",
+                            "image_tag": "evil:latest",
+                            "approval_gate_id": gate_id,
+                            "approval_token": approval_token,
+                        },
+                    },
+                }
+            )
+            self.assertIn("hash mismatch", tamper_resp["error"]["message"])
+
+            with patch.object(
+                HostingPlatform,
+                "deploy_app",
+                return_value={"deployment_id": "dep_ok", "status": "ACTIVE"},
+            ):
+                ok_resp = mcp_server.handle_jsonrpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "openmodal_execute_deploy",
+                            "arguments": {
+                                "app_id": app_rec["app_id"],
+                                "commit_sha": "abc123",
+                                "image_tag": "app:v1",
+                                "approval_gate_id": gate_id,
+                                "approval_token": approval_token,
+                            },
+                        },
+                    }
+                )
+                self.assertEqual(_json.loads(ok_resp["result"]["content"][0]["text"])["status"], "ACTIVE")
+
+            replay_resp = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "openmodal_execute_deploy",
+                        "arguments": {
+                            "app_id": app_rec["app_id"],
+                            "commit_sha": "abc123",
+                            "image_tag": "app:v1",
+                            "approval_gate_id": gate_id,
+                            "approval_token": approval_token,
+                        },
+                    },
+                }
+            )
+            self.assertIn("CONSUMED", replay_resp["error"]["message"])
 
 
 if __name__ == "__main__":

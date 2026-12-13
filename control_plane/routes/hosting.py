@@ -41,6 +41,8 @@ class DeployReq(BaseModel):
     branch: str = "main"
     is_preview: bool = False
     pr_number: Optional[int] = None
+    approval_gate_id: Optional[str] = None
+    approval_token: Optional[str] = None
 
 
 class RollbackReq(BaseModel):
@@ -82,10 +84,26 @@ async def create_app(req: AppCreateReq, auth: dict = Depends(require_role("membe
 
 @router.post("/apps/{app_id}/deploy")
 async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member"))):
+    import os
+    from ..agent_platform import AgentPlatform
+
+    org_id = auth.get("org_id", "default-org")
+    require_approval = os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    if require_approval or req.approval_gate_id or req.approval_token:
+        try:
+            AgentPlatform.consume_approval(
+                gate_id=req.approval_gate_id or "",
+                org_id=org_id,
+                action_name="hosting.deploy",
+                payload={"app_id": app_id, "commit_sha": req.commit_sha, "image_tag": req.image_tag},
+                approval_token=req.approval_token or "",
+            )
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
     try:
         return HostingPlatform.deploy_app(
             app_id=app_id,
-            org_id=auth.get("org_id", "default-org"),
+            org_id=org_id,
             commit_sha=req.commit_sha,
             image_tag=req.image_tag,
             image_digest=req.image_digest,
