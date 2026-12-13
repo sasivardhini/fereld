@@ -164,6 +164,7 @@ async def create_browser_session(payload: dict, auth: dict = Depends(require_rol
                 runtime=payload.get("runtime", "gvisor"),
                 timeout_seconds=int(payload.get("timeout_seconds", 30)),
                 selector=payload.get("selector"),
+                allowed_domains=payload.get("allowed_domains"),
             )
             result["session"]["temporal"] = TemporalWorkflowAdapter.build_worker_config(
                 task_queue=f"agent-browser-{auth['org_id']}"
@@ -175,6 +176,7 @@ async def create_browser_session(payload: dict, auth: dict = Depends(require_rol
             target_url=payload["target_url"],
             runtime=payload.get("runtime", "gvisor"),
             timeout_seconds=int(payload.get("timeout_seconds", 120)),
+            allowed_domains=payload.get("allowed_domains"),
         )
         spec["temporal"] = TemporalWorkflowAdapter.build_worker_config(
             task_queue=f"agent-browser-{auth['org_id']}"

@@ -1096,7 +1096,7 @@ class Database:
     def get_workflow(workflow_id: str):
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? || '%' LIMIT 1", (workflow_id, workflow_id))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()
@@ -1129,7 +1129,7 @@ class Database:
         """Resets failed/interrupted steps of a workflow back to PENDING for server-side recovery."""
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? || '%' LIMIT 1", (workflow_id, workflow_id))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()
@@ -1411,6 +1411,10 @@ class Database:
             return True
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
+            init_cents = 5000 if org_id == "default-org" else 0
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
+            if is_postgres():
+                cursor.execute("SELECT balance_cents FROM billing_wallets WHERE org_id = ? FOR UPDATE", (org_id,))
             if task_id is not None:
                 cursor.execute(
                     "SELECT amount_cents, amount_usd FROM billing_transactions WHERE org_id = ? AND task_id = ? AND type = 'TASK_DEDUCTION'",
@@ -1422,8 +1426,6 @@ class Database:
                     if prior_cents != cents:
                         raise ValueError("Conflicting amount for previously charged task")
                     return True
-            init_cents = 5000 if org_id == "default-org" else 0
-            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
             cursor.execute(
                 """
                 UPDATE billing_wallets
@@ -1712,10 +1714,11 @@ class Database:
         now = time.time()
         org = org_id or "default-org"
         cursor.execute("""
-        INSERT INTO sandboxes (sandbox_id, org_id, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        INSERT INTO sandboxes (sandbox_id, org_id, runtime, app_name, worker_id, image, status, timeout, cpu, memory, created_at, terminated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
         ON CONFLICT (sandbox_id) DO UPDATE SET
             org_id = EXCLUDED.org_id,
+            runtime = EXCLUDED.runtime,
             app_name = EXCLUDED.app_name,
             worker_id = EXCLUDED.worker_id,
             image = EXCLUDED.image,
@@ -1725,7 +1728,7 @@ class Database:
             memory = EXCLUDED.memory,
             created_at = EXCLUDED.created_at,
             terminated_at = NULL
-        """, (sandbox_id, org, app_name, worker_id, image, status, timeout, cpu, memory, now))
+        """, (sandbox_id, org, runtime or "docker", app_name, worker_id, image, status, timeout, cpu, memory, now))
         conn.commit()
         conn.close()
         return {

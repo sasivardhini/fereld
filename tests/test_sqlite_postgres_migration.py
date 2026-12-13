@@ -12,9 +12,13 @@ from control_plane.state import TaskRecord
 from scripts.migrate_sqlite_to_postgres import migrate, TABLES
 
 
-@unittest.skipUnless(os.environ.get("OPENMODAL_POSTGRES_MIGRATION_TEST_URL"), "requires empty disposable PostgreSQL target")
 class MigrationTests(unittest.TestCase):
     def test_offline_migration_retains_rows_and_refuses_overwrite(self):
+        pg_mig_url = (os.environ.get("OPENMODAL_POSTGRES_MIGRATION_TEST_URL") or "").strip()
+        if not pg_mig_url:
+            if os.environ.get("OPENMODAL_REQUIRE_POSTGRES_MIGRATION") == "1":
+                self.fail("OPENMODAL_POSTGRES_MIGRATION_TEST_URL missing while OPENMODAL_REQUIRE_POSTGRES_MIGRATION=1")
+            self.skipTest("requires empty disposable PostgreSQL target")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "source.db"
             with patch.object(config, "DATABASE_URL", ""), patch.object(config, "DB_PATH", path):

@@ -381,6 +381,7 @@ def _migration_0001_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         ("workflows", "org_id", "TEXT DEFAULT 'default-org'", None),
         ("artifacts", "org_id", "TEXT DEFAULT 'default-org'", None),
         ("sandboxes", "org_id", "TEXT DEFAULT 'default-org'", None),
+        ("sandboxes", "runtime", "TEXT DEFAULT 'docker'", None),
         ("registered_llms", "org_id", "TEXT DEFAULT 'default-org'", None),
         ("registered_llms", "invocation_meta_json", "TEXT DEFAULT '{}'", None),
         ("registered_llms", "payload_b64", "TEXT", None),

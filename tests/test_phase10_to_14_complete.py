@@ -210,8 +210,15 @@ class TestPhase10To14Complete(unittest.TestCase):
         self.assertEqual(int(alloc[0]["total_cost_cents"]), 1100)
 
     def test_postgres_1000_workers_and_100k_queued_tasks_scale(self):
-        pg_url = os.environ.get("OPENMODAL_TEST_POSTGRES_URL") or os.environ.get("OPENMODAL_POSTGRES_TEST_URL")
+        pg_url = (
+            os.environ.get("OPENMODAL_TEST_POSTGRES_URL")
+            or os.environ.get("OPENMODAL_POSTGRES_TEST_URL")
+            or os.environ.get("OPENMODAL_TEST_DATABASE_URL")
+            or ""
+        ).strip()
         if not pg_url:
+            if os.environ.get("OPENMODAL_REQUIRE_POSTGRES") == "1":
+                self.fail("OPENMODAL_TEST_POSTGRES_URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
             self.skipTest("PostgreSQL scale test requires OPENMODAL_TEST_POSTGRES_URL")
 
         from control_plane.db_backend import get_db

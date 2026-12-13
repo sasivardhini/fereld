@@ -941,7 +941,11 @@ class HostingPlatform:
                 repo_dir=tmpdir,
                 image_tag=image_tag,
                 build_type=app.get("build_type") or "dockerfile",
+                cancel_event=cls._shutdown_event,
+                fencing_check=extra_fence_check,
             )
+            if build_res.get("status") == "CANCELLED":
+                raise RuntimeError(f"Image build cancelled during shutdown for {image_tag}")
             if build_res.get("status") == "FAILED":
                 raise RuntimeError(f"Image build failed for {image_tag}: {build_res.get('stderr', '')}")
             if build_res.get("status") == "BINARY_UNAVAILABLE" and deploy_runner is None:
