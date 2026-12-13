@@ -160,7 +160,7 @@ class TestPhase10To14Complete(unittest.TestCase):
                 conn.commit()
             init_db()
 
-            total_tasks = 250
+            total_tasks = 1000
             for i in range(total_tasks):
                 DurableScheduler.enqueue_task({
                     "task_id": f"scale-{i}-{uuid.uuid4().hex[:6]}",
@@ -180,8 +180,8 @@ class TestPhase10To14Complete(unittest.TestCase):
                     claimed.append(c["task_id"])
                 return claimed
 
-            with ThreadPoolExecutor(max_workers=8) as ex:
-                batches = list(ex.map(_worker, range(8)))
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                batches = list(ex.map(_worker, range(12)))
 
             all_ids = [tid for b in batches for tid in b]
             self.assertEqual(len(all_ids), total_tasks)
@@ -189,3 +189,22 @@ class TestPhase10To14Complete(unittest.TestCase):
         finally:
             close_all_pools()
             config.DATABASE_URL = orig_url
+
+    def test_org_budgets_and_project_cost_allocation(self):
+        Database.set_org_budget("org-bud", 10.0, alert_threshold_pct=50)
+        self.assertTrue(Database.check_budget_allowed("org-bud")["allowed"])
+        Database.topup_wallet("org-bud", 20.0)
+        Database.deduct_wallet("org-bud", 6.0, task_id="t-b1")
+        st = Database.check_budget_allowed("org-bud")
+        self.assertTrue(st["allowed"])
+        self.assertTrue(st["alert_triggered"])
+
+        Database.deduct_wallet("org-bud", 5.0, task_id="t-b2")
+        st2 = Database.check_budget_allowed("org-bud")
+        self.assertFalse(st2["allowed"])
+
+        Database.record_project_cost("org-bud", "prj-1", "api", 6.0)
+        Database.record_project_cost("org-bud", "prj-1", "api", 5.0)
+        alloc = Database.get_project_cost_allocation("org-bud")
+        self.assertEqual(len(alloc), 1)
+        self.assertEqual(int(alloc[0]["total_cost_cents"]), 1100)

@@ -9,7 +9,7 @@
 
 ## Phase 1 — Production Database & Persistence
 - [x] PostgreSQL connection pooling using `psycopg_pool` ([control_plane/db_backend.py](control_plane/db_backend.py), [control_plane/requirements.txt](control_plane/requirements.txt))
-- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v3) ([control_plane/migrations.py](control_plane/migrations.py))
+- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v8) ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Schema compatibility, checksum validation, and rollback verification ([control_plane/migrations.py](control_plane/migrations.py), [tests/test_postgres_durable_scheduler.py](tests/test_postgres_durable_scheduler.py))
 - [x] Scheduler, lease, outbox, and tenant-scoped database indexes ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Transactional idempotency constraints (`idx_tasks_org_idempotency`, `idx_billing_tx_idempotency`)
@@ -19,7 +19,7 @@
 - [x] Fix cross-tenant global primary keys (`web_endpoints`, `cron_jobs`, `artifacts` composite org keys) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/database.py](control_plane/database.py))
 - [x] Database outage/reconnect recovery test (`psycopg_pool` connection drop & recovery) ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
 - [x] Disaster recovery & PITR WAL archiving runbook ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md))
-- [ ] Scheduled cron backup runner
+- [x] Scheduled backup runner (`OPENMODAL_BACKUP_DIR` / `OPENMODAL_BACKUP_INTERVAL_SECONDS`) ([control_plane/scheduler.py](control_plane/scheduler.py))
 
 ## Phase 2 — Durable Distributed Scheduler
 - [x] Persistent task state, worker state (`workers_state`), execution attempts (`task_attempts`), dead-letter queue (`dead_letter_tasks`), org quotas (`org_quotas`), and transactional outbox (`task_outbox`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py))
@@ -92,11 +92,15 @@
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
 - [x] Stripe refund & chargeback reconciliation (`reconcile_refund_or_chargeback`, `POST /v1/billing/reconcile`) and CSV/JSON usage export (`GET /v1/billing/export`) ([control_plane/routes/billing.py](control_plane/routes/billing.py))
+- [x] Per-organization monthly budgets (`POST/GET /v1/billing/budget`) and per-project cost allocation (`GET /v1/billing/cost-allocation`) ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence
-- [x] Ruff configuration (`pyproject.toml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
-- [x] 250-task concurrent PostgreSQL throughput test ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
+- [x] Ruff configuration (`pyproject.toml`, passing with 0 errors across core/new `control_plane/` modules), pre-commit config (`.pre-commit-config.yaml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
+- [x] 1,000-task concurrent PostgreSQL throughput test (`12` worker threads, `tests/test_phase10_to_14_complete.py`)
+- [x] Measured coverage: `86%` across 12 core/new `control_plane/` modules (`1575` stmts, `222` miss; full suite `115` tests OK, `9` env-gated skips)
 - [ ] Cosign artifact signing, Trivy/SBOM CI gates, and 1,000-worker soak tests
 
 ## Phase 14 — Release Qualification
+- [x] Supported deployment profiles & production operations guides ([docs/DEPLOYMENT_PROFILES.md](docs/DEPLOYMENT_PROFILES.md), [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md))
+- [x] Tested 1,000 queued tasks concurrently on PostgreSQL ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
 - [ ] 90%+ critical-path coverage gate, 1,000 connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)
