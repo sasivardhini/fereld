@@ -297,6 +297,43 @@ class InferenceEngineAdapter:
             raise RuntimeError(f"Inference engine '{key}' is not configured with a live runtime endpoint")
         return endpoint
 
+    @classmethod
+    def forward_chat_completion(
+        cls,
+        *,
+        org_id: str,
+        engine: str,
+        request_body: Dict[str, Any],
+        timeout: float = 30.0,
+    ) -> Dict[str, Any]:
+        """Forwards an OpenAI-compatible chat completion to a live inference engine and meters token usage."""
+        import json
+        import urllib.request
+
+        endpoint = cls.resolve_endpoint(engine).rstrip("/")
+        url = f"{endpoint}/chat/completions"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(request_body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+        usage = result.get("usage") or {}
+        prompt_toks = int(usage.get("prompt_tokens") or 0)
+        comp_toks = int(usage.get("completion_tokens") or 0)
+        model_name = str(result.get("model") or request_body.get("model") or engine)
+        if prompt_toks or comp_toks:
+            InferenceMeter.record_token_usage(
+                org_id=org_id,
+                model_id=model_name,
+                prompt_tokens=prompt_toks,
+                completion_tokens=comp_toks,
+            )
+        return result
+
 
 class BrowserSandboxRunner:
     """
