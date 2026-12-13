@@ -1363,7 +1363,9 @@ class PersistentWorkflowEngine:
         return claimed
 
     @classmethod
-    def complete_step(cls, run_id: str, step_id: str, org_id: str, output: Optional[dict] = None) -> dict:
+    def complete_step(
+        cls, run_id: str, step_id: str, org_id: str, output: Optional[dict] = None, *, worker_id: str, attempt: int,
+    ) -> dict:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             if not cls._lock_running_run(conn, cur, run_id, org_id):
@@ -1373,8 +1375,9 @@ class PersistentWorkflowEngine:
                 UPDATE dag_workflow_steps
                 SET status = 'COMPLETED', output_json = ?, completed_at = ?
                 WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING'
+                    AND worker_id = ? AND attempt = ?
                 """,
-                (json.dumps(output or {}), now, run_id, step_id, org_id),
+                (json.dumps(output or {}), now, run_id, step_id, org_id, worker_id, attempt),
             )
             if cur.rowcount == 0:
                 raise KeyError(f"Workflow step not active: {run_id}/{step_id}")
@@ -1394,21 +1397,23 @@ class PersistentWorkflowEngine:
         return cls.get_run(run_id, org_id) or {"run_id": run_id}
 
     @classmethod
-    def fail_step(cls, run_id: str, step_id: str, org_id: str, error: str) -> dict:
+    def fail_step(cls, run_id: str, step_id: str, org_id: str, error: str, *, worker_id: str, attempt: int) -> dict:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             if not cls._lock_running_run(conn, cur, run_id, org_id):
                 raise KeyError(f"Workflow run not active: {run_id}")
             cur.execute(
-                "SELECT attempt, max_retries FROM dag_workflow_steps WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING'",
-                (run_id, step_id, org_id),
+                """
+                SELECT max_retries FROM dag_workflow_steps
+                WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING'
+                    AND worker_id = ? AND attempt = ?
+                """,
+                (run_id, step_id, org_id, worker_id, attempt),
             )
             row = cur.fetchone()
             if not row:
                 raise KeyError(f"Workflow step not found: {run_id}/{step_id}")
-            attempt = int(row["attempt"] or 0)
-            max_retries = int(row["max_retries"] or 0)
-            if attempt <= max_retries:
+            if attempt <= int(row["max_retries"] or 0):
                 cur.execute(
                     """
                     UPDATE dag_workflow_steps
@@ -1433,35 +1438,53 @@ class PersistentWorkflowEngine:
                 )
         return cls.get_run(run_id, org_id) or {"run_id": run_id}
 
-    @staticmethod
-    def recover_interrupted_runs(org_id: Optional[str] = None) -> int:
-        """Resets interrupted RUNNING workflow steps back to PENDING (or FAILED if retries exhausted)."""
+    @classmethod
+    def recover_interrupted_runs(cls, org_id: Optional[str] = None) -> int:
+        """Requeue interrupted attempts under the same run lock as completion."""
         now = time.time()
         recovered = 0
         with db_transaction(immediate=True) as (conn, cur):
-            if org_id:
-                cur.execute(
-                    "SELECT run_id, step_id, org_id, attempt, max_retries FROM dag_workflow_steps WHERE status = 'RUNNING' AND org_id = ?",
-                    (org_id,),
-                )
-            else:
-                cur.execute("SELECT run_id, step_id, org_id, attempt, max_retries FROM dag_workflow_steps WHERE status = 'RUNNING'")
+            clauses = ["status = 'RUNNING'", "(started_at IS NULL OR started_at <= ?)"]
+            params = [now]
+            if org_id is not None:
+                clauses.append("org_id = ?")
+                params.append(org_id)
+            cur.execute(
+                f"""
+                SELECT run_id, step_id, org_id, attempt, max_retries FROM dag_workflow_steps
+                WHERE {' AND '.join(clauses)} ORDER BY run_id, step_id
+                """,
+                params,
+            )
             for row in cur.fetchall():
-                if int(row["attempt"] or 0) <= int(row["max_retries"] or 0):
+                run_id, tenant, step_id = row["run_id"], row["org_id"], row["step_id"]
+                if not cls._lock_running_run(conn, cur, run_id, tenant):
+                    continue
+                exhausted = int(row["attempt"]) > int(row["max_retries"])
+                status = "FAILED" if exhausted else "PENDING"
+                cur.execute(
+                    """
+                    UPDATE dag_workflow_steps SET status = ?, worker_id = NULL, started_at = NULL,
+                        error = ?, completed_at = ?
+                    WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING' AND attempt = ?
+                    """,
+                    (status, "interrupted_retries_exhausted" if exhausted else None, now if exhausted else None,
+                     run_id, step_id, tenant, row["attempt"]),
+                )
+                if cur.rowcount != 1:
+                    continue
+                recovered += 1
+                if exhausted:
                     cur.execute(
-                        "UPDATE dag_workflow_steps SET status = 'PENDING', worker_id = NULL WHERE run_id = ? AND step_id = ?",
-                        (row["run_id"], row["step_id"]),
+                        """
+                        UPDATE dag_workflow_runs SET status = 'FAILED', error = 'interrupted_retries_exhausted',
+                            updated_at = ?, completed_at = ? WHERE run_id = ? AND org_id = ?
+                        """,
+                        (now, now, run_id, tenant),
                     )
                 else:
-                    cur.execute(
-                        "UPDATE dag_workflow_steps SET status = 'FAILED', error = 'interrupted_retries_exhausted', completed_at = ? WHERE run_id = ? AND step_id = ?",
-                        (now, row["run_id"], row["step_id"]),
-                    )
-                    cur.execute(
-                        "UPDATE dag_workflow_runs SET status = 'FAILED', error = 'interrupted_retries_exhausted', updated_at = ?, completed_at = ? WHERE run_id = ?",
-                        (now, now, row["run_id"]),
-                    )
-                recovered += 1
+                    cur.execute("UPDATE dag_workflow_runs SET updated_at = ? WHERE run_id = ? AND org_id = ?",
+                                (now, run_id, tenant))
         return recovered
 
     @staticmethod
