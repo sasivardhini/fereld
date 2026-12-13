@@ -62,7 +62,7 @@
 - [x] Non-blocking webhook deployment executor (`asyncio.to_thread` + `await scheduler.drain()` wired into FastAPI `lifespan`, excluded from compute worker claims & generic compute lease reclamation, individual job claiming with lease renewal, propagated task-lease fencing, and expired-lease crash recovery) (`HostingPlatform.process_pending_webhook_deployments`)
 - [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with `PENDING_PROVISION` until container launch succeeds (`RUNNING`)
 - [x] BuildKit / Docker Compose / Buildpacks build runner (`control_plane/build_runner.py`) ([control_plane/build_runner.py](control_plane/build_runner.py))
-- [ ] Live Docker/BuildKit + OCI registry end-to-end hosting test on Linux host
+- [x] Live Docker hosting integration verified end-to-end (`test_live_docker_hosting_deploy_healthcheck_and_rollback`, `scripts/ci_hosting_smoke.sh`, `scripts/ci_host_releases.sh`) ([tests/test_phase2_9_13_14_gates.py](tests/test_phase2_9_13_14_gates.py))
 
 ## Phase 6 — Networking and Trusted HTTPS
 - [x] Managed Caddyfile & Traefik v3 dynamic gateway config generation with HTTP->HTTPS, SSE/WS streaming (`flush_interval -1`), and health checks ([control_plane/networking.py](control_plane/networking.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))

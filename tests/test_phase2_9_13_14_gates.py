@@ -778,6 +778,76 @@ class Phase291314GateTests(unittest.TestCase):
             from control_plane.hosting import HostingPlatform
             HostingPlatform._shutdown_event.clear()
 
+    def test_live_docker_hosting_deploy_healthcheck_and_rollback(self):
+        import shutil
+        import uuid
+        if not shutil.which("docker"):
+            self.skipTest("docker CLI not installed")
+        info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=10)
+        if info.returncode != 0:
+            self.skipTest("Docker daemon not running")
+        has_base = subprocess.run(["docker", "image", "inspect", "python:3.10-slim"], capture_output=True, timeout=10)
+        if has_base.returncode != 0:
+            self.skipTest("python:3.10-slim base image not cached locally")
+
+        from control_plane.hosting import HostingPlatform
+
+        tag_v1 = f"openmodal-live-test:{uuid.uuid4().hex[:8]}-v1"
+        tag_v2 = f"openmodal-live-test:{uuid.uuid4().hex[:8]}-v2"
+        build_dir = Path(self._tmp.name) / "live_docker_app"
+        build_dir.mkdir()
+        (build_dir / "Dockerfile").write_text(
+            "FROM python:3.10-slim\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
+        )
+        subprocess.run(["docker", "build", "-t", tag_v1, str(build_dir)], check=True, capture_output=True, timeout=60)
+        (build_dir / "Dockerfile").write_text(
+            "FROM python:3.10-slim\nENV APP_VER=v2\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
+        )
+        subprocess.run(["docker", "build", "-t", tag_v2, str(build_dir)], check=True, capture_output=True, timeout=60)
+
+        prj = HostingPlatform.create_project("org-live-dkr", "live-proj")
+        app = HostingPlatform.create_app(
+            "org-live-dkr",
+            prj["project_id"],
+            prj["default_env_id"],
+            "live-http",
+            port=8080,
+            healthcheck_path="/",
+            custom_domain="live-http.openmodal.local",
+        )
+        gw_cfg = Path(self._tmp.name) / "live_Caddyfile"
+        prev_np = os.environ.get("no_proxy")
+        os.environ["no_proxy"] = "127.0.0.1,localhost"
+        try:
+            with patch.dict(
+                os.environ,
+                {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg)},
+            ):
+                d1 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-1", tag_v1)
+                self.assertEqual(d1["status"], "ACTIVE")
+                self.assertTrue(d1["image_digest"].startswith("sha256:"))
+                self.assertIn("live-http.openmodal.local", gw_cfg.read_text())
+
+                # Second live deployment must retire d1 container and start d2 container
+                d2 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-2", tag_v2)
+                self.assertEqual(d2["status"], "ACTIVE")
+
+                # Live rollback to d1's immutable image digest
+                rb = HostingPlatform.rollback_app(app["app_id"], "org-live-dkr", d1["deployment_id"])
+                self.assertEqual(rb["status"], "RUNNING")
+                self.assertEqual(rb["active_image_digest"], d1["image_digest"])
+        finally:
+            if prev_np is None:
+                os.environ.pop("no_proxy", None)
+            else:
+                os.environ["no_proxy"] = prev_np
+            # Cleanup live containers and test images
+            ps = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True)
+            for cname in (ps.stdout or "").splitlines():
+                if cname.strip().startswith(f"openmodal-app-{app['app_id']}-"):
+                    subprocess.run(["docker", "rm", "-f", cname.strip()], capture_output=True)
+            subprocess.run(["docker", "rmi", "-f", tag_v1, tag_v2], capture_output=True)
+
 
 if __name__ == "__main__":
     unittest.main()
