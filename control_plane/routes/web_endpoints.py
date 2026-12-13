@@ -10,7 +10,7 @@ from typing import Optional, Dict, Any
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database
 from ..auth import (
-    verify_token,
+    require_api_access,
     verify_api_key,
     require_role,
     verify_ws_token,
@@ -91,7 +91,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
     endpoint = state.web_endpoints[key]
     if endpoint.auth:
-        verify_token(request.headers.get("Authorization"), required_role="member")
+        auth = require_api_access(request.headers.get("Authorization"), "member")
+        enforce_org_ownership(endpoint.org_id, auth, "Web endpoint")
 
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(app_name, function_name)
@@ -281,8 +282,14 @@ async def handle_asgi_websocket(
             extract_bearer_token(websocket.headers.get("authorization"))
             or websocket.query_params.get("token")
         )
-        if not verify_ws_token(ws_token, required_role="member"):
+        auth = verify_ws_token(ws_token, required_role="member")
+        if auth is None:
             await websocket.close(code=4001, reason="Unauthorized")
+            return
+        try:
+            enforce_org_ownership(endpoint.org_id, auth, "Web endpoint")
+        except HTTPException:
+            await websocket.close(code=4003, reason="Forbidden")
             return
 
     worker = state.find_available_worker(require_gpu=endpoint.gpu)

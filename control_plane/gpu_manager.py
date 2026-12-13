@@ -63,13 +63,20 @@ class GPUInventoryManager:
         Atomically allocates `count` GPU device UUIDs matching VRAM requirements and
         ordered GPU fallback preferences (e.g. ['H100', 'A100', 'L40S']).
         """
+        if type(count) is not int or count < 1:
+            raise ValueError("GPU allocation count must be a positive integer")
+        if type(required_vram_mb) is not int or required_vram_mb < 0:
+            raise ValueError("Required VRAM must be a nonnegative integer")
         now = time.time()
         prefs = [p.lower() for p in (preferred_models or [])]
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "SELECT * FROM gpu_devices WHERE allocated_task_id IS NULL AND vram_free_mb >= ?",
-                (int(required_vram_mb),),
-            )
+            sql = """
+                SELECT * FROM gpu_devices WHERE allocated_task_id IS NULL AND vram_free_mb >= ?
+                ORDER BY device_uuid
+            """
+            if conn.is_postgres:
+                sql += " FOR UPDATE"
+            cur.execute(sql, (required_vram_mb,))
             available = [dict(r) for r in cur.fetchall()]
             if len(available) < count:
                 return []

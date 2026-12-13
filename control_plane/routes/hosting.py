@@ -85,12 +85,12 @@ async def create_app(req: AppCreateReq, auth: dict = Depends(require_role("membe
 
 
 @router.post("/apps/{app_id}/deploy")
-async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member"))):
+async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     import os
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    is_agent = auth.get("is_agent") is True
     require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
@@ -127,12 +127,12 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_r
 
 
 @router.post("/apps/{app_id}/rollback")
-async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member"))):
+async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     import os
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    is_agent = auth.get("is_agent") is True
     require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:

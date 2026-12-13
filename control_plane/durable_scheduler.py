@@ -1314,10 +1314,21 @@ class PersistentWorkflowEngine:
         return cls.get_run(run_id, org_id) or {"run_id": run_id}
 
     @staticmethod
+    def _lock_running_run(conn, cur, run_id: str, org_id: str) -> bool:
+        query = "SELECT status FROM dag_workflow_runs WHERE run_id = ? AND org_id = ?"
+        if conn.is_postgres:
+            query += " FOR UPDATE"
+        cur.execute(query, (run_id, org_id))
+        run = cur.fetchone()
+        return bool(run and run["status"] == "RUNNING")
+
+    @staticmethod
     def claim_ready_steps(run_id: str, org_id: str, worker_id: str) -> list[dict]:
         now = time.time()
         claimed: list[dict] = []
         with db_transaction(immediate=True) as (conn, cur):
+            if not PersistentWorkflowEngine._lock_running_run(conn, cur, run_id, org_id):
+                return []
             cur.execute(
                 """
                 SELECT step_id, action, depends_on_json, payload_json, status, attempt, max_retries
@@ -1355,11 +1366,13 @@ class PersistentWorkflowEngine:
     def complete_step(cls, run_id: str, step_id: str, org_id: str, output: Optional[dict] = None) -> dict:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
+            if not cls._lock_running_run(conn, cur, run_id, org_id):
+                raise KeyError(f"Workflow run not active: {run_id}")
             cur.execute(
                 """
                 UPDATE dag_workflow_steps
                 SET status = 'COMPLETED', output_json = ?, completed_at = ?
-                WHERE run_id = ? AND step_id = ? AND org_id = ? AND status IN ('RUNNING', 'PENDING')
+                WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING'
                 """,
                 (json.dumps(output or {}), now, run_id, step_id, org_id),
             )
@@ -1384,8 +1397,10 @@ class PersistentWorkflowEngine:
     def fail_step(cls, run_id: str, step_id: str, org_id: str, error: str) -> dict:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
+            if not cls._lock_running_run(conn, cur, run_id, org_id):
+                raise KeyError(f"Workflow run not active: {run_id}")
             cur.execute(
-                "SELECT attempt, max_retries FROM dag_workflow_steps WHERE run_id = ? AND step_id = ? AND org_id = ?",
+                "SELECT attempt, max_retries FROM dag_workflow_steps WHERE run_id = ? AND step_id = ? AND org_id = ? AND status = 'RUNNING'",
                 (run_id, step_id, org_id),
             )
             row = cur.fetchone()

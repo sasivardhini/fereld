@@ -10,16 +10,11 @@ from ..agent_platform import (
     TemporalWorkflowAdapter,
 )
 from ..durable_scheduler import PersistentWorkflowEngine
-from ..auth import require_role, verify_api_key
+from ..auth import require_platform_operator, require_role, verify_api_key
 from ..gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
 from ..observability import export_diagnostic_bundle
 
 router = APIRouter(tags=["platform"])
-
-
-def _require_platform_operator(auth: dict) -> None:
-    if auth.get("is_root_admin") is not True:
-        raise HTTPException(status_code=403, detail="Requires platform root administrator")
 
 
 class WorkspaceCreateReq(BaseModel):
@@ -53,7 +48,8 @@ class CloudPlanReq(BaseModel):
 
 
 @router.get("/v1/gpus")
-async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(require_role("read_only"))):
+async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     return {"devices": GPUInventoryManager.list_devices(worker_id=worker_id)}
 
 
@@ -144,7 +140,7 @@ async def resume_workspace(workspace_id: str, auth: dict = Depends(verify_api_ke
 
 
 @router.post("/v1/agents/approvals")
-async def request_approval(req: ApprovalCreateReq, auth: dict = Depends(verify_api_key)):
+async def request_approval(req: ApprovalCreateReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     return AgentPlatform.request_approval(
         auth.get("org_id", "default-org"),
         req.action_name,
@@ -189,6 +185,7 @@ async def consume_approval(gate_id: str, req: ApprovalConsumeReq, auth: dict = D
 
 @router.get("/v1/ops/diagnostics")
 async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     return export_diagnostic_bundle()
 
 
@@ -196,7 +193,7 @@ async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
 async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("member"))):
     try:
         if payload.get("use_temporal") or payload.get("require_temporal"):
-            _require_platform_operator(auth)
+            require_platform_operator(auth)
             if {"address", "namespace", "task_queue", "payload"} & payload.keys():
                 raise ValueError("Temporal connection settings are operator-managed and timer workflows accept only steps")
             return await TemporalWorkflowAdapter.execute_workflow(
@@ -226,7 +223,7 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
 
 @router.get("/v1/workflows/temporal/{workflow_id}")
 async def get_temporal_workflow(workflow_id: str, auth: dict = Depends(require_role("read_only"))):
-    _require_platform_operator(auth)
+    require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.get_workflow_status(
             workflow_id, org_id=auth["org_id"]
@@ -239,7 +236,7 @@ async def get_temporal_workflow(workflow_id: str, auth: dict = Depends(require_r
 
 @router.post("/v1/workflows/temporal/{workflow_id}/cancel")
 async def cancel_temporal_workflow(workflow_id: str, auth: dict = Depends(require_role("member"))):
-    _require_platform_operator(auth)
+    require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.cancel_workflow(
             workflow_id, org_id=auth["org_id"]
@@ -263,7 +260,7 @@ class SkyPilotLaunchReq(BaseModel):
 def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_role("admin"))):
     from ..gpu_manager import launch_skypilot_cluster
 
-    _require_platform_operator(auth)
+    require_platform_operator(auth)
 
     try:
         return launch_skypilot_cluster(
@@ -287,7 +284,7 @@ def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_rol
 def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("read_only"))):
     from ..gpu_manager import get_skypilot_cluster_status
 
-    _require_platform_operator(auth)
+    require_platform_operator(auth)
 
     try:
         return get_skypilot_cluster_status(cluster_name, org_id=auth.get("org_id", "default-org"))
@@ -301,7 +298,7 @@ def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("re
 def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require_role("admin"))):
     from ..gpu_manager import terminate_skypilot_cluster
 
-    _require_platform_operator(auth)
+    require_platform_operator(auth)
 
     try:
         return terminate_skypilot_cluster(cluster_name, org_id=auth.get("org_id", "default-org"))

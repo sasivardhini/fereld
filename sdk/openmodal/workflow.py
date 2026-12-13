@@ -63,12 +63,9 @@ class Workflow:
             "User-Agent": "OpenModal-SDK"
         }
         body = json.dumps(data).encode("utf-8") if data is not None else None
-        try:
-            req = urllib.request.Request(url, data=body, headers=headers, method=method)
-            with urllib.request.urlopen(req, timeout=5) as res:
-                return json.loads(res.read().decode())
-        except Exception:
-            return {}
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return json.loads(res.read().decode())
 
     def run_dag(self, terminal_nodes: Any) -> Any:
         """Executes the DAG of steps in topological dependency order."""
@@ -92,6 +89,8 @@ class Workflow:
                     _traverse(v)
 
         _traverse(terminal_nodes)
+        if not all_nodes or len({node.name for node in all_nodes}) != len(all_nodes):
+            raise ValueError("A workflow must contain steps with distinct names")
 
         # Topological sorting (Kahn's algorithm)
         in_degree: Dict[StepNode, int] = {node: len(node.get_dependencies()) for node in all_nodes}
@@ -191,6 +190,9 @@ class Workflow:
                 in_degree[downstream] -= 1
                 if in_degree[downstream] == 0:
                     queue.append(downstream)
+
+        if completed_count != total_steps:
+            raise ValueError(f"Workflow '{self.name}' contains an unresolved dependency cycle")
 
         # Mark workflow complete
         total_duration = round(time.time() - start_time, 2)

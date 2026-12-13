@@ -1086,6 +1086,17 @@ def _migration_0012_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP TABLE IF EXISTS provider_resources")
 
 
+def _migration_0013_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    _ensure_column(conn, cur, "worker_identities", "issuer_key_id", "TEXT")
+    # Preserve the authorization of keys recognized as agents before explicit roles.
+    cur.execute("UPDATE api_keys SET role = 'agent' WHERE LOWER(SUBSTR(name, 1, 5)) = 'agent'")
+
+
+def _migration_0013_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Agent roles stay restricted even if the worker issuer column is rolled back.
+    cur.execute("ALTER TABLE worker_identities DROP COLUMN issuer_key_id")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1099,6 +1110,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=10, name="0010_payment_bindings", up=_migration_0010_up, down=_migration_0010_down),
     Migration(version=11, name="0011_payment_intent_mapping", up=_migration_0011_up, down=_migration_0011_down),
     Migration(version=12, name="0012_provider_resources", up=_migration_0012_up, down=_migration_0012_down),
+    Migration(version=13, name="0013_explicit_agent_and_worker_authority", up=_migration_0013_up, down=_migration_0013_down),
 ]
 
 

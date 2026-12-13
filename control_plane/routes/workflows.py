@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from typing import Literal, Optional
 import time
 from ..database import Database
 from ..auth import verify_api_key, enforce_org_ownership
@@ -11,18 +11,18 @@ class WorkflowCreateRequest(BaseModel):
     workflow_id: str
     name: str
     app_name: str = "default"
-    status: str = "RUNNING"
+    status: Literal["RUNNING"] = "RUNNING"
     created_at: float = Field(default_factory=time.time)
 
 class WorkflowStepUpdateRequest(BaseModel):
     task_id: Optional[str] = None
-    status: str  # 'PENDING', 'RUNNING', 'COMPLETED', 'FAILED'
+    status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
     duration_seconds: float = 0.0
     result_json: str = ""
     error: Optional[str] = None
 
 class WorkflowCompleteRequest(BaseModel):
-    status: str = "COMPLETED"  # 'COMPLETED', 'FAILED'
+    status: Literal["COMPLETED", "FAILED"] = "COMPLETED"
     completed_at: float = Field(default_factory=time.time)
 
 @router.post("")
@@ -30,9 +30,12 @@ async def create_workflow(req: WorkflowCreateRequest, key_info: dict = Depends(v
     existing = Database.get_workflow(req.workflow_id)
     if existing:
         enforce_org_ownership(existing.get("org_id"), key_info, "Workflow")
-    wf_data = req.dict()
-    wf_data["org_id"] = key_info.get("org_id", "default-org")
-    Database.save_workflow(wf_data)
+    wf_data = req.model_dump()
+    wf_data["org_id"] = key_info["org_id"]
+    try:
+        Database.save_workflow(wf_data)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "created", "org_id": wf_data["org_id"], "workflow_id": req.workflow_id}
 
 @router.patch("/{workflow_id}/steps/{step_name}")
@@ -67,9 +70,10 @@ async def complete_workflow(
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     enforce_org_ownership(wf.get("org_id"), key_info, "Workflow")
-    wf["status"] = req.status
-    wf["completed_at"] = req.completed_at
-    Database.save_workflow(wf)
+    try:
+        Database.finish_workflow(workflow_id, wf["org_id"], req.status, req.completed_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "completed", "workflow_id": workflow_id}
 
 @router.get("/{workflow_id}")

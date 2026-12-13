@@ -1065,29 +1065,37 @@ class Database:
 
     @staticmethod
     def save_workflow(wf: dict):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (workflow_id) DO UPDATE SET
-            org_id = EXCLUDED.org_id,
-            name = EXCLUDED.name,
-            app_name = EXCLUDED.app_name,
-            status = EXCLUDED.status,
-            created_at = EXCLUDED.created_at,
-            completed_at = EXCLUDED.completed_at
-        """, (
-            wf["workflow_id"],
-            wf.get("org_id") or "default-org",
-            wf.get("name", "workflow"),
-            wf.get("app_name", "default"),
-            wf.get("status", "RUNNING"),
-            wf.get("created_at", time.time()),
-            wf.get("completed_at")
-        ))
-        conn.commit()
-        conn.close()
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                INSERT INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (workflow_id) DO NOTHING
+            """, (
+                wf["workflow_id"],
+                wf.get("org_id") or "default-org",
+                wf.get("name", "workflow"),
+                wf.get("app_name", "default"),
+                wf.get("status", "RUNNING"),
+                wf.get("created_at", time.time()),
+                wf.get("completed_at"),
+            ))
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow ID already exists")
+
+    @staticmethod
+    def finish_workflow(workflow_id: str, org_id: str, status: str, completed_at: float) -> None:
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                UPDATE workflows SET status = ?, completed_at = ?
+                WHERE workflow_id = ? AND org_id = ? AND status = 'RUNNING'
+                    AND EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ?
+                                AND status = CASE WHEN ? = 'COMPLETED' THEN 'COMPLETED' ELSE 'FAILED' END)
+                    AND (? = 'FAILED' OR NOT EXISTS (
+                        SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status <> 'COMPLETED'
+                    ))
+            """, (status, completed_at, workflow_id, org_id, workflow_id, status, status, workflow_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow has no matching terminal step state")
 
     @staticmethod
     def update_workflow_step(workflow_id: str, step_name: str, task_id: Optional[str], status: str, duration_seconds: float = 0.0, result_json: str = "", error: Optional[str] = None):
@@ -1114,7 +1122,7 @@ class Database:
     def get_workflow(workflow_id: str):
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ?", (workflow_id,))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()
@@ -1147,7 +1155,7 @@ class Database:
         """Resets failed/interrupted steps of a workflow back to PENDING for server-side recovery."""
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ?", (workflow_id,))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()

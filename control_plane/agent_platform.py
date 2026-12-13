@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -427,8 +428,16 @@ class InferenceEngineAdapter:
     Fail-closed adapter for real vLLM, SGLang, llama.cpp, and Ollama OpenAI-compatible inference servers.
     """
 
-    _managed_processes: Dict[str, Any] = {}
-    _runtime_endpoints: Dict[str, str] = {}
+    _process_lock = threading.RLock()
+    _managed_processes: Dict[str, tuple[Any, dict]] = {}
+
+    @classmethod
+    def _managed_endpoint(cls, engine: str) -> Optional[str]:
+        with cls._process_lock:
+            managed = cls._managed_processes.get(engine)
+            if managed is not None and managed[0].poll() is None:
+                return managed[1]["endpoint"]
+        return None
 
     @classmethod
     def probe_engines(cls) -> Dict[str, Dict[str, Any]]:
@@ -439,19 +448,19 @@ class InferenceEngineAdapter:
         return {
             "vllm": {
                 "installed": importlib.util.find_spec("vllm") is not None,
-                "endpoint": cls._runtime_endpoints.get("vllm") or os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("vllm") or os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
             },
             "sglang": {
                 "installed": importlib.util.find_spec("sglang") is not None,
-                "endpoint": cls._runtime_endpoints.get("sglang") or os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("sglang") or os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
             },
             "llama_cpp": {
                 "installed": (importlib.util.find_spec("llama_cpp") is not None) or bool(shutil.which("llama-server")),
-                "endpoint": cls._runtime_endpoints.get("llama_cpp") or os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("llama_cpp") or os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
             },
             "ollama": {
                 "installed": bool(shutil.which("ollama")),
-                "endpoint": cls._runtime_endpoints.get("ollama") or os.getenv("OPENMODAL_OLLAMA_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("ollama") or os.getenv("OPENMODAL_OLLAMA_URL", "").strip() or None,
             },
         }
 
@@ -467,12 +476,18 @@ class InferenceEngineAdapter:
         log_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Launches a local `llama-server` or `ollama serve` process, waits for HTTP readiness, and persists state."""
+        import ipaddress
         import os
         from pathlib import Path
         import shutil
+        import socket
         import subprocess
         from .database import Database
 
+        addr = ipaddress.ip_address(host)
+        if not addr.is_loopback or not 1 <= port <= 65535:
+            raise ValueError("Inference children require a loopback address and a valid port")
+        url_host = f"[{addr}]" if addr.version == 6 else str(addr)
         key = engine.strip().lower().replace("-", "_")
         env = dict(os.environ)
         if key == "llama_cpp":
@@ -486,52 +501,68 @@ class InferenceEngineAdapter:
             bin_path = shutil.which("ollama")
             if not bin_path:
                 raise RuntimeError("ollama binary not found on PATH")
-            env["OLLAMA_HOST"] = f"{host}:{int(port)}"
+            env["OLLAMA_HOST"] = f"{url_host}:{port}"
             cmd = [bin_path, "serve"]
         else:
             raise ValueError(f"Unsupported local inference server engine: {engine}")
 
-        log_root = Path(log_dir) if log_dir else Path("logs")
-        log_root.mkdir(parents=True, exist_ok=True)
-        log_path = log_root / f"inference_{key}_{int(port)}.log"
-        log_fh = open(log_path, "ab")
-        proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
-        log_fh.close()
+        with cls._process_lock:
+            managed = cls._managed_processes.get(key)
+            if managed is not None:
+                if managed[0].poll() is None:
+                    raise RuntimeError(f"Inference engine '{key}' already has a managed process")
+                cls.stop_local_server(managed[1]["process_id"])
+            try:
+                with socket.socket(socket.AF_INET6 if addr.version == 6 else socket.AF_INET) as listener:
+                    listener.bind((str(addr), port))
+            except OSError as exc:
+                raise RuntimeError(f"Inference listen address {url_host}:{port} is unavailable") from exc
 
-        endpoint = f"http://{host}:{int(port)}/v1"
-        deadline = time.monotonic() + max(0.1, float(ready_timeout))
-        ready = False
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if cls.check_server_health(endpoint, timeout=1.0):
-                ready = True
-                break
-            time.sleep(0.1)
+            log_root = Path(log_dir) if log_dir else Path("logs")
+            log_root.mkdir(parents=True, exist_ok=True)
+            log_path = log_root / f"inference_{key}_{port}.log"
+            with log_path.open("ab") as log_fh:
+                proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
 
-        if not ready:
+            endpoint = f"http://{url_host}:{port}/v1"
+            deadline = time.monotonic() + max(0.1, float(ready_timeout))
+            try:
+                while proc.poll() is None and time.monotonic() < deadline:
+                    if cls.check_server_health(endpoint, timeout=1.0) and proc.poll() is None:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"Inference server '{key}' failed readiness at {endpoint} (log={log_path})")
+
+                process_id = f"{key}:{port}"
+                record = {
+                    "process_id": process_id,
+                    "pid": proc.pid,
+                    "engine": key,
+                    "endpoint": endpoint,
+                    "model_path": model_path,
+                    "log_path": str(log_path),
+                    "status": "RUNNING",
+                    "started_at": time.time(),
+                }
+                Database.save_provider_resource("inference", process_id, "default-org", record)
+                cls._managed_processes[key] = (proc, record)
+                return dict(record)
+            except BaseException:
+                cls._stop_child(proc)
+                raise
+
+    @staticmethod
+    def _stop_child(proc: Any) -> None:
+        from subprocess import TimeoutExpired
+
+        if proc.poll() is None:
             proc.terminate()
             try:
-                proc.wait(timeout=3)
-            except Exception:
+                proc.wait(timeout=5)
+            except TimeoutExpired:
                 proc.kill()
-            raise RuntimeError(f"Inference server '{key}' failed readiness at {endpoint} (log={log_path})")
-
-        proc_id = f"{key}:{int(port)}"
-        cls._managed_processes[proc_id] = proc
-        cls._runtime_endpoints[key] = endpoint
-        record = {
-            "process_id": proc_id,
-            "pid": proc.pid,
-            "engine": key,
-            "endpoint": endpoint,
-            "model_path": model_path,
-            "log_path": str(log_path),
-            "status": "RUNNING",
-            "started_at": time.time(),
-        }
-        Database.save_provider_resource("inference", proc_id, "default-org", record)
-        return record
+                proc.wait()
 
     @classmethod
     def check_server_health(cls, endpoint: str, timeout: float = 2.0) -> bool:
@@ -552,40 +583,27 @@ class InferenceEngineAdapter:
     @classmethod
     def recover_local_servers(cls) -> List[Dict[str, Any]]:
         """Refresh the state of inference children owned by this control-plane process."""
-        from .database import Database
-
         healthy = []
-        for proc_id, proc in list(cls._managed_processes.items()):
-            rec = Database.get_provider_resource("inference", proc_id, "default-org")
-            if proc.poll() is not None:
-                cls.stop_local_server(proc_id)
-            elif rec is not None and cls.check_server_health(rec["endpoint"], timeout=1.0):
-                healthy.append(rec)
+        with cls._process_lock:
+            for proc, record in list(cls._managed_processes.values()):
+                if proc.poll() is not None:
+                    cls.stop_local_server(record["process_id"])
+                elif cls.check_server_health(record["endpoint"], timeout=1.0):
+                    healthy.append(dict(record))
         return healthy
 
     @classmethod
     def stop_local_server(cls, process_id: str) -> bool:
-        from subprocess import TimeoutExpired
         from .database import Database
 
-        proc = cls._managed_processes.get(process_id)
-        if proc is None:
-            return False
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except TimeoutExpired:
-                proc.kill()
-                proc.wait()
-        cls._managed_processes.pop(process_id)
-        rec = Database.get_provider_resource("inference", process_id, "default-org")
-        if rec is not None:
-            if cls._runtime_endpoints.get(rec["engine"]) == rec["endpoint"]:
-                cls._runtime_endpoints.pop(rec["engine"], None)
-            rec["status"] = "STOPPED"
-            Database.save_provider_resource("inference", process_id, "default-org", rec)
-        return True
+        with cls._process_lock:
+            for engine, (proc, record) in cls._managed_processes.items():
+                if record["process_id"] == process_id:
+                    cls._stop_child(proc)
+                    del cls._managed_processes[engine]
+                    Database.save_provider_resource("inference", process_id, "default-org", {**record, "status": "STOPPED"})
+                    return True
+        return False
 
     @classmethod
     def resolve_endpoint(cls, engine: str) -> str:

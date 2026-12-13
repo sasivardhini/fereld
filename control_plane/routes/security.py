@@ -2,7 +2,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import require_role
+from ..auth import require_platform_operator, require_role
 from ..security import AuditLog, WorkerIdentityManager
 
 router = APIRouter(prefix="/v1/security", tags=["security"])
@@ -32,6 +32,7 @@ async def verify_audit_chain(auth: dict = Depends(require_role("admin"))):
 
 @router.post("/workers/enroll-token")
 async def create_worker_enrollment_token(req: EnrollmentTokenRequest, auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     org_id = auth.get("org_id", "default-org")
     res = WorkerIdentityManager.mint_enrollment_token(
         org_id=org_id,
@@ -73,6 +74,7 @@ async def enroll_worker(req: WorkerEnrollRequest):
 
 @router.post("/workers/{worker_id}/revoke")
 async def revoke_worker(worker_id: str, auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     ok = WorkerIdentityManager.revoke_worker(worker_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Worker identity not found")
