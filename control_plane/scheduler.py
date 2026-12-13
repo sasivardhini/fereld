@@ -152,6 +152,22 @@ class CronScheduler:
         if self.task:
             self.task.cancel()
 
+    async def drain(self, timeout: float = 10.0):
+        """Gracefully drains active background webhook deployment tasks on shutdown."""
+        self.is_running = False
+        wh = getattr(self, "_webhook_task", None)
+        if wh and not wh.done():
+            try:
+                await asyncio.wait_for(wh, timeout=timeout)
+            except Exception:
+                pass
+        if self.task and not self.task.done():
+            self.task.cancel()
+        try:
+            HACoordinator.release_lease("scheduler_leader")
+        except Exception:
+            pass
+
     async def _reap_expired_sandboxes(self, now: float):
         expired = Database.list_expired_running_sandboxes(now=now)
         for sb in expired:

@@ -242,15 +242,28 @@ class HostingPlatform:
             return f"{repo}@{digest}" if repo else digest
         return image_tag
 
+    @staticmethod
+    def _assert_lease_held(lock_name: str, holder: str, expected_token: int) -> None:
+        from .ha_coordinator import HACoordinator
+
+        cur_lease = HACoordinator.get_lease_status(lock_name)
+        if (
+            not cur_lease
+            or not cur_lease.get("is_active")
+            or cur_lease.get("holder_id") != holder
+            or int(cur_lease.get("fencing_token", 0)) != int(expected_token)
+        ):
+            raise RuntimeError(f"Deployment fencing token {expected_token} lost for '{lock_name}'")
+
     @classmethod
     def _execute_with_lease_renewal(
         cls,
         lock_name: str,
         holder: str,
         initial_token: int,
-        fn: Callable[[], Dict[str, Any]],
+        fn: Callable[[Callable[[], None]], Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """Executes `fn` while periodically renewing `lock_name` and verifying fencing token before return."""
+        """Executes `fn(fence_check)` while renewing `lock_name` and enforcing fencing before side effects."""
         from .ha_coordinator import HACoordinator
 
         stop_ev = threading.Event()
@@ -263,39 +276,74 @@ class HostingPlatform:
                     lost_flag["lost"] = True
                     return
 
+        def _fence_check() -> None:
+            if lost_flag["lost"]:
+                raise RuntimeError(f"Deployment fencing token {initial_token} lost for lock '{lock_name}'")
+            cls._assert_lease_held(lock_name, holder, initial_token)
+
         t = threading.Thread(target=_renewer, daemon=True)
         t.start()
         try:
-            out = fn()
+            out = fn(_fence_check)
         finally:
             stop_ev.set()
             t.join(timeout=1.0)
-        if lost_flag["lost"]:
-            raise RuntimeError(f"Deployment fencing token {initial_token} lost for lock '{lock_name}'")
-        cur_lease = HACoordinator.get_lease_status(lock_name)
-        if not cur_lease or cur_lease.get("holder_id") != holder or int(cur_lease.get("fencing_token", 0)) != int(initial_token):
-            raise RuntimeError(f"Deployment lease ownership lost for '{lock_name}'")
+        _fence_check()
         return out
 
     @staticmethod
-    def _switch_gateway_traffic(app: Dict[str, Any], candidate_name: str, host_port: Optional[int]) -> None:
-        """Updates gateway routing config for blue-green cutover BEFORE retiring previous containers."""
+    def _atomic_write_text(path_obj: Any, content: str) -> None:
+        path_obj.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path_obj.parent / f".{path_obj.name}.tmp.{uuid.uuid4().hex[:8]}"
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(str(tmp_path), str(path_obj))
+
+    @classmethod
+    def _switch_gateway_traffic(cls, app: Dict[str, Any], candidate_name: str, host_port: Optional[int]) -> None:
+        """
+        Atomically updates complete multi-app gateway routes, reloads gateway, and rolls back
+        config if reload fails — never overwriting routes of other applications.
+        """
         if not host_port:
             return
+        from pathlib import Path
         from .networking import generate_caddyfile
 
         domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.openmodal.local"
-        caddy_cfg = generate_caddyfile(
-            [{"domain": domain, "upstream": f"127.0.0.1:{host_port}", "health_uri": app.get("healthcheck_path") or "/health"}]
-        )
-        cfg_path = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
-        if cfg_path:
-            from pathlib import Path
-            Path(cfg_path).parent.mkdir(parents=True, exist_ok=True)
-            Path(cfg_path).write_text(caddy_cfg, encoding="utf-8")
-        reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
-        if reload_cmd:
-            subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
+        cfg_path_str = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
+        if cfg_path_str:
+            cfg_path = Path(cfg_path_str)
+            routes_path = Path(f"{cfg_path_str}.routes.json")
+            prev_cfg = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else None
+            prev_routes = routes_path.read_text(encoding="utf-8") if routes_path.exists() else None
+            routes_map: Dict[str, Dict[str, Any]] = {}
+            if prev_routes:
+                try:
+                    routes_map = json.loads(prev_routes)
+                except Exception:
+                    routes_map = {}
+            routes_map[domain] = {
+                "domain": domain,
+                "upstream": f"127.0.0.1:{host_port}",
+                "health_uri": app.get("healthcheck_path") or "/health",
+            }
+            caddy_cfg = generate_caddyfile(list(routes_map.values()))
+            cls._atomic_write_text(routes_path, json.dumps(routes_map, indent=2, sort_keys=True))
+            cls._atomic_write_text(cfg_path, caddy_cfg)
+
+            reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
+            if reload_cmd:
+                proc = subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
+                if proc.returncode != 0:
+                    if prev_cfg is not None:
+                        cls._atomic_write_text(cfg_path, prev_cfg)
+                    elif cfg_path.exists():
+                        cfg_path.unlink(missing_ok=True)
+                    if prev_routes is not None:
+                        cls._atomic_write_text(routes_path, prev_routes)
+                    elif routes_path.exists():
+                        routes_path.unlink(missing_ok=True)
+                    raise RuntimeError(f"Gateway reload failed (rc={proc.returncode}): {proc.stderr.strip()}")
 
     @classmethod
     def deploy_app(
@@ -310,6 +358,7 @@ class HostingPlatform:
         pr_number: Optional[int] = None,
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        fence_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         from .ha_coordinator import HACoordinator
 
@@ -326,7 +375,7 @@ class HostingPlatform:
                     lock_name,
                     holder,
                     int(lease["fencing_token"]),
-                    lambda: cls._deploy_app_locked(
+                    lambda fc: cls._deploy_app_locked(
                         app_id=app_id,
                         org_id=org_id,
                         commit_sha=commit_sha,
@@ -337,6 +386,7 @@ class HostingPlatform:
                         pr_number=pr_number,
                         healthcheck_fn=healthcheck_fn,
                         deploy_runner=deploy_runner,
+                        fence_check=fc,
                     ),
                 )
             finally:
@@ -355,6 +405,7 @@ class HostingPlatform:
         pr_number: Optional[int] = None,
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        fence_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         """
         Records an immutable image-digest deployment, launches the replacement container alongside
@@ -401,8 +452,18 @@ class HostingPlatform:
                     run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
                 )
                 if healthy:
-                    cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
-                    cls._retire_other_app_containers(app_id, candidate_name)
+                    try:
+                        if fence_check:
+                            fence_check()
+                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
+                        if fence_check:
+                            fence_check()
+                        cls._retire_other_app_containers(app_id, candidate_name)
+                    except Exception:
+                        docker_bin = shutil.which("docker")
+                        if docker_bin:
+                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                        raise
                 else:
                     docker_bin = shutil.which("docker")
                     if docker_bin:
@@ -411,6 +472,8 @@ class HostingPlatform:
             launched = False
             healthy = False
 
+        if fence_check:
+            fence_check()
         done_ts = time.time()
 
         with db_transaction(immediate=True) as (conn, cur):
@@ -451,6 +514,7 @@ class HostingPlatform:
         target_deployment_id: str,
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        fence_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         from .ha_coordinator import HACoordinator
 
@@ -467,12 +531,13 @@ class HostingPlatform:
                     lock_name,
                     holder,
                     int(lease["fencing_token"]),
-                    lambda: cls._rollback_app_locked(
+                    lambda fc: cls._rollback_app_locked(
                         app_id=app_id,
                         org_id=org_id,
                         target_deployment_id=target_deployment_id,
                         healthcheck_fn=healthcheck_fn,
                         deploy_runner=deploy_runner,
+                        fence_check=fc,
                     ),
                 )
             finally:
@@ -486,6 +551,7 @@ class HostingPlatform:
         target_deployment_id: str,
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        fence_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         """Atomically rolls back a hosted app to a previously verified immutable OCI image digest and verifies health."""
         now = time.time()
@@ -527,8 +593,18 @@ class HostingPlatform:
                     run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
                 )
                 if redeployed:
-                    cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
-                    cls._retire_other_app_containers(app_id, candidate_name)
+                    try:
+                        if fence_check:
+                            fence_check()
+                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
+                        if fence_check:
+                            fence_check()
+                        cls._retire_other_app_containers(app_id, candidate_name)
+                    except Exception:
+                        docker_bin = shutil.which("docker")
+                        if docker_bin:
+                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                        raise
                 else:
                     docker_bin = shutil.which("docker")
                     if docker_bin:
@@ -536,6 +612,8 @@ class HostingPlatform:
 
         if not redeployed:
             raise RuntimeError(f"Rollback container redeployment failed for {app_id} -> {target['image_digest']}")
+        if fence_check:
+            fence_check()
 
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
@@ -902,6 +980,18 @@ class HostingPlatform:
         for row in claimed_rows:
             tid = row["task_id"]
             fence = row["fencing_token"]
+            stop_renew = threading.Event()
+
+            def _renew_job_lease(_tid: str = tid, _fence: int = fence, _ev: threading.Event = stop_renew) -> None:
+                while not _ev.wait(20.0):
+                    with db_transaction(immediate=True) as (_c, c2):
+                        c2.execute(
+                            "UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND fencing_token = ? AND status = 'RUNNING'",
+                            (time.time() + 120.0, _tid, _fence),
+                        )
+
+            rt = threading.Thread(target=_renew_job_lease, daemon=True)
+            rt.start()
             try:
                 payload = json.loads(row.get("invocation_json") or "{}")
                 dep = cls.execute_webhook_deploy_task(payload, row["org_id"], deploy_runner=deploy_runner)
@@ -926,6 +1016,9 @@ class HostingPlatform:
                         """,
                         (time.time(), str(exc)[:500], tid, fence),
                     )
+            finally:
+                stop_renew.set()
+                rt.join(timeout=1.0)
             processed += 1
         return processed
 

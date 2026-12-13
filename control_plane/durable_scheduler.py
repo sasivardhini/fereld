@@ -900,6 +900,7 @@ class DurableScheduler:
                 """
                 SELECT * FROM tasks
                 WHERE status = 'RUNNING'
+                  AND COALESCE(app_name, '') != 'hosting.deploy'
                   AND lease_expires_at IS NOT NULL
                   AND lease_expires_at < ?
                 """,
