@@ -177,7 +177,8 @@ jobs:
         run: |
           docker pull python:3.10-slim
           docker pull caddy:2-alpine
-          python -m unittest tests.test_phase2_9_13_14_gates.Phase291314GateTests.test_live_docker_hosting_deploy_healthcheck_and_rollback -v
+          docker pull redis:7-alpine
+          python -m unittest tests.test_phase2_9_13_14_gates.Phase291314GateTests.test_live_docker_hosting_deploy_healthcheck_and_rollback tests.test_phase2_9_13_14_gates.Phase291314GateTests.test_live_docker_managed_redis_connectivity -v
       - name: Verify hosted HTTP service lifecycle
         run: bash scripts/ci_hosting_smoke.sh
       - name: Verify Git release upgrade and rollback

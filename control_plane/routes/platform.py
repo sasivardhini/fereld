@@ -153,7 +153,22 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
 
 @router.post("/v1/agents/browser/session")
 async def create_browser_session(payload: dict, auth: dict = Depends(require_role("member"))):
+    import asyncio
     try:
+        if payload.get("execute"):
+            result = await asyncio.to_thread(
+                BrowserSandboxRunner.execute_session,
+                org_id=auth["org_id"],
+                workspace_id=payload.get("workspace_id", "default"),
+                target_url=payload["target_url"],
+                runtime=payload.get("runtime", "gvisor"),
+                timeout_seconds=int(payload.get("timeout_seconds", 30)),
+                selector=payload.get("selector"),
+            )
+            result["session"]["temporal"] = TemporalWorkflowAdapter.build_worker_config(
+                task_queue=f"agent-browser-{auth['org_id']}"
+            )
+            return result
         spec = BrowserSandboxRunner.create_session_spec(
             org_id=auth["org_id"],
             workspace_id=payload.get("workspace_id", "default"),
@@ -167,3 +182,5 @@ async def create_browser_session(payload: dict, auth: dict = Depends(require_rol
         return spec
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))

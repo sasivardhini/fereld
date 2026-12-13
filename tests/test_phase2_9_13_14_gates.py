@@ -928,6 +928,384 @@ class Phase291314GateTests(unittest.TestCase):
         # Must NOT allocate a 0-free-VRAM GPU when 1024 MB is required
         self.assertEqual(GPUInventoryManager.allocate_gpu("t-need-vram", required_vram_mb=1024), [])
 
+    def test_live_docker_managed_redis_connectivity(self):
+        import shutil
+        import socket
+        import subprocess
+        from control_plane.hosting import HostingPlatform
+        from control_plane.database import get_db
+        from control_plane.security import decrypt_secret_payload
+
+        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        if not shutil.which("docker"):
+            if require_live:
+                self.fail("Docker CLI missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest("Docker CLI not installed")
+        if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail("Docker daemon unreachable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest("Docker daemon unreachable")
+        if subprocess.run(["docker", "image", "inspect", "redis:7-alpine"], capture_output=True).returncode != 0:
+            pull = subprocess.run(["docker", "pull", "redis:7-alpine"], capture_output=True, text=True, timeout=60)
+            if pull.returncode != 0:
+                if require_live:
+                    self.fail(f"redis:7-alpine unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1: {pull.stderr}")
+                self.skipTest("redis:7-alpine image not cached and could not be pulled")
+
+        sid = None
+        try:
+            with patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}):
+                svc = HostingPlatform.provision_managed_service(
+                    "org-live-svc",
+                    "proj-svc",
+                    "env-svc",
+                    "redis",
+                    "cache-e2e",
+                )
+            sid = svc["service_id"]
+            self.assertEqual(svc["status"], "RUNNING")
+
+            conn = get_db()
+            cur = conn.cursor()
+            try:
+                cur.execute("SELECT connection_uri_enc FROM managed_services WHERE service_id = ?", (sid,))
+                row = cur.fetchone()
+            finally:
+                cur.close()
+                conn.close()
+            self.assertIsNotNone(row)
+            secret_payload = decrypt_secret_payload(row["connection_uri_enc"])
+            password = secret_payload["password"]
+            self.assertTrue(password)
+
+            port_out = subprocess.run(
+                ["docker", "port", f"openmodal-svc-{sid}", "6379/tcp"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            ).stdout.strip()
+            host_port = int(port_out.splitlines()[0].rsplit(":", 1)[1])
+
+            with socket.create_connection(("127.0.0.1", host_port), timeout=5.0) as sock:
+                sock.sendall(f"AUTH {password}\r\n".encode("utf-8"))
+                auth_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                self.assertTrue(auth_resp.startswith("+OK"), f"Unexpected AUTH reply: {auth_resp!r}")
+
+                sock.sendall(b"SET openmodal:e2e verified\r\n")
+                set_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                self.assertTrue(set_resp.startswith("+OK"), f"Unexpected SET reply: {set_resp!r}")
+
+                sock.sendall(b"GET openmodal:e2e\r\n")
+                get_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                self.assertIn("verified", get_resp)
+        finally:
+            if sid:
+                subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
+
+    def test_live_browser_sandbox_execution(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        try:
+            import playwright  # noqa: F401
+        except ImportError:
+            self.skipTest("Playwright package not installed")
+        if not BrowserSandboxRunner._find_browser_executable():
+            # Also check if playwright bundled chromium exists
+            pass
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = (
+                    b"<!doctype html><html><head><title>OpenModal Browser E2E</title></head>"
+                    b"<body><div id='status'>browser-verified</div></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{port}/"
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner.execute_session("org-brw", "ws-brw", url)
+            try:
+                res = BrowserSandboxRunner.execute_session(
+                    "org-brw",
+                    "ws-brw",
+                    url,
+                    runtime="gvisor",
+                    timeout_seconds=20,
+                    selector="#status",
+                    allow_loopback=True,
+                )
+            except Exception as exc:
+                if "Executable doesn't exist" in str(exc):
+                    self.skipTest(f"No browser binary available: {exc}")
+                raise
+            self.assertEqual(res["status"], "COMPLETED")
+            self.assertEqual(res["http_status"], 200)
+            self.assertEqual(res["title"], "OpenModal Browser E2E")
+            self.assertEqual(res["content_excerpt"], "browser-verified")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_browser_sandbox_execute_session_and_fail_closed_without_playwright(self):
+        import sys
+        import types
+        from unittest.mock import MagicMock
+
+        # 1. Fail closed when playwright is missing
+        with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+            with self.assertRaises(RuntimeError):
+                BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com")
+
+        # 2. Successful execution + fallback executable_path path
+        fake_page = MagicMock()
+        fake_page.goto.return_value = MagicMock(status=200)
+        fake_page.title.return_value = "Example Domain"
+        fake_page.text_content.return_value = "Example Domain Content"
+        fake_ctx = MagicMock()
+        fake_ctx.new_page.return_value = fake_page
+        fake_browser = MagicMock()
+        fake_browser.new_context.return_value = fake_ctx
+        fake_p = MagicMock()
+        fake_p.chromium.launch.side_effect = [RuntimeError("no bundled browser"), fake_browser]
+
+        class _FakeSyncPlaywright:
+            def __enter__(self):
+                return fake_p
+
+            def __exit__(self, *args):
+                return False
+
+        fake_sync_api = types.ModuleType("playwright.sync_api")
+        fake_sync_api.sync_playwright = lambda: _FakeSyncPlaywright()
+        fake_pw = types.ModuleType("playwright")
+        fake_pw.sync_api = fake_sync_api
+
+        with patch.dict(sys.modules, {"playwright": fake_pw, "playwright.sync_api": fake_sync_api}), patch.object(
+            BrowserSandboxRunner, "_find_browser_executable", return_value="/usr/bin/chromium"
+        ):
+            res = BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", selector="h1")
+            self.assertEqual(res["status"], "COMPLETED")
+            self.assertEqual(res["http_status"], 200)
+            self.assertEqual(res["title"], "Example Domain")
+            self.assertEqual(res["content_excerpt"], "Example Domain Content")
+            fake_browser.close.assert_called_once()
+
+    def test_live_multiprocess_control_plane_failover_and_worker_execution(self):
+        import json
+        import shutil
+        import socket
+        import subprocess
+        import sys
+        import urllib.request
+        import uuid
+
+        pg_url = (os.getenv("OPENMODAL_TEST_DATABASE_URL") or os.getenv("OPENMODAL_DATABASE_URL") or "").strip()
+        if not pg_url.startswith("postgres"):
+            self.skipTest("PostgreSQL URL not configured for multi-process control-plane failover test")
+        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail("Docker daemon unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest("Docker daemon unavailable")
+        smoke_image = "python:3.10-slim"
+        if subprocess.run(["docker", "image", "inspect", smoke_image], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail(f"{smoke_image} missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest(f"{smoke_image} not cached locally")
+
+        def _free_port() -> int:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                return int(s.getsockname()[1])
+
+        p1 = _free_port()
+        p2 = _free_port()
+        api_key = f"om_live_{uuid.uuid4().hex}"
+        cluster_token = f"om_cluster_{uuid.uuid4().hex}"
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        runtime_python = sys.executable
+        if subprocess.run(
+            [runtime_python, "-c", "import uvicorn, websockets, docker, openmodal"],
+            cwd=repo_root,
+            env={**os.environ, "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}"},
+            capture_output=True,
+        ).returncode != 0:
+            venv_py = os.path.join(repo_root, ".venv", "bin", "python")
+            if os.path.exists(venv_py) and subprocess.run(
+                [venv_py, "-c", "import uvicorn, websockets, docker, openmodal"],
+                cwd=repo_root,
+                env={**os.environ, "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}"},
+                capture_output=True,
+            ).returncode == 0:
+                runtime_python = venv_py
+            else:
+                if require_live:
+                    self.fail("uvicorn/websockets/docker/openmodal unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.skipTest("uvicorn/websockets/docker/openmodal not installed in active Python or .venv")
+
+        base_env = {
+            **os.environ,
+            "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}",
+            "OPENMODAL_DATABASE_URL": pg_url,
+            "OPENMODAL_API_KEY": api_key,
+            "OPENMODAL_CLUSTER_TOKEN": cluster_token,
+            "OPENMODAL_HOST": "127.0.0.1",
+            "no_proxy": "127.0.0.1,localhost",
+            "NO_PROXY": "127.0.0.1,localhost",
+        }
+        procs = []
+
+        def _urlopen(req_or_url, timeout: float = 2.0):
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            return opener.open(req_or_url, timeout=timeout)
+
+        def _wait_ready(proc, port: int, timeout: float = 25.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < timeout + (deadline - timeout):
+                if proc.poll() is not None:
+                    out = proc.stdout.read() if proc.stdout else ""
+                    self.fail(f"Control plane on port {port} exited early ({proc.returncode}):\n{out}")
+                try:
+                    with _urlopen(f"http://127.0.0.1:{port}/health/ready", timeout=2) as r:
+                        if r.status == 200:
+                            return
+                except Exception:
+                    time.sleep(0.25)
+            out = ""
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    out = proc.communicate(timeout=3)[0] or ""
+                except Exception:
+                    pass
+            elif proc.stdout:
+                out = proc.stdout.read() or ""
+            self.fail(f"Control plane on port {port} never became ready:\n{out}")
+
+        def _wait_workers(port: int, min_count: int, region: str, timeout: float = 25.0):
+            deadline = time.monotonic() + timeout
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/status",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+            while time.monotonic() < deadline:
+                try:
+                    with _urlopen(req, timeout=2) as r:
+                        if r.status == 200:
+                            data = json.loads(r.read().decode("utf-8"))
+                            matched = [w for w in data.get("workers", []) if w.get("region") == region]
+                            if len(matched) >= min_count:
+                                return
+                except Exception:
+                    pass
+                time.sleep(0.25)
+            self.fail(f"Expected >= {min_count} workers in region '{region}' on port {port}")
+
+        def _run_sdk_task(port: int, region: str, value: int) -> dict:
+            code = (
+                "import os, openmodal\n"
+                "app = openmodal.App('mp-failover-e2e')\n"
+                f"@app.function(image='{smoke_image}', region='{region}', timeout=45)\n"
+                "def square(v):\n"
+                "    return {'answer': v * v, 'docker': os.path.exists('/.dockerenv')}\n"
+                f"res = square.remote({value})\n"
+                f"assert res == {{'answer': {value * value}, 'docker': True}}, res\n"
+                "print(res['answer'])\n"
+            )
+            env = {**base_env, "OPENMODAL_CONTROL_PLANE_URL": f"http://127.0.0.1:{port}"}
+            out = subprocess.run(
+                [runtime_python, "-c", code],
+                cwd=repo_root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(out.returncode, 0, f"SDK task failed:\nSTDOUT:\n{out.stdout}\nSTDERR:\n{out.stderr}")
+            return {"answer": int(out.stdout.strip().splitlines()[-1])}
+
+        try:
+            cp1 = subprocess.Popen(
+                [runtime_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p1)],
+                cwd=repo_root,
+                env={**base_env, "OPENMODAL_PORT": str(p1)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            procs.append(cp1)
+            _wait_ready(cp1, p1)
+
+            for _ in range(2):
+                w = subprocess.Popen(
+                    [runtime_python, "-u", "agent/worker.py", "--server", f"http://127.0.0.1:{p1}", "--region", "mp-e2e-1", "--max-containers", "1"],
+                    cwd=repo_root,
+                    env=base_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                procs.append(w)
+            _wait_workers(p1, 2, "mp-e2e-1")
+
+            res1 = _run_sdk_task(p1, "mp-e2e-1", 9)
+            self.assertEqual(res1["answer"], 81)
+
+            # Simulate control-plane 1 failure & failover to control-plane 2 sharing the same PostgreSQL DB
+            cp1.terminate()
+            cp1.wait(timeout=10)
+
+            cp2 = subprocess.Popen(
+                [runtime_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p2)],
+                cwd=repo_root,
+                env={**base_env, "OPENMODAL_PORT": str(p2)},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            procs.append(cp2)
+            _wait_ready(cp2, p2)
+
+            w3 = subprocess.Popen(
+                [runtime_python, "-u", "agent/worker.py", "--server", f"http://127.0.0.1:{p2}", "--region", "mp-e2e-2", "--max-containers", "1"],
+                cwd=repo_root,
+                env=base_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            procs.append(w3)
+            _wait_workers(p2, 1, "mp-e2e-2")
+
+            res2 = _run_sdk_task(p2, "mp-e2e-2", 12)
+            self.assertEqual(res2["answer"], 144)
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+            for p in procs:
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                if p.stdout:
+                    p.stdout.close()
+
 
 if __name__ == "__main__":
     unittest.main()
