@@ -37,7 +37,7 @@ esac
 if [ "$MODE" = "uninstall" ]; then
     echo "Stopping OpenModal services if running..."
     if [ -x "$DIR/openmodal_down.sh" ] && [ -f "$DIR/.openmodal.pids" ]; then
-        "$DIR/openmodal_down.sh" || true
+        "$DIR/openmodal_down.sh"
     fi
     rm -rf "$DIR/.venv"
     if [ "$PURGE" -eq 1 ]; then
