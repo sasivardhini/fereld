@@ -315,11 +315,15 @@ class BrowserSandboxRunner:
             if "runsc" not in runtimes:
                 raise RuntimeError("Isolation policy fail-closed: gVisor ('runsc') runtime is not available on this host")
             return "runsc"
-        if runtime in ("kata", "firecracker"):
-            for candidate in ("kata", "kata-runtime", "firecracker"):
+        if runtime == "kata":
+            for candidate in ("kata", "kata-runtime"):
                 if candidate in runtimes:
                     return candidate
-            raise RuntimeError(f"Isolation policy fail-closed: '{runtime}' MicroVM runtime is not available on this host")
+            raise RuntimeError("Isolation policy fail-closed: Kata ('kata'/'kata-runtime') runtime is not available on this host")
+        if runtime == "firecracker":
+            if "firecracker" in runtimes:
+                return "firecracker"
+            raise RuntimeError("Isolation policy fail-closed: Firecracker ('firecracker') runtime is not available on this host")
         raise ValueError(f"Unsupported browser sandbox runtime: '{runtime}'")
 
     @staticmethod
@@ -385,10 +389,11 @@ class BrowserSandboxRunner:
         timeout_seconds: int = 30,
         selector: Optional[str] = None,
         allowed_domains: Optional[List[str]] = None,
+        network_mode: str = "restricted",
     ) -> Dict[str, Any]:
         """
         Executes browser navigation strictly outside the control-plane process inside a verified
-        gVisor/Kata/Firecracker container with DNS, redirect, and egress guards.
+        gVisor/Kata/Firecracker container with container-level network egress, DNS, and redirect guards.
         """
         import json
         import os
@@ -413,6 +418,25 @@ class BrowserSandboxRunner:
             spec["timeout_seconds"] * 1000,
             spec["allowed_domains"],
         )
+        net_flags: List[str] = []
+        mode = (network_mode or "restricted").strip().lower()
+        if mode == "none":
+            net_flags.append("--network=none")
+        elif mode == "restricted":
+            egress_net = os.getenv("OPENMODAL_BROWSER_EGRESS_NETWORK", "").strip()
+            egress_proxy = os.getenv("OPENMODAL_BROWSER_EGRESS_PROXY", "").strip()
+            if os.getenv("OPENMODAL_REQUIRE_ENFORCED_EGRESS") == "1" and not egress_net and not egress_proxy:
+                raise RuntimeError(
+                    "Isolation policy fail-closed: network-level egress policy required "
+                    "(configure OPENMODAL_BROWSER_EGRESS_NETWORK, OPENMODAL_BROWSER_EGRESS_PROXY, or network_mode='none')"
+                )
+            if egress_net:
+                net_flags.append(f"--network={egress_net}")
+            if egress_proxy:
+                net_flags.extend(["-e", f"HTTP_PROXY={egress_proxy}", "-e", f"HTTPS_PROXY={egress_proxy}"])
+        else:
+            raise ValueError(f"Unsupported browser network_mode '{network_mode}'; use 'none' or 'restricted'")
+
         cmd = [
             docker_bin,
             "run",
@@ -427,6 +451,7 @@ class BrowserSandboxRunner:
             "--memory=512m",
             "--cpus=1.0",
             "--pids-limit=128",
+            *net_flags,
             image,
             "python",
             "-c",
