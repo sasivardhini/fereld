@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test-and-lint:
+  test:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -194,3 +194,19 @@ jobs:
           OPENMODAL_DATABASE_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_runtime
           OPENMODAL_TEST_POSTGRES: "1"
         run: bash scripts/ci_runtime_smoke.sh
+
+  frontend:
+    name: TypeScript SDK and dashboard validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Type-check SDK
+        run: npx --yes --package typescript@5.6.3 tsc --project sdk-ts/tsconfig.json --noEmit
+      - name: Build dashboard
+        working-directory: dashboard-ui
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
