@@ -2,6 +2,33 @@
 
 The 13 December 2026 qualification pass used founder-owned hardware and incurred ₹0 in additional infrastructure expense. The repository remains private. Preview approval and deployment require the release gates below.
 
+
+## Ordered execution plan
+
+Only Phase 1 is active. Its exit gate requires the tenant authorization and runtime correctness review to close, the required local suite to pass, and the exact candidate revision to pass GitHub Actions. Later phases are queued behind that gate. The prior local installation and benchmark measurements below remain historical evidence.
+
+| Phase 1 requirement | Revision and implementation | Evidence and limits |
+| --- | --- | --- |
+| Reconcile PR #11 and eliminate Temporal host activities | `cf5b8895a28358092759b8d58c759e8eb4b6b9e4` in `control_plane/agent_platform.py`, `control_plane/temporal_workflows.py`, and `control_plane/routes/platform.py` | The branch implements the fix on the latest `main` and verifies local Temporal timer completion and cancellation. PR #11 is still open and conflicting on GitHub. |
+| Agent and worker authority | `58dd986f1b35a3108751131138cabc4266b31ad5` in `control_plane/auth.py`, `control_plane/security.py`, `control_plane/migrations.py`, and the platform, security, hosting, and web endpoint routes | A live HTTP operator enrolled a worker. An organization administrator was denied enrollment-token creation. A scoped agent inspected cluster status and requested approval, while an unapproved hosting mutation was denied. Reviewed 77 mutation-capable or WebSocket route functions for their entry guards. That review alone does not certify all resource ownership and direct transport behavior. |
+| Artifact tenant authorization | `70e6ee4c08b86a84f7bf3d66d3b92217cba60859` and `e5970ab6dd0624c64f93897c5911477dbe252542` in `control_plane/routes/artifacts.py`, `control_plane/database.py`, and `sdk/openmodal/artifact.py` | Two organizations used the same artifact name and digest against live PostgreSQL. The second organization could neither discover nor download the first upload. Registration required the second organization to upload the bytes and pass digest verification. The SDK constrains download destinations. |
+| Honest workflow completion | `58dd986f1b35a3108751131138cabc4266b31ad5` in `control_plane/durable_scheduler.py`, `control_plane/routes/workflows.py`, and `sdk/openmodal/workflow.py` | PostgreSQL rejected completion of an unclaimed DAG step and completed the run after two concurrent completions of claimed steps. The SDK now propagates reporting failures. The client-run workflow API records SDK reports. This qualification does not cover server-side execution of arbitrary actions or stale-attempt fencing for the local DAG. |
+| Inference process ownership | `58dd986f1b35a3108751131138cabc4266b31ad5` in `control_plane/agent_platform.py` | A real Ollama process passed occupied-port rejection, duplicate launch rejection, readiness inspection, and owned shutdown. Runtime management is local to the launching process. |
+| Atomic GPU allocation | `58dd986f1b35a3108751131138cabc4266b31ad5` in `control_plane/gpu_manager.py` | Two concurrent PostgreSQL requests each asked for both inventory rows. One got both and the other got none. This covered database reservation only. Physical NVIDIA allocation and worker enforcement remain unqualified. |
+| Credential history | `e5970ab6dd0624c64f93897c5911477dbe252542` is the Phase 1 verification candidate. The redacted audit covered fetched refs and PR #11. | Gitleaks 8.30.0 reported three Stripe-pattern matches for one fixture value in `tests/test_phase4_security.py` at `21753d6a92c521020bff3ffdb1314dcb47b1e636`. All three were in a storage-encryption test. No production credential was verified. |
+| Remote CI | Workflow syntax fix at `befc5e68416681aafc0be39cb783bb5f30e6a864` | `actionlint` passed. `BLOCKED_EXTERNAL` until a runner with confirmed zero overage is available. GitHub denies branch-protection access on the current private plan. |
+
+Reproduce the credential audit after fetching the branch and PR refs with `gitleaks git --redact=100 --log-opts=--all .`. For the full local suite, build `dashboard-ui` with `npm ci && npm run build`, install Playwright in the test environment, and point `OPENMODAL_POSTGRES_TEST_URL` and `OPENMODAL_TEST_POSTGRES_URL` at disposable PostgreSQL. Point `OPENMODAL_POSTGRES_MIGRATION_TEST_URL` at a separate empty database. Run:
+
+```bash
+OPENMODAL_REQUIRE_POSTGRES=1 OPENMODAL_REQUIRE_POSTGRES_MIGRATION=1 OPENMODAL_REQUIRE_LIVE_DOCKER=1 \
+  coverage run --source=control_plane -m unittest discover -s tests -v
+```
+
+The full run on `e5970ab6dd0624c64f93897c5911477dbe252542` executed 149 checks with PostgreSQL, Docker, and Playwright enabled. It recorded 146 passes, one failure, two errors, and zero skips. Critical-path coverage was 86% against a 90% gate. The unchanged checks assert three removed behaviors: implicitly falling back from Temporal to a local workflow, reporting inference readiness on a port already owned by another process, and allowing a tenant administrator to issue shared-worker enrollment tokens. The branch remains ineligible for merge.
+
+On migration 13, workers with credentials issued before issuer provenance was recorded must re-enroll using a new root-issued token. Migration 14 requires organizations to re-upload prior shared blobs using their original bytes before retrieving them through the API. The content-addressed files are retained.
+
 ## Changes and evidence
 
 | Area | Commit | Reproduction and result |

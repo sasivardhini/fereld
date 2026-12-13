@@ -10,6 +10,8 @@ Measured on a clean checkout at `f1099dd01c93afd9e5f6511b0a843af52e170860` on ma
 
 The Docker calls are single observations. The failover measurement covers two processes on one host. Independent repetitions, matched competitor runs, GPU throughput, and 1,000-live-worker soak remain unqualified.
 
+Competitive qualification is queued behind Phase 1. The baseline above applies to its recorded commit and has no bearing on the current security gate.
+
 ## Reproduce
 
 Use a fresh disposable PostgreSQL 17.12 database and verify that the Docker image is locally available. Install the control-plane, worker, and SDK dependencies on Python 3.10.
