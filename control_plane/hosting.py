@@ -46,6 +46,7 @@ class HostingPlatform:
     _app_locks_guard = threading.Lock()
     _app_locks: Dict[str, threading.Lock] = {}
     _gateway_lock = threading.Lock()
+    _shutdown_event = threading.Event()
 
     @classmethod
     def _get_app_lock(cls, app_id: str) -> threading.Lock:
@@ -278,6 +279,8 @@ class HostingPlatform:
                     return
 
         def _fence_check() -> None:
+            if cls._shutdown_event.is_set():
+                raise RuntimeError(f"Deployment aborted due to control-plane shutdown for '{lock_name}'")
             if lost_flag["lost"]:
                 raise RuntimeError(f"Deployment fencing token {initial_token} lost for lock '{lock_name}'")
             cls._assert_lease_held(lock_name, holder, initial_token)
@@ -314,6 +317,8 @@ class HostingPlatform:
         domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.openmodal.local"
         cfg_path_str = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
         if not cfg_path_str:
+            if os.getenv("OPENMODAL_GATEWAY_REQUIRE", "").strip() == "1":
+                raise RuntimeError("OPENMODAL_GATEWAY_CONFIG_PATH is required when OPENMODAL_GATEWAY_REQUIRE=1")
             return
 
         gw_holder = f"gw:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
@@ -347,6 +352,26 @@ class HostingPlatform:
                     raise RuntimeError("Generated empty gateway configuration")
                 cls._atomic_write_text(routes_path, json.dumps(routes_map, indent=2, sort_keys=True))
                 cls._atomic_write_text(cfg_path, caddy_cfg)
+
+                caddy_bin = shutil.which("caddy")
+                if caddy_bin:
+                    val = subprocess.run(
+                        [caddy_bin, "validate", "--config", str(cfg_path), "--adapter", "caddyfile"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=15,
+                    )
+                    if val.returncode != 0:
+                        if prev_cfg is not None:
+                            cls._atomic_write_text(cfg_path, prev_cfg)
+                        elif cfg_path.exists():
+                            cfg_path.unlink(missing_ok=True)
+                        if prev_routes is not None:
+                            cls._atomic_write_text(routes_path, prev_routes)
+                        elif routes_path.exists():
+                            routes_path.unlink(missing_ok=True)
+                        raise RuntimeError(f"Caddy validation failed: {val.stderr.strip()}")
 
                 reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
                 if reload_cmd:
@@ -975,7 +1000,7 @@ class HostingPlatform:
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
-                SELECT task_id, worker_recovery_count, max_worker_recoveries
+                SELECT task_id, worker_recovery_count, max_worker_recoveries, COALESCE(fencing_token, 0) AS fencing_token
                 FROM tasks
                 WHERE status = 'RUNNING'
                   AND app_name = 'hosting.deploy'
@@ -987,15 +1012,16 @@ class HostingPlatform:
             for exp in cur.fetchall():
                 rec = int(exp["worker_recovery_count"] or 0)
                 max_rec = int(exp["max_worker_recoveries"] if exp["max_worker_recoveries"] is not None else 2)
+                exp_fence = int(exp["fencing_token"] or 0)
                 if rec < max_rec:
                     cur.execute(
                         """
                         UPDATE tasks
                         SET status = 'QUEUED', lease_owner = NULL, lease_expires_at = NULL,
                             attempt_id = NULL, worker_recovery_count = ?
-                        WHERE task_id = ? AND status = 'RUNNING'
+                        WHERE task_id = ? AND status = 'RUNNING' AND COALESCE(fencing_token, 0) = ? AND lease_expires_at <= ?
                         """,
-                        (rec + 1, exp["task_id"]),
+                        (rec + 1, exp["task_id"], exp_fence, now),
                     )
                 else:
                     cur.execute(
@@ -1003,9 +1029,9 @@ class HostingPlatform:
                         UPDATE tasks
                         SET status = 'FAILED', completed_at = ?, lease_owner = NULL,
                             lease_expires_at = NULL, error = 'Webhook deployment lease expired; retries exhausted'
-                        WHERE task_id = ? AND status = 'RUNNING'
+                        WHERE task_id = ? AND status = 'RUNNING' AND COALESCE(fencing_token, 0) = ? AND lease_expires_at <= ?
                         """,
-                        (now, exp["task_id"]),
+                        (now, exp["task_id"], exp_fence, now),
                     )
 
         # 2. Claim and execute one job at a time (no batch claiming without active lease renewal)
