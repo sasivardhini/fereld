@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
 import uuid
@@ -41,6 +42,16 @@ SERVICE_TEMPLATES: Dict[str, Dict[str, Any]] = {
 
 class HostingPlatform:
     """Persistent application, deployment, service template, and webhook manager."""
+
+    _app_locks_guard = threading.Lock()
+    _app_locks: Dict[str, threading.Lock] = {}
+
+    @classmethod
+    def _get_app_lock(cls, app_id: str) -> threading.Lock:
+        with cls._app_locks_guard:
+            if app_id not in cls._app_locks:
+                cls._app_locks[app_id] = threading.Lock()
+            return cls._app_locks[app_id]
 
     @staticmethod
     def create_project(org_id: str, name: str, description: str = "") -> Dict[str, Any]:
@@ -210,13 +221,57 @@ class HostingPlatform:
 
     @staticmethod
     def _immutable_image_ref(image_tag: str, digest: str) -> str:
+        """
+        Distinguishes registry OCI manifest digests (`repo@sha256:...`) from local Docker image IDs (`sha256:...`).
+        """
+        if "@" in digest:
+            return digest
         if digest.startswith("sha256:"):
+            docker_bin = shutil.which("docker")
+            if docker_bin:
+                chk = subprocess.run(
+                    [docker_bin, "image", "inspect", "--format={{.Id}}", image_tag],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=5,
+                )
+                if chk.returncode == 0 and (chk.stdout or "").strip() == digest:
+                    return digest
             repo = image_tag.split("@", 1)[0].split(":", 1)[0]
             return f"{repo}@{digest}" if repo else digest
         return image_tag
 
     @classmethod
     def deploy_app(
+        cls,
+        app_id: str,
+        org_id: str,
+        commit_sha: str,
+        image_tag: str,
+        image_digest: Optional[str] = None,
+        branch: str = "main",
+        is_preview: bool = False,
+        pr_number: Optional[int] = None,
+        healthcheck_fn: Optional[Callable[[], bool]] = None,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        with cls._get_app_lock(app_id):
+            return cls._deploy_app_locked(
+                app_id=app_id,
+                org_id=org_id,
+                commit_sha=commit_sha,
+                image_tag=image_tag,
+                image_digest=image_digest,
+                branch=branch,
+                is_preview=is_preview,
+                pr_number=pr_number,
+                healthcheck_fn=healthcheck_fn,
+                deploy_runner=deploy_runner,
+            )
+
+    @classmethod
+    def _deploy_app_locked(
         cls,
         app_id: str,
         org_id: str,
@@ -317,6 +372,24 @@ class HostingPlatform:
 
     @classmethod
     def rollback_app(
+        cls,
+        app_id: str,
+        org_id: str,
+        target_deployment_id: str,
+        healthcheck_fn: Optional[Callable[[], bool]] = None,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        with cls._get_app_lock(app_id):
+            return cls._rollback_app_locked(
+                app_id=app_id,
+                org_id=org_id,
+                target_deployment_id=target_deployment_id,
+                healthcheck_fn=healthcheck_fn,
+                deploy_runner=deploy_runner,
+            )
+
+    @classmethod
+    def _rollback_app_locked(
         cls,
         app_id: str,
         org_id: str,
@@ -575,27 +648,73 @@ class HostingPlatform:
             cur.close()
             conn.close()
 
-        commit_sha = str(payload.get("commit_sha") or "HEAD")
+        commit_sha = str(payload.get("commit_sha") or "").strip()
         branch = str(payload.get("branch") or app.get("git_branch") or "main")
-        image_tag = f"openmodal/{app['name']}:{commit_sha[:12]}"
+        tag_ref = (commit_sha[:12] if commit_sha and commit_sha != "HEAD" else branch) or "latest"
+        image_tag = f"openmodal/{app['name']}:{tag_ref}"
         with tempfile.TemporaryDirectory() as tmpdir:
             if app.get("git_url"):
-                subprocess.run(
-                    ["git", "clone", "--depth", "1", "--branch", branch, app["git_url"], tmpdir],
+                clone_proc = subprocess.run(
+                    ["git", "clone", "--no-checkout", app["git_url"], tmpdir],
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=60,
                 )
-            run_build_if_available(
+                if clone_proc.returncode != 0:
+                    raise RuntimeError(f"Git clone failed for {app['git_url']}: {clone_proc.stderr.strip()}")
+                target_ref = commit_sha if commit_sha and commit_sha != "HEAD" else branch
+                co_proc = subprocess.run(
+                    ["git", "-C", tmpdir, "checkout", "--detach", target_ref],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                if co_proc.returncode != 0:
+                    fetch_proc = subprocess.run(
+                        ["git", "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                    if fetch_proc.returncode != 0:
+                        raise RuntimeError(f"Git fetch failed for {target_ref}: {fetch_proc.stderr.strip()}")
+                    co2 = subprocess.run(
+                        ["git", "-C", tmpdir, "checkout", "--detach", "FETCH_HEAD"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=30,
+                    )
+                    if co2.returncode != 0:
+                        raise RuntimeError(f"Git checkout failed for {target_ref}: {co2.stderr.strip()}")
+                if commit_sha and commit_sha != "HEAD":
+                    rev = subprocess.run(
+                        ["git", "-C", tmpdir, "rev-parse", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=10,
+                    )
+                    resolved = (rev.stdout or "").strip()
+                    if rev.returncode != 0 or not resolved.startswith(commit_sha):
+                        raise RuntimeError(f"Checked out commit '{resolved}' does not match requested '{commit_sha}'")
+
+            build_res = run_build_if_available(
                 repo_dir=tmpdir,
                 image_tag=image_tag,
                 build_type=app.get("build_type") or "dockerfile",
             )
+            if build_res.get("status") == "FAILED":
+                raise RuntimeError(f"Image build failed for {image_tag}: {build_res.get('stderr', '')}")
+            if build_res.get("status") == "BINARY_UNAVAILABLE" and deploy_runner is None:
+                raise RuntimeError(f"Build aborted for {image_tag}: container build binary unavailable")
         return cls.deploy_app(
             app_id=app_id,
             org_id=org_id,
-            commit_sha=commit_sha,
+            commit_sha=commit_sha or "HEAD",
             image_tag=image_tag,
             branch=branch,
             is_preview=bool(payload.get("pr_number")),

@@ -31,8 +31,8 @@
 - [x] Task priorities and fair tenant scheduling
 - [x] Per-organization resource quotas & CPU/RAM/GPU reservations preventing concurrent oversubscription
 - [x] Exponential retry backoff with jitter, dead-letter queue (`/v1/tasks/dlq`, `/v1/tasks/dlq/{task_id}/requeue`), execution deadlines (`enforce_task_deadlines`), cancellation, and admission-control backpressure (`429`)
-- [x] Multi-replica-safe startup recovery (`prepare_startup_recovery` preserves active unexpired worker leases) ([control_plane/database.py](control_plane/database.py))
-- [ ] Multi-process control-plane failover & network partition soak test
+- [x] Multi-replica-safe startup recovery (`prepare_startup_recovery` preserves active unexpired worker leases), monotonic fencing tokens across release/reacquisition, stale `IN_FLIGHT` replica message reclamation, and real multi-process leadership fencing test ([control_plane/database.py](control_plane/database.py), [control_plane/ha_coordinator.py](control_plane/ha_coordinator.py), [tests/test_phase2_9_13_14_gates.py](tests/test_phase2_9_13_14_gates.py))
+- [ ] Multi-node control-plane network partition & sustained soak test
 - [x] Persistent workflow execution state & DAG step recovery integration (`PersistentWorkflowEngine`, `dag_workflow_runs`, `dag_workflow_steps`, `/v1/workflows/dag`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
 
 ## Phase 3 — High Availability
@@ -57,8 +57,8 @@
 
 ## Phase 5 — Coolify-Class Application Hosting
 - [x] Persistent deployment control plane (`projects`, `environments`, `hosted_apps`, `app_deployments`, `app_volumes`, `managed_services`, `webhook_deliveries`) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/hosting.py](control_plane/hosting.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
-- [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication) triggering durable deployment tasks (`trigger_webhook_deployments`)
-- [x] Immutable OCI image-digest deployments (fail-closed `resolve_oci_image_digest`, no synthetic hashes), container runner + healthcheck gating, and exact image-digest rollback redeployment (fixed `/rollback` route)
+- [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication) triggering durable deployment tasks with exact commit SHA checkout & build-failure abort (`trigger_webhook_deployments`, `execute_webhook_deploy_task`)
+- [x] Immutable OCI image-digest deployments (distinguishing local Docker IDs vs registry manifest digests, per-app deployment locks, blue-green healthcheck gating) & exact image-digest rollback redeployment
 - [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with `PENDING_PROVISION` until container launch succeeds (`RUNNING`)
 - [x] BuildKit / Docker Compose / Buildpacks build runner (`control_plane/build_runner.py`) ([control_plane/build_runner.py](control_plane/build_runner.py))
 - [ ] Live Docker/BuildKit + OCI registry end-to-end hosting test on Linux host
@@ -95,7 +95,7 @@
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
-- [x] Stripe webhook reconciliation against server-created `payment_bindings` (`POST /v1/billing/checkout-binding`, `POST /v1/billing/webhook/stripe`) with cumulative refund delta tracking & atomic idempotency ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
+- [x] Stripe Checkout session API (`POST /v1/billing/checkout-binding` fail-closed without `OPENMODAL_STRIPE_API_KEY`) & webhook reconciliation against `payment_bindings` with payment-level deduplication (`PENDING -> SETTLED`), cumulative refund delta tracking, and atomic idempotency ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 - [x] Per-organization monthly budgets (`POST/GET /v1/billing/budget`) and per-project cost allocation (`GET /v1/billing/cost-allocation`) ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence

@@ -161,12 +161,46 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> N
 class CheckoutBindingRequest(BaseModel):
     amount_usd: float = Field(gt=0.0, le=100000.0)
     currency: str = "usd"
+    success_url: str = "https://openmodal.local/billing/success"
+    cancel_url: str = "https://openmodal.local/billing/cancel"
 
 
 @router.post("/checkout-binding")
 async def create_checkout_binding(req: CheckoutBindingRequest, auth: dict = Depends(require_role("admin"))):
+    import os
+    import urllib.parse
+    import urllib.request
+
+    stripe_key = os.getenv("OPENMODAL_STRIPE_API_KEY", "").strip()
+    if not stripe_key:
+        raise HTTPException(status_code=503, detail="OPENMODAL_STRIPE_API_KEY is required to create Stripe Checkout sessions")
+
     org_id = auth.get("org_id", "default-org")
-    return Database.create_payment_binding(org_id, req.amount_usd, currency=req.currency)
+    cents = int(round(req.amount_usd * 100))
+    form = urllib.parse.urlencode({
+        "mode": "payment",
+        "success_url": req.success_url,
+        "cancel_url": req.cancel_url,
+        "line_items[0][quantity]": "1",
+        "line_items[0][price_data][currency]": req.currency.lower(),
+        "line_items[0][price_data][unit_amount]": str(cents),
+        "line_items[0][price_data][product_data][name]": f"OpenModal Wallet Top-Up ({org_id})",
+        "metadata[org_id]": org_id,
+    }).encode("utf-8")
+    api_req = urllib.request.Request(
+        "https://api.stripe.com/v1/checkout/sessions",
+        data=form,
+        headers={"Authorization": f"Bearer {stripe_key}", "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(api_req, timeout=10.0) as resp:
+            session_data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Stripe Checkout session creation failed: {exc}")
+
+    binding = Database.create_payment_binding(org_id, req.amount_usd, currency=req.currency, binding_id=session_data["id"])
+    return {**binding, "checkout_url": session_data.get("url")}
 
 
 @router.post("/webhook/stripe")

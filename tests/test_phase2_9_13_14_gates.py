@@ -296,6 +296,7 @@ class Phase291314GateTests(unittest.TestCase):
             patch(
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
+                    MagicMock(returncode=0, stdout="", stderr=""),  # _immutable_image_ref inspect
                     MagicMock(returncode=0, stdout="cid_rb\n", stderr=""),
                     MagicMock(returncode=0, stdout="127.0.0.1:49150\n", stderr=""),
                     MagicMock(returncode=0, stdout="", stderr=""),
@@ -346,9 +347,11 @@ class Phase291314GateTests(unittest.TestCase):
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
                     MagicMock(returncode=0, stdout="api@sha256:realoci123\n", stderr=""),
+                    MagicMock(returncode=0, stdout="", stderr=""),  # _immutable_image_ref inspect
                     MagicMock(returncode=0, stdout="cid1\n", stderr=""),  # docker run
                     MagicMock(returncode=0, stdout="127.0.0.1:49152\n", stderr=""),  # docker port
                     MagicMock(returncode=0, stdout="", stderr=""),  # docker ps -a (retire old)
+                    MagicMock(returncode=0, stdout="", stderr=""),  # _immutable_image_ref inspect (rollback)
                     MagicMock(returncode=0, stdout="cid2\n", stderr=""),  # rollback docker run
                     MagicMock(returncode=0, stdout="127.0.0.1:49153\n", stderr=""),  # rollback docker port
                     MagicMock(returncode=0, stdout="", stderr=""),  # rollback ps -a
@@ -416,14 +419,51 @@ class Phase291314GateTests(unittest.TestCase):
             )
             self.assertEqual(svc_t["status"], "RUNNING")
 
-        # Execute webhook deployment task through durable executor
-        with patch.object(HostingPlatform, "resolve_oci_image_digest", return_value="sha256:whbuild123"):
+        # Execute webhook deployment task through durable executor against a real local git repo (exact commit SHA!)
+        import subprocess
+        repo_dir = Path(self._tmp.name) / "git_src"
+        repo_dir.mkdir()
+        subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "ci@openmodal.local"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "CI"], check=True)
+        (repo_dir / "Dockerfile").write_text("FROM scratch\n")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "c1"], check=True, capture_output=True)
+        sha1 = subprocess.check_output(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], text=True).strip()
+        (repo_dir / "Dockerfile").write_text("FROM alpine:latest\n")
+        subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "c2"], check=True, capture_output=True)
+
+        app_git = HostingPlatform.create_app(
+            "org-audit", prj["project_id"], prj["default_env_id"], "git-exact", git_url=str(repo_dir), git_branch="main"
+        )
+        with (
+            patch.object(HostingPlatform, "resolve_oci_image_digest", return_value="sha256:whbuild123"),
+            patch("control_plane.build_runner.run_build_if_available", return_value={"status": "SUCCEEDED"}),
+        ):
             wh_dep = HostingPlatform.execute_webhook_deploy_task(
-                {"app_id": app["app_id"], "commit_sha": "deadbeef1234", "branch": "main"},
+                {"app_id": app_git["app_id"], "commit_sha": sha1, "branch": "main"},
                 "org-audit",
-                deploy_runner=lambda ctx: ctx["image_tag"].startswith("openmodal/web-api:deadbeef"),
+                deploy_runner=lambda ctx: ctx["image_tag"] == f"openmodal/git-exact:{sha1[:12]}",
             )
             self.assertEqual(wh_dep["status"], "ACTIVE")
+
+        # Build failure MUST abort webhook deployment (never deploy stale image)
+        with patch("control_plane.build_runner.run_build_if_available", return_value={"status": "FAILED", "stderr": "syntax error"}):
+            with self.assertRaises(RuntimeError):
+                HostingPlatform.execute_webhook_deploy_task(
+                    {"app_id": app_git["app_id"], "commit_sha": sha1, "branch": "main"},
+                    "org-audit",
+                    deploy_runner=lambda _ctx: True,
+                )
+
+        # Local Docker image ID vs Registry OCI manifest digest
+        with (
+            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=0, stdout="sha256:localid999\n")),
+        ):
+            self.assertEqual(HostingPlatform._immutable_image_ref("myimg:v1", "sha256:localid999"), "sha256:localid999")
+            self.assertEqual(HostingPlatform._immutable_image_ref("myimg:v1", "sha256:ocimanifest"), "myimg@sha256:ocimanifest")
 
     def test_ha_replica_ack_nack_and_stripe_reconciliation(self):
         import asyncio
@@ -435,15 +475,48 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.main import app
         from tests.test_recovery_and_trust import _asgi_request
 
-        # HA replica message stays PENDING after nack until acked
+        # HA replica message: stale IN_FLIGHT recovery after replica crash + ack/nack
         mid = HACoordinator.enqueue_replica_message("node-r2", "w-99", {"cmd": "CANCEL"})
-        msgs = HACoordinator.fetch_pending_replica_messages("node-r2")
+        msgs = HACoordinator.fetch_pending_replica_messages("node-r2", now=1000.0)
         self.assertEqual(len(msgs), 1)
-        HACoordinator.nack_replica_message(mid)
-        msgs_retry = HACoordinator.fetch_pending_replica_messages("node-r2")
+        # Reclaim stale IN_FLIGHT after TTL expires (simulating crashed replica)
+        reclaimed_msgs = HACoordinator.reclaim_stale_in_flight_messages(ttl_seconds=30.0, now=1035.0)
+        self.assertEqual(reclaimed_msgs, 1)
+        msgs_retry = HACoordinator.fetch_pending_replica_messages("node-r2", now=1036.0)
         self.assertEqual(len(msgs_retry), 1)
+        HACoordinator.nack_replica_message(mid)
+        msgs_retry2 = HACoordinator.fetch_pending_replica_messages("node-r2", now=1037.0)
+        self.assertEqual(len(msgs_retry2), 1)
         HACoordinator.ack_replica_message(mid)
         self.assertEqual(HACoordinator.fetch_pending_replica_messages("node-r2"), [])
+
+        # Monotonic leadership fencing across release & reacquisition (even same node)
+        l1 = HACoordinator.try_acquire_or_renew_lease("leader-mono", holder_id="cp-1", ttl_seconds=10.0, now=2000.0)
+        self.assertTrue(l1["is_leader"])
+        self.assertEqual(l1["fencing_token"], 1)
+        self.assertTrue(HACoordinator.release_lease("leader-mono", holder_id="cp-1"))
+        l2 = HACoordinator.try_acquire_or_renew_lease("leader-mono", holder_id="cp-1", ttl_seconds=10.0, now=2001.0)
+        self.assertTrue(l2["is_leader"])
+        self.assertEqual(l2["fencing_token"], 2)
+
+        # Real multi-process leadership fencing verification (two OS processes)
+        import subprocess
+        proc_code = (
+            "import sys, json; "
+            "from pathlib import Path; "
+            "from control_plane import config; "
+            "from control_plane.ha_coordinator import HACoordinator; "
+            "config.DB_PATH = Path(sys.argv[1]); "
+            "res = HACoordinator.try_acquire_or_renew_lease('mp-leader', holder_id=sys.argv[2], ttl_seconds=15.0, now=5000.0); "
+            "print(json.dumps(res))"
+        )
+        p1 = subprocess.check_output([sys.executable, "-c", proc_code, str(config.DB_PATH), "proc-a"], text=True)
+        p2 = subprocess.check_output([sys.executable, "-c", proc_code, str(config.DB_PATH), "proc-b"], text=True)
+        r1, r2 = json.loads(p1), json.loads(p2)
+        self.assertTrue(r1["is_leader"])
+        self.assertFalse(r2["is_leader"])
+        self.assertEqual(r1["holder_id"], "proc-a")
+        self.assertEqual(r2["holder_id"], "proc-a")
 
         # Multi-replica startup recovery must NOT hijack tasks with active unexpired leases
         from control_plane.durable_scheduler import DurableScheduler
@@ -519,6 +592,13 @@ class Phase291314GateTests(unittest.TestCase):
             st2, body2 = _post_stripe(evt)
             self.assertEqual(st2, 200)
             self.assertEqual(json.loads(body2.decode())["wallet"]["balance_cents"], 2500)
+
+            # Payment-level deduplication: a DIFFERENT event ID for the SAME binding_id must NOT double-credit!
+            evt_diff_id = {**evt, "id": "evt_100_different_event_id"}
+            st3, body3 = _post_stripe(evt_diff_id)
+            self.assertEqual(st3, 200)
+            self.assertEqual(json.loads(body3.decode())["status"], "ALREADY_SETTLED")
+            self.assertEqual(json.loads(body3.decode())["wallet"]["balance_cents"], 2500)
 
             # Cumulative refund: first $10 (1000 cents), then cumulative $15 (1500 cents -> only $5 incremental deduction!)
             st_r1, body_r1 = _post_stripe({

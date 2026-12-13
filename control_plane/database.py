@@ -2018,11 +2018,16 @@ class Database:
                     "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
                     (org_id, idem_key),
                 )
-                if not cur.fetchone():
-                    cur.execute(
-                        "UPDATE payment_bindings SET status = 'SETTLED', settled_at = ? WHERE binding_id = ?",
-                        (now, binding_id),
-                    )
+                if cur.fetchone():
+                    cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+                    return {"status": "ALREADY_SETTLED", "org_id": org_id, "wallet": dict(cur.fetchone())}
+
+                # Payment-level atomic deduplication: only PENDING -> SETTLED transitions may credit!
+                cur.execute(
+                    "UPDATE payment_bindings SET status = 'SETTLED', settled_at = ? WHERE binding_id = ? AND status = 'PENDING'",
+                    (now, binding_id),
+                )
+                if cur.rowcount == 1:
                     Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
                     cur.execute(
                         """
@@ -2042,8 +2047,11 @@ class Database:
                         """,
                         (f"tx_{uuid.uuid4().hex[:12]}", org_id, amount_cents / 100.0, amount_cents, f"Stripe {event_id}", idem_key, now),
                     )
+                    status_label = "RECONCILED_CREDIT"
+                else:
+                    status_label = "ALREADY_SETTLED"
                 cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-                return {"status": "RECONCILED_CREDIT", "org_id": org_id, "wallet": dict(cur.fetchone())}
+                return {"status": status_label, "org_id": org_id, "wallet": dict(cur.fetchone())}
 
             if event_type in ("charge.refunded", "charge.dispute.created"):
                 already_refunded = int(binding["refunded_cents"] or 0)

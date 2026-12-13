@@ -173,8 +173,9 @@ class CronScheduler:
         while self.is_running:
             try:
                 now = time.time()
-                # 0. Deliver any cross-replica worker messages targeted at this control-plane node
-                for msg in HACoordinator.fetch_pending_replica_messages():
+                # 0. Reclaim any stale IN_FLIGHT messages from crashed replicas, then deliver pending messages
+                HACoordinator.reclaim_stale_in_flight_messages(ttl_seconds=30.0, now=now)
+                for msg in HACoordinator.fetch_pending_replica_messages(now=now):
                     ws = state.worker_sockets.get(msg["worker_id"])
                     if ws:
                         try:
