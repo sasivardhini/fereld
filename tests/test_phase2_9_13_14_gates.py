@@ -2808,14 +2808,20 @@ class Phase291314GateTests(unittest.TestCase):
         import types
         from control_plane.agent_platform import TemporalWorkflowAdapter
 
-        cmd_ok = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "echo", "command": "echo real-step"}))
-        self.assertEqual(cmd_ok["stdout"], "real-step")
+        # Host commands, unscoped task submissions and unknown actions must fail closed.
+        for step in (
+            {"name": "echo", "command": "echo real-step"},
+            {"action": "noop", "org_id": "another-org"},
+            {"name": "fn-step", "app_name": "wf-app", "function_name": "run"},
+            {"name": "dag-step", "payload": {"k": 1}},
+            {"action": "noop", "depends_on": ["earlier"]},
+        ):
+            with self.assertRaises(ValueError):
+                asyncio.run(TemporalWorkflowAdapter._execute_step_real(step))
+        noop = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "noop", "action": "noop"}))
+        self.assertEqual(noop["status"], "COMPLETED")
         with self.assertRaises(RuntimeError):
-            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fail", "command": "false"}))
-        queued = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fn-step", "app_name": "wf-app", "function_name": "run"}))
-        self.assertEqual(queued["status"], "QUEUED")
-        dag_res = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "dag-step", "payload": {"k": 1}}))
-        self.assertEqual(dag_res["status"], "COMPLETED")
+            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"action": "noop", "fail": True}))
         with self.assertRaises(RuntimeError):
             asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address=""))
         with self.assertRaises(RuntimeError):
@@ -2869,12 +2875,44 @@ class Phase291314GateTests(unittest.TestCase):
         ):
             w = asyncio.run(TemporalWorkflowAdapter.create_temporal_worker(task_queue="q-test"))
             self.assertEqual(w.task_queue, "q-test")
-            act_res = asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
-            self.assertEqual(act_res["stdout"], "ok")
+            act_res = asyncio.run(w.activities[0]({"name": "step-1", "action": "noop"}))
+            self.assertEqual(act_res["status"], "COMPLETED")
+            with self.assertRaises(ValueError):
+                asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
             st_res = asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address="127.0.0.1:7233"))
             self.assertIn("RUNNING", st_res["status"])
             c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", address="127.0.0.1:7233"))
             self.assertEqual(c_res["status"], "CANCEL_REQUESTED")
+
+
+    def test_unscoped_temporal_and_cloud_routes_require_platform_root(self):
+        import asyncio
+        from fastapi import HTTPException
+        from control_plane.routes.platform import (
+            SkyPilotLaunchReq,
+            api_launch_skypilot,
+            api_skypilot_status,
+            api_skypilot_terminate,
+            cancel_temporal_workflow,
+            create_dag_workflow,
+            get_temporal_workflow,
+        )
+
+        # An organization administrator is not the platform administrator.
+        for role in ("read_only", "member", "admin", "agent"):
+            auth = {"org_id": "tenant-a", "role": role, "is_root_admin": False}
+            calls = (
+                lambda: create_dag_workflow({"use_temporal": True}, auth=auth),
+                lambda: get_temporal_workflow("other-workflow", auth=auth),
+                lambda: cancel_temporal_workflow("other-workflow", auth=auth),
+                lambda: api_launch_skypilot(SkyPilotLaunchReq(provider="aws", gpu_type="L4"), auth=auth),
+                lambda: api_skypilot_status("other-cluster", auth=auth),
+                lambda: api_skypilot_terminate("other-cluster", auth=auth),
+            )
+            for call in calls:
+                with self.assertRaises(HTTPException) as ctx:
+                    asyncio.run(call())
+                self.assertEqual(ctx.exception.status_code, 403)
 
 
 if __name__ == "__main__":
