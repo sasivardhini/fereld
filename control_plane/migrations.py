@@ -739,12 +739,124 @@ def _migration_0005_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         cur.execute(f"DROP TABLE IF EXISTS {tbl}")
 
 
+def _migration_0006_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+    tables = [
+        f"""
+        CREATE TABLE IF NOT EXISTS projects (
+            project_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            name TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            created_at {real_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS environments (
+            env_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            name TEXT NOT NULL,
+            variables_enc TEXT DEFAULT '',
+            created_at {real_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS hosted_apps (
+            app_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            project_id TEXT NOT NULL,
+            env_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            git_url TEXT DEFAULT '',
+            git_branch TEXT DEFAULT 'main',
+            build_type TEXT DEFAULT 'dockerfile',
+            dockerfile_path TEXT DEFAULT 'Dockerfile',
+            port INTEGER DEFAULT 8080,
+            custom_domain TEXT,
+            active_deployment_id TEXT,
+            active_image_digest TEXT,
+            status TEXT DEFAULT 'CREATED',
+            healthcheck_path TEXT DEFAULT '/health',
+            replicas INTEGER DEFAULT 1,
+            created_at {real_t} NOT NULL,
+            updated_at {real_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS app_deployments (
+            deployment_id TEXT PRIMARY KEY,
+            app_id TEXT NOT NULL,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            commit_sha TEXT,
+            branch TEXT,
+            image_tag TEXT,
+            image_digest TEXT,
+            status TEXT NOT NULL DEFAULT 'BUILDING',
+            build_logs TEXT DEFAULT '',
+            rollback_from_id TEXT,
+            is_preview INTEGER DEFAULT 0,
+            pr_number INTEGER,
+            created_at {real_t} NOT NULL,
+            completed_at {real_t}
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS app_volumes (
+            volume_id TEXT PRIMARY KEY,
+            app_id TEXT NOT NULL,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            name TEXT NOT NULL,
+            mount_path TEXT NOT NULL,
+            size_mb INTEGER DEFAULT 1024,
+            created_at {real_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS managed_services (
+            service_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            project_id TEXT NOT NULL,
+            env_id TEXT NOT NULL,
+            template_type TEXT NOT NULL,
+            name TEXT NOT NULL,
+            image TEXT NOT NULL,
+            status TEXT DEFAULT 'RUNNING',
+            connection_uri_enc TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            internal_host TEXT NOT NULL,
+            created_at {real_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            delivery_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            processed_at {real_t} NOT NULL
+        )
+        """,
+    ]
+    for stmt in tables:
+        cur.execute(stmt)
+
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_hosted_apps_org ON hosted_apps (org_id, project_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_app_deployments_app ON app_deployments (app_id, created_at DESC)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_managed_services_org ON managed_services (org_id, name)")
+
+
+def _migration_0006_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for tbl in ("webhook_deliveries", "managed_services", "app_volumes", "app_deployments", "hosted_apps", "environments", "projects"):
+        cur.execute(f"DROP TABLE IF EXISTS {tbl}")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
     Migration(version=3, name="0003_tenant_isolation_and_indexes", up=_migration_0003_up, down=_migration_0003_down),
     Migration(version=4, name="0004_ha_leases_cross_replica_and_tenant_keys", up=_migration_0004_up, down=_migration_0004_down),
     Migration(version=5, name="0005_security_audit_policies_and_identities", up=_migration_0005_up, down=_migration_0005_down),
+    Migration(version=6, name="0006_hosting_and_networking", up=_migration_0006_up, down=_migration_0006_down),
 ]
 
 

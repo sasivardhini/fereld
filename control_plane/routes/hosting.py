@@ -1,0 +1,157 @@
+import os
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
+
+from ..auth import require_role, verify_api_key
+from ..hosting import HostingPlatform, SERVICE_TEMPLATES
+from ..networking import compute_domain_verification_token, generate_caddyfile, generate_traefik_dynamic_config, resolve_internal_service
+
+router = APIRouter(prefix="/v1/hosting", tags=["hosting"])
+
+
+class ProjectCreateReq(BaseModel):
+    name: str
+    description: str = ""
+
+
+class EnvCreateReq(BaseModel):
+    project_id: str
+    name: str
+    variables: Dict[str, str] = {}
+
+
+class AppCreateReq(BaseModel):
+    project_id: str
+    env_id: str
+    name: str
+    git_url: str = ""
+    git_branch: str = "main"
+    build_type: str = "dockerfile"
+    port: int = 8080
+    healthcheck_path: str = "/health"
+    custom_domain: Optional[str] = None
+
+
+class DeployReq(BaseModel):
+    commit_sha: str
+    image_tag: str
+    image_digest: Optional[str] = None
+    branch: str = "main"
+    is_preview: bool = False
+    pr_number: Optional[int] = None
+
+
+class RollbackReq(BaseModel):
+    target_deployment_id: str
+
+
+class ServiceProvisionReq(BaseModel):
+    project_id: str
+    env_id: str
+    template_type: str
+    name: str
+
+
+@router.post("/projects")
+async def create_project(req: ProjectCreateReq, auth: dict = Depends(verify_api_key)):
+    return HostingPlatform.create_project(auth.get("org_id", "default-org"), req.name, req.description)
+
+
+@router.post("/environments")
+async def create_environment(req: EnvCreateReq, auth: dict = Depends(verify_api_key)):
+    return HostingPlatform.create_environment(auth.get("org_id", "default-org"), req.project_id, req.name, req.variables)
+
+
+@router.post("/apps")
+async def create_app(req: AppCreateReq, auth: dict = Depends(verify_api_key)):
+    return HostingPlatform.create_app(
+        org_id=auth.get("org_id", "default-org"),
+        project_id=req.project_id,
+        env_id=req.env_id,
+        name=req.name,
+        git_url=req.git_url,
+        git_branch=req.git_branch,
+        build_type=req.build_type,
+        port=req.port,
+        healthcheck_path=req.healthcheck_path,
+        custom_domain=req.custom_domain,
+    )
+
+
+@router.post("/apps/{app_id}/deploy")
+async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(verify_api_key)):
+    try:
+        return HostingPlatform.deploy_app(
+            app_id=app_id,
+            org_id=auth.get("org_id", "default-org"),
+            commit_sha=req.commit_sha,
+            image_tag=req.image_tag,
+            image_digest=req.image_digest,
+            branch=req.branch,
+            is_preview=req.is_preview,
+            pr_number=req.pr_number,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/apps/{app_id}/rollback")
+async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(verify_api_key)):
+    try:
+        return HostingPlatform.rollback_app(auth.get("org_id", "default-org"), app_id=app_id, target_deployment_id=req.target_deployment_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/templates")
+async def list_service_templates(auth: dict = Depends(require_role("read_only"))):
+    return {"templates": SERVICE_TEMPLATES}
+
+
+@router.post("/services")
+async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(verify_api_key)):
+    try:
+        return HostingPlatform.provision_managed_service(
+            org_id=auth.get("org_id", "default-org"),
+            project_id=req.project_id,
+            env_id=req.env_id,
+            template_type=req.template_type,
+            name=req.name,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/discovery/{service_name}")
+async def discover_internal_service(service_name: str, auth: dict = Depends(require_role("read_only"))):
+    svc = resolve_internal_service(auth.get("org_id", "default-org"), service_name)
+    if not svc:
+        raise HTTPException(status_code=404, detail="Internal service not found in organization")
+    return svc
+
+
+@router.post("/webhooks/github")
+async def github_webhook(
+    request: Request,
+    x_hub_signature_256: str = Header(default="", alias="X-Hub-Signature-256"),
+    x_github_delivery: str = Header(default="", alias="X-GitHub-Delivery"),
+    x_github_event: str = Header(default="push", alias="X-GitHub-Event"),
+):
+    secret = os.getenv("OPENMODAL_GITHUB_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="GitHub webhook secret not configured")
+    raw = await request.body()
+    if not HostingPlatform.verify_github_webhook(raw, x_hub_signature_256, secret, x_github_delivery, x_github_event):
+        raise HTTPException(status_code=401, detail="Invalid signature or replayed delivery ID")
+    return {"status": "ACCEPTED", "delivery_id": x_github_delivery, "event": x_github_event}
+
+
+@router.get("/networking/gateway-config")
+async def get_gateway_config(domain: str, upstream: str = "127.0.0.1:8080", auth: dict = Depends(require_role("read_only"))):
+    routes = [{"domain": domain, "upstream": upstream, "health_uri": "/health"}]
+    return {
+        "caddyfile": generate_caddyfile(routes),
+        "traefik": generate_traefik_dynamic_config(routes),
+        "dns_verification_txt": compute_domain_verification_token(auth.get("org_id", "default-org"), domain),
+    }
