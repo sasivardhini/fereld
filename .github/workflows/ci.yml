@@ -219,13 +219,22 @@ jobs:
           OPENMODAL_TEST_GVISOR: "1"
         run: bash scripts/ci_runtime_smoke.sh
       - name: Verify live gVisor (runsc) Playwright browser sandbox container
-        env:
-          OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS: "1"
         run: |
           docker pull mcr.microsoft.com/playwright/python:v1.50.0-noble
+          docker network create --driver bridge openmodal-browser-egress || true
+          trap 'docker network rm openmodal-browser-egress >/dev/null 2>&1 || true' EXIT
           python - <<'PY'
+          import os
           from control_plane.agent_platform import BrowserSandboxRunner
           assert BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor") == "runsc"
+          # Verify fail-closed without egress network/proxy
+          try:
+              BrowserSandboxRunner.execute_session("org-ci", "ws-ci", "https://example.com", runtime="gvisor")
+              raise AssertionError("Expected fail-closed egress error")
+          except RuntimeError:
+              pass
+          # Verify live runsc Playwright execution over configured egress network
+          os.environ["OPENMODAL_BROWSER_EGRESS_NETWORK"] = "openmodal-browser-egress"
           res = BrowserSandboxRunner.execute_session(
               "org-ci",
               "ws-ci",
