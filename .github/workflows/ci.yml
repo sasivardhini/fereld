@@ -176,6 +176,7 @@ jobs:
           OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
         run: |
           docker pull python:3.10-slim
+          docker pull caddy:2-alpine
           python -m unittest tests.test_phase2_9_13_14_gates.Phase291314GateTests.test_live_docker_hosting_deploy_healthcheck_and_rollback -v
       - name: Verify hosted HTTP service lifecycle
         run: bash scripts/ci_hosting_smoke.sh

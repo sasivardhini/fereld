@@ -806,11 +806,11 @@ class Phase291314GateTests(unittest.TestCase):
         build_dir = Path(self._tmp.name) / "live_docker_app"
         build_dir.mkdir()
         (build_dir / "Dockerfile").write_text(
-            "FROM python:3.10-slim\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
+            "FROM python:3.10-slim\nRUN echo v1 > /tmp/ver.txt && ln -s /tmp/ver.txt /tmp/v1.txt\nWORKDIR /tmp\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
         )
         subprocess.run(["docker", "build", "-t", tag_v1, str(build_dir)], check=True, capture_output=True, timeout=60)
         (build_dir / "Dockerfile").write_text(
-            "FROM python:3.10-slim\nENV APP_VER=v2\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
+            "FROM python:3.10-slim\nRUN echo v2 > /tmp/ver.txt && ln -s /tmp/ver.txt /tmp/v2.txt\nWORKDIR /tmp\nCMD [\"python\", \"-m\", \"http.server\", \"8080\"]\n"
         )
         subprocess.run(["docker", "build", "-t", tag_v2, str(build_dir)], check=True, capture_output=True, timeout=60)
 
@@ -825,6 +825,46 @@ class Phase291314GateTests(unittest.TestCase):
             custom_domain="live-http.openmodal.local",
         )
         gw_cfg = Path(self._tmp.name) / "live_Caddyfile"
+        proxy_cfg = Path(self._tmp.name) / "proxy_Caddyfile"
+        proxy_cfg.write_text(":80 {\n  respond \"booting\" 503\n}\n")
+        caddy_name = f"openmodal-live-caddy-{uuid.uuid4().hex[:8]}"
+        has_caddy_img = subprocess.run(["docker", "image", "inspect", "caddy:2-alpine"], capture_output=True, timeout=10).returncode == 0
+        caddy_port = None
+        if has_caddy_img:
+            subprocess.run(
+                [
+                    "docker", "run", "-d", "--name", caddy_name,
+                    "--add-host=host.docker.internal:host-gateway",
+                    "-p", "127.0.0.1::80",
+                    "-v", f"{proxy_cfg}:/etc/caddy/Caddyfile",
+                    "caddy:2-alpine",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            p_out = subprocess.check_output(["docker", "port", caddy_name, "80"], text=True).strip().splitlines()[-1]
+            caddy_port = int(p_out.rsplit(":", 1)[1])
+
+        def _sync_and_verify_caddy(expected_file: str) -> None:
+            if not caddy_port:
+                return
+            rendered = gw_cfg.read_text().replace("live-http.openmodal.local", "http://live-http.openmodal.local").replace("127.0.0.1:", "host.docker.internal:")
+            proxy_cfg.write_text(rendered)
+            subprocess.run(["docker", "exec", caddy_name, "caddy", "reload", "--config", "/etc/caddy/Caddyfile"], check=True, capture_output=True, timeout=15)
+            for _ in range(15):
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{caddy_port}/{expected_file}",
+                        headers={"Host": "live-http.openmodal.local"},
+                    )
+                    with urllib.request.urlopen(req, timeout=3) as resp:
+                        if resp.status == 200:
+                            return
+                except Exception:
+                    time.sleep(0.2)
+            self.fail(f"Live Caddy proxy did not route /{expected_file} -> 200")
+
         prev_np = os.environ.get("no_proxy")
         os.environ["no_proxy"] = "127.0.0.1,localhost"
         try:
@@ -841,8 +881,9 @@ class Phase291314GateTests(unittest.TestCase):
                 self.assertIsNotNone(m1)
                 with urllib.request.urlopen(f"http://{m1.group(1)}/", timeout=5) as resp1:
                     self.assertEqual(resp1.status, 200)
+                _sync_and_verify_caddy("v1.txt")
 
-                # Second live deployment must retire d1 container, update Caddyfile upstream, and serve 200
+                # Second live deployment must retire d1 container, update Caddyfile upstream, and serve v2 through Caddy
                 d2 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-2", tag_v2)
                 self.assertEqual(d2["status"], "ACTIVE")
                 cfg2 = gw_cfg.read_text()
@@ -851,8 +892,9 @@ class Phase291314GateTests(unittest.TestCase):
                 self.assertNotEqual(m1.group(1), m2.group(1))
                 with urllib.request.urlopen(f"http://{m2.group(1)}/", timeout=5) as resp2:
                     self.assertEqual(resp2.status, 200)
+                _sync_and_verify_caddy("v2.txt")
 
-                # Live rollback to d1's immutable image digest and verify live HTTP traffic on rolled-back upstream
+                # Live rollback to d1's immutable image digest and verify v1 traffic through Caddy
                 rb = HostingPlatform.rollback_app(app["app_id"], "org-live-dkr", d1["deployment_id"])
                 self.assertEqual(rb["status"], "RUNNING")
                 self.assertEqual(rb["active_image_digest"], d1["image_digest"])
@@ -861,7 +903,10 @@ class Phase291314GateTests(unittest.TestCase):
                 self.assertIsNotNone(m3)
                 with urllib.request.urlopen(f"http://{m3.group(1)}/", timeout=5) as resp3:
                     self.assertEqual(resp3.status, 200)
+                _sync_and_verify_caddy("v1.txt")
         finally:
+            if caddy_port:
+                subprocess.run(["docker", "rm", "-f", caddy_name], capture_output=True)
             if prev_np is None:
                 os.environ.pop("no_proxy", None)
             else:
