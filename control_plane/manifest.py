@@ -1,0 +1,133 @@
+"""Universal `openmodal.yaml` application manifest parser, planner, and idempotent reconciler."""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+import yaml
+
+
+def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
+    data = yaml.safe_load(raw_yaml)
+    if not isinstance(data, dict):
+        raise ValueError("openmodal.yaml must parse to a mapping")
+    name = str(data.get("name") or "").strip()
+    if not name:
+        raise ValueError("Manifest 'name' is required")
+    services = data.get("services")
+    if not isinstance(services, dict) or not services:
+        raise ValueError("Manifest 'services' must be a non-empty mapping")
+    policies = data.get("policies") or {}
+    if not isinstance(policies, dict):
+        raise ValueError("Manifest 'policies' must be a mapping")
+    return {"version": str(data.get("version") or "1"), "name": name, "services": services, "policies": policies}
+
+
+def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Topologically orders services (databases -> inference -> workers -> apps) and detects cycles."""
+    services = manifest["services"]
+    visiting = set()
+    visited = set()
+    order: List[str] = []
+
+    def _kind_rank(svc: Dict[str, Any]) -> int:
+        if svc.get("template"):
+            return 0
+        if svc.get("engine"):
+            return 1
+        if svc.get("runtime"):
+            return 2
+        return 3
+
+    def _visit(svc_name: str) -> None:
+        if svc_name in visited:
+            return
+        if svc_name in visiting:
+            raise ValueError(f"Circular dependency detected at service '{svc_name}'")
+        visiting.add(svc_name)
+        svc = services[svc_name]
+        for dep in svc.get("depends_on") or []:
+            if dep not in services:
+                raise ValueError(f"Service '{svc_name}' depends on unknown service '{dep}'")
+            _visit(dep)
+        visiting.remove(svc_name)
+        visited.add(svc_name)
+        order.append(svc_name)
+
+    for sname in sorted(services.keys(), key=lambda k: (_kind_rank(services[k]), k)):
+        _visit(sname)
+
+    actions = []
+    for sname in order:
+        svc = services[sname]
+        if svc.get("template"):
+            actions.append({"service": sname, "kind": "managed_service", "template": svc["template"]})
+        elif svc.get("engine"):
+            actions.append({"service": sname, "kind": "inference", "engine": svc["engine"], "model": svc.get("model")})
+        elif svc.get("runtime"):
+            actions.append({"service": sname, "kind": "worker", "runtime": svc["runtime"], "cpu": svc.get("cpu", 1)})
+        else:
+            actions.append({"service": sname, "kind": "app", "port": int(svc.get("port") or 8080), "build": svc.get("build")})
+
+    return {
+        "name": manifest["name"],
+        "version": manifest["version"],
+        "policies": manifest["policies"],
+        "order": order,
+        "actions": actions,
+    }
+
+
+def apply_manifest(org_id: str, manifest: Dict[str, Any], *, dry_run: bool = False) -> Dict[str, Any]:
+    """Idempotently reconciles an `openmodal.yaml` stack into OpenModal HostingPlatform resources."""
+    from .database import Database
+    from .hosting import HostingPlatform
+
+    plan = plan_manifest(manifest)
+    if dry_run:
+        return {"dry_run": True, "plan": plan}
+
+    proj_key = f"manifest:{manifest['name']}"
+    existing = Database.kv_get("manifests", proj_key, org_id)
+    if existing and existing.get("project_id"):
+        project_id = existing["project_id"]
+        env_id = existing["env_id"]
+    else:
+        proj = HostingPlatform.create_project(org_id, manifest["name"], description="Managed by openmodal.yaml")
+        project_id = proj["project_id"]
+        env_id = proj["default_env_id"]
+
+    created_services: Dict[str, Any] = dict((existing or {}).get("services") or {})
+    for action in plan["actions"]:
+        sname = action["service"]
+        if sname in created_services:
+            continue
+        if action["kind"] == "managed_service":
+            res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
+            created_services[sname] = {"kind": "managed_service", "service_id": res["service_id"], "status": res["status"]}
+        elif action["kind"] == "app":
+            res = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=int(action["port"]))
+            created_services[sname] = {"kind": "app", "app_id": res["app_id"], "name": sname}
+        else:
+            created_services[sname] = {"kind": action["kind"], "status": "CONFIGURED", **action}
+
+    state = {
+        "name": manifest["name"],
+        "project_id": project_id,
+        "env_id": env_id,
+        "policies": manifest["policies"],
+        "services": created_services,
+        "order": plan["order"],
+    }
+    Database.kv_set("manifests", proj_key, state, org_id)
+    return {"dry_run": False, **state}
+
+
+def teardown_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
+    from .database import Database
+
+    proj_key = f"manifest:{name}"
+    existing = Database.kv_get("manifests", proj_key, org_id)
+    if not existing:
+        return None
+    Database.kv_set("manifests", proj_key, {**existing, "status": "TORN_DOWN"}, org_id)
+    return {"name": name, "status": "TORN_DOWN"}

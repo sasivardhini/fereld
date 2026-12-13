@@ -290,3 +290,22 @@ async def get_gateway_config(domain: str, upstream: str = "127.0.0.1:8080", auth
         "traefik": generate_traefik_dynamic_config(routes),
         "dns_verification_txt": compute_domain_verification_token(auth.get("org_id", "default-org"), domain),
     }
+
+
+class ManifestApplyReq(BaseModel):
+    yaml_content: str
+    dry_run: bool = False
+
+
+@router.post("/manifests/apply")
+async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(require_role("member"))):
+    from ..manifest import apply_manifest, parse_manifest
+
+    org_id = auth.get("org_id", "default-org")
+    if bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent") and not req.dry_run:
+        raise HTTPException(status_code=403, detail="Agent identities must use dry_run=true or server-side approval gates")
+    try:
+        manifest = parse_manifest(req.yaml_content)
+        return apply_manifest(org_id, manifest, dry_run=req.dry_run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

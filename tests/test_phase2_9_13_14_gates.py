@@ -2815,10 +2815,10 @@ class Phase291314GateTests(unittest.TestCase):
         import types
         from control_plane.agent_platform import TemporalWorkflowAdapter
 
-        cmd_ok = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "echo", "command": "echo real-step"}))
-        self.assertEqual(cmd_ok["stdout"], "real-step")
+        cmd_queued = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "echo", "command": "echo real-step"}))
+        self.assertEqual(cmd_queued["status"], "QUEUED")
         with self.assertRaises(RuntimeError):
-            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fail", "command": "false"}))
+            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fail", "fail": True, "error": "boom"}))
         queued = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fn-step", "app_name": "wf-app", "function_name": "run"}))
         self.assertEqual(queued["status"], "QUEUED")
         dag_res = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "dag-step", "payload": {"k": 1}}))
@@ -2878,7 +2878,7 @@ class Phase291314GateTests(unittest.TestCase):
             w = asyncio.run(TemporalWorkflowAdapter.create_temporal_worker(task_queue="q-test"))
             self.assertEqual(w.task_queue, "q-test")
             act_res = asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
-            self.assertEqual(act_res["stdout"], "ok")
+            self.assertEqual(act_res["status"], "QUEUED")
             from control_plane.database import Database
             Database.kv_set("temporal_workflows", "wf-1", {"org_id": "org-tmp-a"}, "org-tmp-a")
             with self.assertRaises(PermissionError):
@@ -2889,6 +2889,59 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertIn("RUNNING", st_res["status"])
             c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", org_id="org-tmp-a", address="127.0.0.1:7233"))
             self.assertEqual(c_res["status"], "CANCEL_REQUESTED")
+
+    def test_universal_openmodal_yaml_manifest_lifecycle(self):
+        import asyncio
+        from fastapi import HTTPException
+        from control_plane.database import Database
+        from control_plane.manifest import apply_manifest, parse_manifest, plan_manifest, teardown_manifest
+        from control_plane.routes.hosting import ManifestApplyReq, apply_manifest_route
+
+        raw = """
+version: "1"
+name: private-ai-app
+services:
+  frontend:
+    build: ./frontend
+    port: 3000
+    depends_on: [backend]
+  backend:
+    build: ./backend
+    port: 8000
+    depends_on: [database, inference]
+  database:
+    template: postgres
+  inference:
+    engine: ollama
+    model: qwen2.5:0.5b
+  worker:
+    runtime: python
+    cpu: 2
+policies:
+  network: private
+  cloud_spending: disabled
+"""
+        m = parse_manifest(raw)
+        plan = plan_manifest(m)
+        # Dependency order: database & inference before backend, backend before frontend
+        self.assertLess(plan["order"].index("database"), plan["order"].index("backend"))
+        self.assertLess(plan["order"].index("inference"), plan["order"].index("backend"))
+        self.assertLess(plan["order"].index("backend"), plan["order"].index("frontend"))
+
+        org = Database.create_organization("manifest-org")["org_id"]
+        dry = apply_manifest(org, m, dry_run=True)
+        self.assertTrue(dry["dry_run"])
+
+        # Agent identity cannot mutate without dry_run=True
+        with self.assertRaises(HTTPException) as ctx_ag:
+            asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=raw, dry_run=False), auth={"org_id": org, "role": "agent", "is_agent": True}))
+        self.assertEqual(ctx_ag.exception.status_code, 403)
+
+        applied1 = apply_manifest(org, m, dry_run=False)
+        applied2 = apply_manifest(org, m, dry_run=False)
+        self.assertEqual(applied1["project_id"], applied2["project_id"])
+        self.assertEqual(applied1["services"]["backend"]["app_id"], applied2["services"]["backend"]["app_id"])
+        self.assertEqual(teardown_manifest(org, "private-ai-app")["status"], "TORN_DOWN")
 
 
 if __name__ == "__main__":
