@@ -219,6 +219,8 @@ jobs:
           OPENMODAL_TEST_GVISOR: "1"
         run: bash scripts/ci_runtime_smoke.sh
       - name: Verify live gVisor (runsc) Playwright browser sandbox container
+        env:
+          OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS: "1"
         run: |
           docker pull mcr.microsoft.com/playwright/python:v1.50.0-noble
           python - <<'PY'

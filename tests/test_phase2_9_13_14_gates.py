@@ -1097,14 +1097,23 @@ class Phase291314GateTests(unittest.TestCase):
         with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
             "shutil.which", return_value="/usr/bin/docker"
         ), patch("subprocess.run", side_effect=_fake_run):
-            res = BrowserSandboxRunner.execute_session(
-                "org-b",
-                "ws-1",
-                "https://example.com",
-                runtime="gvisor",
-                selector="body",
-                allowed_domains=["example.com"],
-            )
+            # Must fail closed by default when no egress network/proxy is configured
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OPENMODAL_BROWSER_EGRESS_NETWORK", None)
+                os.environ.pop("OPENMODAL_BROWSER_EGRESS_PROXY", None)
+                os.environ.pop("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", None)
+                with self.assertRaisesRegex(RuntimeError, "network-level egress policy required"):
+                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
+            # With egress network configured, passes --network=<egress_net>
+            with patch.dict(os.environ, {"OPENMODAL_BROWSER_EGRESS_NETWORK": "openmodal-egress"}):
+                res = BrowserSandboxRunner.execute_session(
+                    "org-b",
+                    "ws-1",
+                    "https://example.com",
+                    runtime="gvisor",
+                    selector="body",
+                    allowed_domains=["example.com"],
+                )
         self.assertEqual(res["status"], "COMPLETED")
         self.assertEqual(res["isolated_runtime"], "runsc")
         self.assertEqual(res["title"], "Example")
@@ -1114,16 +1123,12 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("--security-opt=no-new-privileges:true", run_cmd)
         self.assertIn("--read-only", run_cmd)
         self.assertIn("--user=65534:65534", run_cmd)
+        self.assertIn("--network=openmodal-egress", run_cmd)
 
-        # 3b. Network-level egress enforcement: fail closed when required without egress network/proxy, and pass --network=none
+        # 3b. Verify network_mode='none' passes --network=none
         with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
             "shutil.which", return_value="/usr/bin/docker"
         ), patch("subprocess.run", side_effect=_fake_run):
-            with patch.dict(os.environ, {"OPENMODAL_REQUIRE_ENFORCED_EGRESS": "1"}, clear=False):
-                os.environ.pop("OPENMODAL_BROWSER_EGRESS_NETWORK", None)
-                os.environ.pop("OPENMODAL_BROWSER_EGRESS_PROXY", None)
-                with self.assertRaisesRegex(RuntimeError, "network-level egress policy required"):
-                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
             captured_cmds.clear()
             BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor", network_mode="none")
             self.assertIn("--network=none", captured_cmds[-1])
