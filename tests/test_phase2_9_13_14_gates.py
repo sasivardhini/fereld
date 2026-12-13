@@ -779,15 +779,24 @@ class Phase291314GateTests(unittest.TestCase):
             HostingPlatform._shutdown_event.clear()
 
     def test_live_docker_hosting_deploy_healthcheck_and_rollback(self):
+        import re
         import shutil
+        import urllib.request
         import uuid
+        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER", "").strip() == "1"
         if not shutil.which("docker"):
+            if require_live:
+                self.fail("docker CLI required when OPENMODAL_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("docker CLI not installed")
         info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=10)
         if info.returncode != 0:
+            if require_live:
+                self.fail(f"Docker daemon required when OPENMODAL_REQUIRE_LIVE_DOCKER=1: {info.stderr}")
             self.skipTest("Docker daemon not running")
         has_base = subprocess.run(["docker", "image", "inspect", "python:3.10-slim"], capture_output=True, timeout=10)
         if has_base.returncode != 0:
+            if require_live:
+                self.fail("python:3.10-slim base image required when OPENMODAL_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("python:3.10-slim base image not cached locally")
 
         from control_plane.hosting import HostingPlatform
@@ -826,16 +835,32 @@ class Phase291314GateTests(unittest.TestCase):
                 d1 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-1", tag_v1)
                 self.assertEqual(d1["status"], "ACTIVE")
                 self.assertTrue(d1["image_digest"].startswith("sha256:"))
-                self.assertIn("live-http.openmodal.local", gw_cfg.read_text())
+                cfg1 = gw_cfg.read_text()
+                self.assertIn("live-http.openmodal.local", cfg1)
+                m1 = re.search(r"reverse_proxy\s+(127\.0\.0\.1:\d+)", cfg1)
+                self.assertIsNotNone(m1)
+                with urllib.request.urlopen(f"http://{m1.group(1)}/", timeout=5) as resp1:
+                    self.assertEqual(resp1.status, 200)
 
-                # Second live deployment must retire d1 container and start d2 container
+                # Second live deployment must retire d1 container, update Caddyfile upstream, and serve 200
                 d2 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-2", tag_v2)
                 self.assertEqual(d2["status"], "ACTIVE")
+                cfg2 = gw_cfg.read_text()
+                m2 = re.search(r"reverse_proxy\s+(127\.0\.0\.1:\d+)", cfg2)
+                self.assertIsNotNone(m2)
+                self.assertNotEqual(m1.group(1), m2.group(1))
+                with urllib.request.urlopen(f"http://{m2.group(1)}/", timeout=5) as resp2:
+                    self.assertEqual(resp2.status, 200)
 
-                # Live rollback to d1's immutable image digest
+                # Live rollback to d1's immutable image digest and verify live HTTP traffic on rolled-back upstream
                 rb = HostingPlatform.rollback_app(app["app_id"], "org-live-dkr", d1["deployment_id"])
                 self.assertEqual(rb["status"], "RUNNING")
                 self.assertEqual(rb["active_image_digest"], d1["image_digest"])
+                cfg3 = gw_cfg.read_text()
+                m3 = re.search(r"reverse_proxy\s+(127\.0\.0\.1:\d+)", cfg3)
+                self.assertIsNotNone(m3)
+                with urllib.request.urlopen(f"http://{m3.group(1)}/", timeout=5) as resp3:
+                    self.assertEqual(resp3.status, 200)
         finally:
             if prev_np is None:
                 os.environ.pop("no_proxy", None)
