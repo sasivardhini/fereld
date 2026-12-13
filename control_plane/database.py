@@ -1253,28 +1253,29 @@ class Database:
         conn.close()
 
     @staticmethod
-    def save_artifact_blob(sha256: str, size_bytes: int, path: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO artifact_blobs (sha256, size_bytes, path, created_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (sha256) DO UPDATE SET
-            size_bytes = EXCLUDED.size_bytes,
-            path = EXCLUDED.path,
-            created_at = EXCLUDED.created_at
-        """, (sha256, size_bytes, path, time.time()))
-        conn.commit()
-        conn.close()
+    def save_artifact_blob(sha256: str, size_bytes: int, path: str, org_id: str):
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                INSERT INTO artifact_blobs (sha256, size_bytes, path, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (sha256) DO UPDATE SET
+                    size_bytes = EXCLUDED.size_bytes,
+                    path = EXCLUDED.path
+            """, (sha256, size_bytes, path, time.time()))
+            cursor.execute("""
+                INSERT INTO artifact_blob_owners (sha256, org_id) VALUES (?, ?)
+                ON CONFLICT (sha256, org_id) DO NOTHING
+            """, (sha256, org_id))
 
     @staticmethod
-    def get_artifact_blob(sha256: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM artifact_blobs WHERE sha256 = ?", (sha256,))
-        row = cursor.fetchone()
-        conn.close()
-        return dict(row) if row else None
+    def get_artifact_blob(sha256: str, org_id: str):
+        with closing(get_db()) as conn:
+            row = conn.execute("""
+                SELECT blob.* FROM artifact_blobs AS blob
+                JOIN artifact_blob_owners AS owner ON owner.sha256 = blob.sha256
+                WHERE blob.sha256 = ? AND owner.org_id = ?
+            """, (sha256, org_id)).fetchone()
+            return dict(row) if row else None
 
     # ---------------- HA Cluster Replication Methods ----------------
     @staticmethod

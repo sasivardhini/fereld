@@ -1,12 +1,14 @@
 import os
 import re
 import hashlib
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends, Request
-from fastapi.responses import FileResponse, JSONResponse
+from pathlib import Path
+import tempfile
+from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from typing import Dict, Any
 from ..database import Database
-from ..auth import verify_api_key, require_role, enforce_org_ownership
+from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
 
@@ -30,10 +32,13 @@ class ArtifactRegisterRequest(BaseModel):
 
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
-    existing = Database.get_artifact(req.name, req.version)
-    if existing:
-        enforce_org_ownership(existing.get("org_id"), auth, "Artifact")
-    org_id = auth.get("org_id", "default-org")
+    org_id = auth["org_id"]
+    for entry in req.manifest.values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+            raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
+        sha = _validate_sha256(entry["sha256"])
+        if not Database.get_artifact_blob(sha, org_id):
+            raise HTTPException(status_code=409, detail="Upload each referenced blob before registering the artifact")
     Database.save_artifact(req.name, req.version, req.manifest, req.total_bytes, org_id=org_id)
     return {
         "status": "REGISTERED",
@@ -48,7 +53,7 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
 async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    existing = Database.get_artifact_blob(sha_clean)
+    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
     if existing and os.path.exists(blob_path):
         return {"exists": True, "sha256": sha_clean, "size_bytes": existing["size_bytes"]}
     return {"exists": False, "sha256": sha_clean}
@@ -60,7 +65,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
     data = await request.body()
     
     # Check deduplication
-    existing = Database.get_artifact_blob(sha_clean)
+    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
     if existing and os.path.exists(blob_path):
         return {
             "status": "EXISTS",
@@ -72,11 +77,17 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
     if actual_sha != sha_clean:
         raise HTTPException(status_code=400, detail=f"SHA256 checksum mismatch: expected {sha_clean}, got {actual_sha}")
 
-    with open(blob_path, "wb") as f:
-        f.write(data)
+    with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
+        staged = Path(f.name)
+        try:
+            f.write(data)
+            f.flush()
+            os.replace(staged, blob_path)
+        finally:
+            staged.unlink(missing_ok=True)
 
     size_bytes = len(data)
-    Database.save_artifact_blob(sha_clean, size_bytes, blob_path)
+    Database.save_artifact_blob(sha_clean, size_bytes, blob_path, auth["org_id"])
     return {
         "status": "UPLOADED",
         "sha256": sha_clean,
@@ -88,7 +99,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
 async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    if not os.path.exists(blob_path):
+    if not Database.get_artifact_blob(sha_clean, auth["org_id"]) or not os.path.isfile(blob_path):
         raise HTTPException(status_code=404, detail="Blob not found")
     return FileResponse(blob_path, media_type="application/octet-stream")
 
@@ -102,25 +113,22 @@ async def list_artifacts(auth: dict = Depends(require_role("read_only"))):
 
 @router.get("/{name}")
 async def get_artifact_details(name: str, auth: dict = Depends(require_role("read_only"))):
-    art = Database.get_artifact(name, "latest")
+    art = Database.get_artifact(name, "latest", org_id=auth["org_id"])
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' not found")
-    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
     return art
 
 @router.get("/{name}/{version}")
 async def get_artifact_version(name: str, version: str, auth: dict = Depends(require_role("read_only"))):
-    art = Database.get_artifact(name, version)
+    art = Database.get_artifact(name, version, org_id=auth["org_id"])
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")
-    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
     return art
 
 @router.delete("/{name}/{version}")
 async def delete_artifact_version(name: str, version: str, auth=Depends(verify_api_key)):
-    art = Database.get_artifact(name, version)
+    art = Database.get_artifact(name, version, org_id=auth["org_id"])
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")
-    enforce_org_ownership(art.get("org_id"), auth, "Artifact")
     Database.delete_artifact(name, version, org_id=art.get("org_id"))
     return {"status": "DELETED", "name": name, "version": version}

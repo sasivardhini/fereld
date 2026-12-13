@@ -56,6 +56,7 @@ V2_SCHEMA_TABLES = (
     "dag_workflow_runs",
     "dag_workflow_steps",
     "provider_resources",
+    "artifact_blob_owners",
 )
 IDENTITY_TABLES = ("queues", "compute_telemetry", "workflow_steps", "billing_transactions")
 

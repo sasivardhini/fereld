@@ -1097,6 +1097,20 @@ def _migration_0013_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("ALTER TABLE worker_identities DROP COLUMN issuer_key_id")
 
 
+def _migration_0014_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS artifact_blob_owners (
+            sha256 TEXT NOT NULL REFERENCES artifact_blobs(sha256),
+            org_id TEXT NOT NULL,
+            PRIMARY KEY (sha256, org_id)
+        )
+    """)
+
+
+def _migration_0014_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS artifact_blob_owners")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1111,6 +1125,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=11, name="0011_payment_intent_mapping", up=_migration_0011_up, down=_migration_0011_down),
     Migration(version=12, name="0012_provider_resources", up=_migration_0012_up, down=_migration_0012_down),
     Migration(version=13, name="0013_explicit_agent_and_worker_authority", up=_migration_0013_up, down=_migration_0013_down),
+    Migration(version=14, name="0014_artifact_blob_ownership", up=_migration_0014_up, down=_migration_0014_down),
 ]
 
 
