@@ -13,15 +13,38 @@ export function App(): React.ReactElement {
   const [tab, setTab] = useState<Tab>("overview");
   const [apiKey, setApiKey] = useState<string>("");
   const [status, setStatus] = useState<StatusSummary>({ workers: [], tasks: [] });
+  const [templates, setTemplates] = useState<string[]>([]);
+  const [walletBalance, setWalletBalance] = useState<string>("—");
+  const [gpuCount, setGpuCount] = useState<number>(0);
   const [playPath, setPlayPath] = useState<string>("/v1/cluster/ha/status");
   const [playOut, setPlayOut] = useState<string>("");
 
   useEffect(() => {
     if (!apiKey) return;
-    fetch("/api/status", { headers: { Authorization: `Bearer ${apiKey}` } })
+    const hdrs = { Authorization: `Bearer ${apiKey}` };
+    fetch("/api/status", { headers: hdrs })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setStatus({ workers: data.workers || [], tasks: data.tasks || [] });
+      })
+      .catch(() => {});
+    fetch("/v1/hosting/templates", { headers: hdrs })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.templates) setTemplates(Object.keys(data.templates));
+      })
+      .catch(() => {});
+    fetch("/v1/billing/wallet", { headers: hdrs })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const bal = data?.wallet?.balance_usd ?? data?.balance_usd;
+        if (typeof bal === "number") setWalletBalance(`$${bal.toFixed(2)}`);
+      })
+      .catch(() => {});
+    fetch("/v1/gpus", { headers: hdrs })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.gpus)) setGpuCount(data.gpus.length);
       })
       .catch(() => {});
   }, [apiKey]);
@@ -78,6 +101,7 @@ export function App(): React.ReactElement {
         {tab === "workers" && (
           <section>
             <h2>Workers &amp; GPU Inventory</h2>
+            <p>Registered GPUs: {gpuCount}</p>
             <ul>
               {status.workers.map((w) => (
                 <li key={w.worker_id}>{w.worker_id} ({w.region}) — {w.active_tasks}/{w.max_containers} active</li>
@@ -95,8 +119,20 @@ export function App(): React.ReactElement {
             </ul>
           </section>
         )}
-        {tab === "hosting" && <section><h2>Hosted Applications &amp; Rollbacks</h2><p>Manage projects, environments, and immutable image-digest deployments via <code>/v1/hosting/*</code>.</p></section>}
-        {tab === "billing" && <section><h2>Billing &amp; Usage Exports</h2><p>View wallet balance, reconciliations, and CSV/JSON exports via <code>/v1/billing/*</code>.</p></section>}
+        {tab === "hosting" && (
+          <section>
+            <h2>Hosted Applications &amp; Rollbacks</h2>
+            <p>Manage projects, environments, and immutable image-digest deployments via <code>/v1/hosting/*</code>.</p>
+            <p>Service Templates: {templates.length ? templates.join(", ") : "none"}</p>
+          </section>
+        )}
+        {tab === "billing" && (
+          <section>
+            <h2>Billing &amp; Usage Exports</h2>
+            <p>Wallet Balance: {walletBalance}</p>
+            <p>View wallet balance, reconciliations, and CSV/JSON exports via <code>/v1/billing/*</code>.</p>
+          </section>
+        )}
         {tab === "playground" && (
           <section>
             <h2>Interactive API Playground</h2>

@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from ..agent_platform import (
     AgentPlatform,
     BrowserSandboxRunner,
+    InferenceEngineAdapter,
     InferenceMeter,
     TemporalWorkflowAdapter,
 )
@@ -72,6 +73,11 @@ async def get_inference_usage(auth: dict = Depends(require_role("read_only"))):
     return InferenceMeter.get_usage_summary(auth.get("org_id", "default-org"))
 
 
+@router.get("/v1/inference/engines")
+async def get_inference_engines(auth: dict = Depends(require_role("read_only"))):
+    return {"engines": InferenceEngineAdapter.probe_engines()}
+
+
 @router.post("/v1/agents/workspaces")
 async def create_workspace(req: WorkspaceCreateReq, auth: dict = Depends(verify_api_key)):
     return AgentPlatform.create_workspace(auth.get("org_id", "default-org"), req.sandbox_id, req.ttl_seconds)
@@ -133,6 +139,17 @@ async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
 @router.post("/v1/workflows/dag")
 async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("member"))):
     try:
+        if payload.get("use_temporal") or payload.get("require_temporal"):
+            return await TemporalWorkflowAdapter.execute_workflow(
+                org_id=auth["org_id"],
+                workflow_name=payload["workflow_name"],
+                steps=payload["steps"],
+                task_queue=payload.get("task_queue", "openmodal-workflows"),
+                namespace=payload.get("namespace", "default"),
+                address=payload.get("address"),
+                require_temporal=bool(payload.get("require_temporal")),
+                payload=payload.get("payload"),
+            )
         return PersistentWorkflowEngine.create_run(
             org_id=auth["org_id"],
             workflow_name=payload["workflow_name"],
@@ -141,6 +158,8 @@ async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("
         )
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 @router.get("/v1/workflows/dag/{run_id}")
