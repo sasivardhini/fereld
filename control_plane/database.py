@@ -1399,6 +1399,71 @@ class Database:
             return True
 
     @staticmethod
+    def reconcile_refund_or_chargeback(
+        org_id: str,
+        amount_usd: float,
+        *,
+        kind: str = "REFUND",
+        idempotency_key: Optional[str] = None,
+        description: str = "Billing reconciliation",
+    ) -> dict:
+        import uuid
+        cents = Database._usd_to_cents(amount_usd)
+        if cents <= 0:
+            raise ValueError("Amount must be positive")
+        tx_type = kind.upper().strip()
+        if tx_type not in ("REFUND", "CHARGEBACK"):
+            raise ValueError("kind must be REFUND or CHARGEBACK")
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cursor):
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            if idempotency_key:
+                cursor.execute(
+                    "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
+                    (org_id, idempotency_key),
+                )
+                if cursor.fetchone():
+                    cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+                    return dict(cursor.fetchone())
+
+            # REFUND credits back wallet; CHARGEBACK debits wallet (clamped at 0)
+            if tx_type == "REFUND":
+                cursor.execute(
+                    """
+                    UPDATE billing_wallets
+                    SET balance_cents = balance_cents + ?,
+                        balance_usd = (balance_cents + ?) / 100.0,
+                        updated_at = ?
+                    WHERE org_id = ?
+                    """,
+                    (cents, cents, now, org_id),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE billing_wallets
+                    SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
+                        balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                        updated_at = ?
+                    WHERE org_id = ?
+                    """,
+                    (cents, cents, cents, cents, now, org_id),
+                )
+
+            tx_id = f"tx_{uuid.uuid4().hex[:12]}"
+            cursor.execute(
+                """
+                INSERT INTO billing_transactions (
+                    transaction_id, org_id, amount_usd, amount_cents, type, description, task_id, idempotency_key, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (tx_id, org_id, cents / 100.0, cents, tx_type, description, idempotency_key, now),
+            )
+            cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+            return dict(cursor.fetchone())
+
+    @staticmethod
     def list_transactions(org_id: str = "default-org", limit: int = 50) -> List[dict]:
         conn = get_db()
         cursor = conn.cursor()
