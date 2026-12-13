@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -180,11 +181,11 @@ class CronScheduler:
                     if ws:
                         try:
                             await ws.send_json(msg["payload"])
-                            HACoordinator.ack_replica_message(msg["id"])
+                            HACoordinator.ack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
                         except Exception:
-                            HACoordinator.nack_replica_message(msg["id"])
+                            HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
                     else:
-                        HACoordinator.nack_replica_message(msg["id"])
+                        HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
 
                 # 1. Evict locally connected dead workers
                 await state.check_evict_dead_workers(timeout_seconds=90.0)
@@ -233,10 +234,13 @@ class CronScheduler:
                 # 3. Enforce HA control-plane lease expirations & auto-failover
                 Database.expire_stale_ha_nodes(ttl_seconds=15.0)
 
-                # 3b. Execute queued GitHub webhook deployment jobs on leader when hosting runtime is enabled
+                # 3b. Execute queued GitHub webhook deployment jobs non-blockingly in background thread executor
                 if os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower() == "docker":
                     from .hosting import HostingPlatform
-                    HostingPlatform.process_pending_webhook_deployments(limit=3)
+                    if not getattr(self, "_webhook_task", None) or self._webhook_task.done():
+                        self._webhook_task = asyncio.create_task(
+                            asyncio.to_thread(HostingPlatform.process_pending_webhook_deployments, 3)
+                        )
 
                 # 4. Check and trigger scheduled cron jobs
                 jobs = Database.load_cron_jobs()
@@ -249,7 +253,6 @@ class CronScheduler:
                         await self._trigger_job(job)
 
                 # 5. Scheduled backups when OPENMODAL_BACKUP_DIR is configured
-                import os
                 bkp_dir = os.getenv("OPENMODAL_BACKUP_DIR", "").strip()
                 if bkp_dir:
                     interval = float(os.getenv("OPENMODAL_BACKUP_INTERVAL_SECONDS", "3600"))

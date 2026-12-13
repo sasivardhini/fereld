@@ -186,7 +186,7 @@ class HACoordinator:
                         payload = json.loads(r["payload_json"])
                     except Exception:
                         payload = {}
-                    messages.append({"id": r["id"], "worker_id": r["worker_id"], "payload": payload})
+                    messages.append({"id": r["id"], "worker_id": r["worker_id"], "payload": payload, "in_flight_ts": ts})
         return messages
 
     @staticmethod
@@ -230,21 +230,37 @@ class HACoordinator:
         return rerouted
 
     @staticmethod
-    def ack_replica_message(message_id: int) -> None:
+    def ack_replica_message(message_id: int, in_flight_ts: Optional[float] = None) -> bool:
+        """Fenced ack: only transitions IN_FLIGHT -> DELIVERED if the delivery attempt matches."""
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "UPDATE replica_messages SET status = 'DELIVERED', delivered_at = ? WHERE id = ?",
-                (now, message_id),
-            )
+            if in_flight_ts is not None:
+                cur.execute(
+                    "UPDATE replica_messages SET status = 'DELIVERED', delivered_at = ? WHERE id = ? AND status = 'IN_FLIGHT' AND delivered_at = ?",
+                    (now, message_id, in_flight_ts),
+                )
+            else:
+                cur.execute(
+                    "UPDATE replica_messages SET status = 'DELIVERED', delivered_at = ? WHERE id = ? AND status = 'IN_FLIGHT'",
+                    (now, message_id),
+                )
+            return cur.rowcount == 1
 
     @staticmethod
-    def nack_replica_message(message_id: int) -> None:
+    def nack_replica_message(message_id: int, in_flight_ts: Optional[float] = None) -> bool:
+        """Fenced nack: only returns IN_FLIGHT -> PENDING if the delivery attempt matches."""
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "UPDATE replica_messages SET status = 'PENDING' WHERE id = ? AND status = 'IN_FLIGHT'",
-                (message_id,),
-            )
+            if in_flight_ts is not None:
+                cur.execute(
+                    "UPDATE replica_messages SET status = 'PENDING', delivered_at = NULL WHERE id = ? AND status = 'IN_FLIGHT' AND delivered_at = ?",
+                    (message_id, in_flight_ts),
+                )
+            else:
+                cur.execute(
+                    "UPDATE replica_messages SET status = 'PENDING', delivered_at = NULL WHERE id = ? AND status = 'IN_FLIGHT'",
+                    (message_id,),
+                )
+            return cur.rowcount == 1
 
     @staticmethod
     def drain_replica_messages(node_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:

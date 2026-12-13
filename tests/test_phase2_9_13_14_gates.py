@@ -330,17 +330,17 @@ class Phase291314GateTests(unittest.TestCase):
         )
         self.assertEqual(svc_running["status"], "RUNNING")
 
-        # GitHub webhook trigger enqueues durable deployment task
+        # GitHub webhook trigger enqueues durable deployment task; compute workers CANNOT steal hosting.deploy jobs!
         triggered = HostingPlatform.trigger_webhook_deployments(
             "push",
             {"ref": "refs/heads/main", "after": "deadbeef", "repository": {"html_url": "https://github.com/org/web-api"}},
         )
         self.assertEqual(len(triggered), 1)
-        claimed = DurableScheduler.claim_next_task_for_worker("w-deploy")
-        self.assertIsNotNone(claimed)
-        self.assertEqual(claimed["task_id"], triggered[0]["task_id"])
+        self.assertIsNone(DurableScheduler.claim_next_task_for_worker("w-compute"))
 
         # Exercise OCI digest resolution & OPENMODAL_HOSTING_RUNTIME=docker paths via mocked docker binary
+        # Gateway config switch writes Caddyfile before retiring old containers
+        gw_cfg_path = Path(self._tmp.name) / "Caddyfile"
         with (
             patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
             patch(
@@ -360,10 +360,12 @@ class Phase291314GateTests(unittest.TestCase):
                 ],
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
-            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path)}),
         ):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
             self.assertEqual(docker_dep["image_digest"], "sha256:realoci123")
+            self.assertTrue(gw_cfg_path.exists())
+            self.assertIn("127.0.0.1:49152", gw_cfg_path.read_text())
             rb_docker = HostingPlatform.rollback_app(app["app_id"], "org-audit", docker_dep["deployment_id"])
             self.assertEqual(rb_docker["status"], "RUNNING")
             svc_docker = HostingPlatform.provision_managed_service(
@@ -470,7 +472,7 @@ class Phase291314GateTests(unittest.TestCase):
             patch("control_plane.build_runner.run_build_if_available", return_value={"status": "SUCCEEDED"}),
         ):
             done_cnt = HostingPlatform.process_pending_webhook_deployments(limit=5, deploy_runner=lambda _c: True)
-            self.assertEqual(done_cnt, 1)
+            self.assertEqual(done_cnt, 2)
 
         # Build failure MUST abort webhook deployment (never deploy stale image)
         with patch("control_plane.build_runner.run_build_if_available", return_value={"status": "FAILED", "stderr": "syntax error"}):
@@ -499,19 +501,23 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.main import app
         from tests.test_recovery_and_trust import _asgi_request
 
-        # HA replica message: stale IN_FLIGHT recovery after replica crash + ack/nack
+        # HA replica message: stale IN_FLIGHT recovery after replica crash + fenced ack/nack
         mid = HACoordinator.enqueue_replica_message("node-r2", "w-99", {"cmd": "CANCEL"})
         msgs = HACoordinator.fetch_pending_replica_messages("node-r2", now=1000.0)
         self.assertEqual(len(msgs), 1)
+        stale_ts = msgs[0]["in_flight_ts"]
         # Reclaim stale IN_FLIGHT after TTL expires (simulating crashed replica)
         reclaimed_msgs = HACoordinator.reclaim_stale_in_flight_messages(ttl_seconds=30.0, now=1035.0)
         self.assertEqual(reclaimed_msgs, 1)
         msgs_retry = HACoordinator.fetch_pending_replica_messages("node-r2", now=1036.0)
         self.assertEqual(len(msgs_retry), 1)
-        HACoordinator.nack_replica_message(mid)
+        # Stale delivery attempt MUST NOT ack or nack newer attempt
+        self.assertFalse(HACoordinator.ack_replica_message(mid, in_flight_ts=stale_ts))
+        self.assertFalse(HACoordinator.nack_replica_message(mid, in_flight_ts=stale_ts))
+        self.assertTrue(HACoordinator.nack_replica_message(mid, in_flight_ts=msgs_retry[0]["in_flight_ts"]))
         msgs_retry2 = HACoordinator.fetch_pending_replica_messages("node-r2", now=1037.0)
         self.assertEqual(len(msgs_retry2), 1)
-        HACoordinator.ack_replica_message(mid)
+        self.assertTrue(HACoordinator.ack_replica_message(mid, in_flight_ts=msgs_retry2[0]["in_flight_ts"]))
         self.assertEqual(HACoordinator.fetch_pending_replica_messages("node-r2"), [])
 
         # Monotonic leadership fencing across release & reacquisition (even same node)
@@ -657,6 +663,41 @@ class Phase291314GateTests(unittest.TestCase):
             })
             self.assertEqual(st_r2, 200)
             self.assertEqual(json.loads(body_r2.decode())["wallet"]["balance_cents"], 1000)
+
+    def test_real_scheduler_loop_iteration_no_unboundlocal_and_nonblocking(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from control_plane.scheduler import CronScheduler
+        from control_plane.ha_coordinator import HACoordinator
+        from control_plane.state import state
+
+        sched = CronScheduler()
+        sched.is_running = True
+        mock_ws = AsyncMock()
+        state.worker_sockets["w-loop-1"] = mock_ws
+        HACoordinator.enqueue_replica_message(HACoordinator.get_node_id(), "w-loop-1", {"type": "PING"})
+
+        async def _run_one_tick():
+            async def _stop_after_sleep(_secs):
+                sched.is_running = False
+
+            with (
+                patch("control_plane.scheduler.asyncio.sleep", side_effect=_stop_after_sleep),
+                patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_BACKUP_DIR": ""}),
+                patch("control_plane.hosting.HostingPlatform.process_pending_webhook_deployments", return_value=0) as wh_mock,
+            ):
+                await sched._loop()
+                if getattr(sched, "_webhook_task", None):
+                    await sched._webhook_task
+                wh_mock.assert_called_once()
+
+        try:
+            asyncio.run(_run_one_tick())
+        finally:
+            state.worker_sockets.pop("w-loop-1", None)
+
+        mock_ws.send_json.assert_awaited_once_with({"type": "PING"})
+        self.assertEqual(HACoordinator.fetch_pending_replica_messages(HACoordinator.get_node_id()), [])
 
 
 if __name__ == "__main__":

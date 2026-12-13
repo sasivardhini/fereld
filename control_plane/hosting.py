@@ -243,6 +243,61 @@ class HostingPlatform:
         return image_tag
 
     @classmethod
+    def _execute_with_lease_renewal(
+        cls,
+        lock_name: str,
+        holder: str,
+        initial_token: int,
+        fn: Callable[[], Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Executes `fn` while periodically renewing `lock_name` and verifying fencing token before return."""
+        from .ha_coordinator import HACoordinator
+
+        stop_ev = threading.Event()
+        lost_flag = {"lost": False}
+
+        def _renewer() -> None:
+            while not stop_ev.wait(15.0):
+                res = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=60.0)
+                if not res["is_leader"] or int(res["fencing_token"]) != int(initial_token):
+                    lost_flag["lost"] = True
+                    return
+
+        t = threading.Thread(target=_renewer, daemon=True)
+        t.start()
+        try:
+            out = fn()
+        finally:
+            stop_ev.set()
+            t.join(timeout=1.0)
+        if lost_flag["lost"]:
+            raise RuntimeError(f"Deployment fencing token {initial_token} lost for lock '{lock_name}'")
+        cur_lease = HACoordinator.get_lease_status(lock_name)
+        if not cur_lease or cur_lease.get("holder_id") != holder or int(cur_lease.get("fencing_token", 0)) != int(initial_token):
+            raise RuntimeError(f"Deployment lease ownership lost for '{lock_name}'")
+        return out
+
+    @staticmethod
+    def _switch_gateway_traffic(app: Dict[str, Any], candidate_name: str, host_port: Optional[int]) -> None:
+        """Updates gateway routing config for blue-green cutover BEFORE retiring previous containers."""
+        if not host_port:
+            return
+        from .networking import generate_caddyfile
+
+        domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.openmodal.local"
+        caddy_cfg = generate_caddyfile(
+            [{"domain": domain, "upstream": f"127.0.0.1:{host_port}", "health_uri": app.get("healthcheck_path") or "/health"}]
+        )
+        cfg_path = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
+        if cfg_path:
+            from pathlib import Path
+            Path(cfg_path).parent.mkdir(parents=True, exist_ok=True)
+            Path(cfg_path).write_text(caddy_cfg, encoding="utf-8")
+        reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
+        if reload_cmd:
+            subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
+
+    @classmethod
     def deploy_app(
         cls,
         app_id: str,
@@ -261,23 +316,28 @@ class HostingPlatform:
         lock_name = f"app_deploy:{app_id}"
         holder = f"{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
         with cls._get_app_lock(app_id):
-            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=120.0)
+            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=60.0)
             if not lease["is_leader"]:
                 raise RuntimeError(
                     f"Deployment already in progress for app '{app_id}' (held by {lease.get('holder_id')})"
                 )
             try:
-                return cls._deploy_app_locked(
-                    app_id=app_id,
-                    org_id=org_id,
-                    commit_sha=commit_sha,
-                    image_tag=image_tag,
-                    image_digest=image_digest,
-                    branch=branch,
-                    is_preview=is_preview,
-                    pr_number=pr_number,
-                    healthcheck_fn=healthcheck_fn,
-                    deploy_runner=deploy_runner,
+                return cls._execute_with_lease_renewal(
+                    lock_name,
+                    holder,
+                    int(lease["fencing_token"]),
+                    lambda: cls._deploy_app_locked(
+                        app_id=app_id,
+                        org_id=org_id,
+                        commit_sha=commit_sha,
+                        image_tag=image_tag,
+                        image_digest=image_digest,
+                        branch=branch,
+                        is_preview=is_preview,
+                        pr_number=pr_number,
+                        healthcheck_fn=healthcheck_fn,
+                        deploy_runner=deploy_runner,
+                    ),
                 )
             finally:
                 HACoordinator.release_lease(lock_name, holder_id=holder)
@@ -341,6 +401,7 @@ class HostingPlatform:
                     run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
                 )
                 if healthy:
+                    cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
                     cls._retire_other_app_containers(app_id, candidate_name)
                 else:
                     docker_bin = shutil.which("docker")
@@ -396,18 +457,23 @@ class HostingPlatform:
         lock_name = f"app_deploy:{app_id}"
         holder = f"{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
         with cls._get_app_lock(app_id):
-            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=120.0)
+            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=60.0)
             if not lease["is_leader"]:
                 raise RuntimeError(
                     f"Rollback/deployment already in progress for app '{app_id}' (held by {lease.get('holder_id')})"
                 )
             try:
-                return cls._rollback_app_locked(
-                    app_id=app_id,
-                    org_id=org_id,
-                    target_deployment_id=target_deployment_id,
-                    healthcheck_fn=healthcheck_fn,
-                    deploy_runner=deploy_runner,
+                return cls._execute_with_lease_renewal(
+                    lock_name,
+                    holder,
+                    int(lease["fencing_token"]),
+                    lambda: cls._rollback_app_locked(
+                        app_id=app_id,
+                        org_id=org_id,
+                        target_deployment_id=target_deployment_id,
+                        healthcheck_fn=healthcheck_fn,
+                        deploy_runner=deploy_runner,
+                    ),
                 )
             finally:
                 HACoordinator.release_lease(lock_name, holder_id=holder)
@@ -461,6 +527,7 @@ class HostingPlatform:
                     run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
                 )
                 if redeployed:
+                    cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
                     cls._retire_other_app_containers(app_id, candidate_name)
                 else:
                     docker_bin = shutil.which("docker")
@@ -752,14 +819,58 @@ class HostingPlatform:
         limit: int = 5,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> int:
-        """Claims and executes queued `hosting.deploy` webhook jobs from the durable task queue."""
+        """
+        Reclaims expired `hosting.deploy` leases (bounded retries), then atomically claims and
+        executes queued webhook deployment jobs with fencing tokens and execution leases.
+        """
+        from .ha_coordinator import HACoordinator
+
         now = time.time()
+        lease_owner = f"deployer:{HACoordinator.get_node_id()}"
         processed = 0
         claimed_rows: List[Dict[str, Any]] = []
+
         with db_transaction(immediate=True) as (conn, cur):
+            # 1. Crash recovery: reclaim expired RUNNING hosting.deploy leases
             cur.execute(
                 """
-                SELECT task_id, org_id, invocation_json
+                SELECT task_id, worker_recovery_count, max_worker_recoveries
+                FROM tasks
+                WHERE status = 'RUNNING'
+                  AND app_name = 'hosting.deploy'
+                  AND lease_expires_at IS NOT NULL
+                  AND lease_expires_at <= ?
+                """,
+                (now,),
+            )
+            for exp in cur.fetchall():
+                rec = int(exp["worker_recovery_count"] or 0)
+                max_rec = int(exp["max_worker_recoveries"] if exp["max_worker_recoveries"] is not None else 2)
+                if rec < max_rec:
+                    cur.execute(
+                        """
+                        UPDATE tasks
+                        SET status = 'QUEUED', lease_owner = NULL, lease_expires_at = NULL,
+                            attempt_id = NULL, worker_recovery_count = ?
+                        WHERE task_id = ? AND status = 'RUNNING'
+                        """,
+                        (rec + 1, exp["task_id"]),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE tasks
+                        SET status = 'FAILED', completed_at = ?, lease_owner = NULL,
+                            lease_expires_at = NULL, error = 'Webhook deployment lease expired; retries exhausted'
+                        WHERE task_id = ? AND status = 'RUNNING'
+                        """,
+                        (now, exp["task_id"]),
+                    )
+
+            # 2. Claim QUEUED hosting.deploy jobs with execution lease & fencing token
+            cur.execute(
+                """
+                SELECT task_id, org_id, invocation_json, COALESCE(fencing_token, 0) AS fencing_token
                 FROM tasks
                 WHERE status = 'QUEUED' AND app_name = 'hosting.deploy' AND function_name = 'deploy_from_webhook'
                 ORDER BY created_at ASC
@@ -768,15 +879,29 @@ class HostingPlatform:
                 (limit,),
             )
             for r in cur.fetchall():
+                new_fence = int(r["fencing_token"] or 0) + 1
+                att_id = f"att_{uuid.uuid4().hex[:12]}"
                 cur.execute(
-                    "UPDATE tasks SET status = 'RUNNING', started_at = ? WHERE task_id = ? AND status = 'QUEUED'",
-                    (now, r["task_id"]),
+                    """
+                    UPDATE tasks
+                    SET status = 'RUNNING',
+                        started_at = ?,
+                        lease_owner = ?,
+                        lease_expires_at = ?,
+                        attempt_id = ?,
+                        fencing_token = ?
+                    WHERE task_id = ? AND status = 'QUEUED' AND COALESCE(fencing_token, 0) = ?
+                    """,
+                    (now, lease_owner, now + 120.0, att_id, new_fence, r["task_id"], int(r["fencing_token"] or 0)),
                 )
                 if cur.rowcount == 1:
-                    claimed_rows.append(dict(r))
+                    d = dict(r)
+                    d["fencing_token"] = new_fence
+                    claimed_rows.append(d)
 
         for row in claimed_rows:
             tid = row["task_id"]
+            fence = row["fencing_token"]
             try:
                 payload = json.loads(row.get("invocation_json") or "{}")
                 dep = cls.execute_webhook_deploy_task(payload, row["org_id"], deploy_runner=deploy_runner)
@@ -784,14 +909,22 @@ class HostingPlatform:
                 err_msg = None if status_final == "COMPLETED" else dep.get("build_logs")
                 with db_transaction(immediate=True) as (conn, cur):
                     cur.execute(
-                        "UPDATE tasks SET status = ?, completed_at = ?, error = ? WHERE task_id = ?",
-                        (status_final, time.time(), err_msg, tid),
+                        """
+                        UPDATE tasks
+                        SET status = ?, completed_at = ?, error = ?, lease_owner = NULL, lease_expires_at = NULL
+                        WHERE task_id = ? AND fencing_token = ?
+                        """,
+                        (status_final, time.time(), err_msg, tid, fence),
                     )
             except Exception as exc:
                 with db_transaction(immediate=True) as (conn, cur):
                     cur.execute(
-                        "UPDATE tasks SET status = 'FAILED', completed_at = ?, error = ? WHERE task_id = ?",
-                        (time.time(), str(exc)[:500], tid),
+                        """
+                        UPDATE tasks
+                        SET status = 'FAILED', completed_at = ?, error = ?, lease_owner = NULL, lease_expires_at = NULL
+                        WHERE task_id = ? AND fencing_token = ?
+                        """,
+                        (time.time(), str(exc)[:500], tid, fence),
                     )
             processed += 1
         return processed

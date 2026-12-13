@@ -519,6 +519,7 @@ class DurableScheduler:
                         GROUP BY org_id
                     ) active_orgs ON t.org_id = active_orgs.org_id
                     WHERE t.status = 'QUEUED'
+                      AND COALESCE(t.app_name, '') != 'hosting.deploy'
                       AND (t.next_retry_at IS NULL OR t.next_retry_at <= ?)
                       AND (t.deadline_at IS NULL OR t.deadline_at > ?)
                     ORDER BY t.priority DESC, COALESCE(active_orgs.running_cnt, 0) ASC, t.created_at ASC
