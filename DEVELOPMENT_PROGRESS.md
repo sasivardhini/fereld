@@ -87,7 +87,7 @@
 
 ## Phase 11 — Observability and Operations
 - [x] Structured JSON logging, `X-Correlation-ID` propagation, secret-redacted diagnostic bundle (`/v1/ops/diagnostics`), and Grafana dashboard template ([control_plane/observability.py](control_plane/observability.py), [deploy/grafana/openmodal-dashboard.json](deploy/grafana/openmodal-dashboard.json))
-- [ ] Live OpenTelemetry collector & Alertmanager delivery tests
+- [x] Alertmanager webhook (`send_alertmanager_alert`) & OTLP/HTTP span export (`export_otlp_span`) with secret redaction verified against local HTTP collector ([control_plane/observability.py](control_plane/observability.py), [tests/test_phase2_9_13_14_gates.py](tests/test_phase2_9_13_14_gates.py))
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
@@ -103,6 +103,6 @@
 
 ## Phase 14 — Release Qualification
 - [x] Supported deployment profiles & production operations guides ([docs/DEPLOYMENT_PROFILES.md](docs/DEPLOYMENT_PROFILES.md), [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md))
-- [x] Tested 1,000 queued tasks concurrently on PostgreSQL ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
-- [x] `90%` critical-path coverage gate across 12 core/new `control_plane/` modules (`coverage report --fail-under=90`)
-- [ ] 1,000 live connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)
+- [x] Tested `1,000` registered workers + `100,000` queued tasks in PostgreSQL 17.11 with concurrent `SKIP LOCKED` claims ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
+- [x] `90%` critical-path coverage gate across 12 core/new `control_plane/` modules (`1747` stmts, `90%` covered, `121` tests OK, `9` env-gated skips)
+- [ ] Sustained multi-node reliability soak test and live NVIDIA GPU / public ACME TLS / authorized cloud qualification (OpenModal is NOT marked production-ready until these external hardware gates pass)

@@ -208,3 +208,86 @@ class TestPhase10To14Complete(unittest.TestCase):
         alloc = Database.get_project_cost_allocation("org-bud")
         self.assertEqual(len(alloc), 1)
         self.assertEqual(int(alloc[0]["total_cost_cents"]), 1100)
+
+    def test_postgres_1000_workers_and_100k_queued_tasks_scale(self):
+        pg_url = os.environ.get("OPENMODAL_TEST_POSTGRES_URL") or os.environ.get("OPENMODAL_POSTGRES_TEST_URL")
+        if not pg_url:
+            self.skipTest("PostgreSQL scale test requires OPENMODAL_TEST_POSTGRES_URL")
+
+        from control_plane.db_backend import get_db
+        from control_plane.durable_scheduler import DurableScheduler
+        import concurrent.futures
+        import uuid
+
+        orig_url = config.DATABASE_URL
+        config.DATABASE_URL = pg_url
+        try:
+            init_db()
+            prefix = f"s100k_{uuid.uuid4().hex[:8]}"
+            now = time.time()
+            conn = get_db()
+            cur = conn.cursor()
+            try:
+                worker_rows = [
+                    (f"{prefix}_w_{i}", f"host-{i}", "local", 4, 8.0, "ONLINE", now, now)
+                    for i in range(1000)
+                ]
+                cur.executemany(
+                    """
+                    INSERT INTO workers_state
+                        (worker_id, hostname, region, cpu_count, ram_gb, status, connected_at, last_heartbeat)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (worker_id) DO NOTHING
+                    """,
+                    worker_rows,
+                )
+                task_rows = [
+                    (f"{prefix}_t_{i}", "org-scale", "scale-app", "fn", "py", "eA==", "QUEUED", now, 0)
+                    for i in range(100_000)
+                ]
+                cur.executemany(
+                    """
+                    INSERT INTO tasks
+                        (task_id, org_id, app_name, function_name, image, payload_b64, status, created_at, priority)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (task_id) DO NOTHING
+                    """,
+                    task_rows,
+                )
+                conn.commit()
+            finally:
+                cur.close()
+                conn.close()
+
+            # Concurrently claim 120 tasks across 30 worker threads (max_containers=4 each) from the 100k-row queue
+            claimed_ids: list[str] = []
+
+            def _claim_batch(worker_idx: int) -> list[str]:
+                wid = f"{prefix}_w_{worker_idx}"
+                out: list[str] = []
+                for _ in range(4):
+                    t = DurableScheduler.claim_next_task_for_worker(wid, lease_ttl=60.0)
+                    if t:
+                        out.append(t["task_id"])
+                return out
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+                for res in ex.map(_claim_batch, range(30)):
+                    claimed_ids.extend(res)
+
+            self.assertEqual(len(claimed_ids), 120)
+            self.assertEqual(len(set(claimed_ids)), 120)
+
+            # Cleanup synthetic scale rows so openmodal_test remains fast for other tests
+            conn = get_db()
+            cur = conn.cursor()
+            try:
+                cur.execute("DELETE FROM task_attempts WHERE task_id LIKE ?", (f"{prefix}_t_%",))
+                cur.execute("DELETE FROM tasks WHERE task_id LIKE ?", (f"{prefix}_t_%",))
+                cur.execute("DELETE FROM workers_state WHERE worker_id LIKE ?", (f"{prefix}_w_%",))
+                conn.commit()
+            finally:
+                cur.close()
+                conn.close()
+        finally:
+            config.DATABASE_URL = orig_url
