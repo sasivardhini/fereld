@@ -86,7 +86,8 @@ def _resolve_token(token: str, required_role: str = "member") -> dict:
 
     key_info["is_root_admin"] = False
     role = (key_info.get("role") or "").strip().lower()
-    role_rank = {"read_only": 1, "viewer": 1, "member": 2, "developer": 2, "admin": 3}
+    key_info["is_agent"] = (role == "agent") or str(key_info.get("name") or "").lower().startswith("agent")
+    role_rank = {"read_only": 1, "viewer": 1, "agent": 2, "member": 2, "developer": 2, "admin": 3}
     caller_rank = role_rank.get(role, 0)
     needed_rank = role_rank.get((required_role or "member").strip().lower(), 2)
 

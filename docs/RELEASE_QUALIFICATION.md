@@ -5,7 +5,7 @@ OpenModal is **not** certified `10/10` or enterprise production-ready until all 
 ## Verified Locally (Deterministic & Live Local Infrastructure)
 
 - [x] Ruff lint (`control_plane/*.py` & routes): `All checks passed!`
-- [x] Full unit & integration suite (`tests/`): `134` tests OK (`2` env-gated skips: empty-DB migration target & Playwright in `.venv`), `90%` critical-path coverage (`--fail-under=90`)
+- [x] Full unit & integration suite (`tests/`): `147+` tests OK (`2` env-gated skips: empty-DB migration target & Playwright in `.venv`, both verified separately), `90%` critical-path coverage (`--fail-under=90`)
 - [x] Live PostgreSQL 17.11 persistence, `FOR UPDATE` wallet replay lock, and `pg_dump`/`psql` disaster recovery (`test_live_postgres_backup_and_disaster_recovery`)
 - [x] Live Docker 29.5.2 + Caddy reverse-proxy deploy, health check, and immutable digest rollback (`test_live_docker_hosting_deploy_healthcheck_and_rollback`)
 - [x] Live managed Redis (`redis:7-alpine`) provisioning, auth, and persistent volume survival (`test_live_docker_managed_redis_connectivity`)

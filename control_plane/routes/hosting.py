@@ -90,14 +90,23 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_r
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    require_approval = os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
             AgentPlatform.consume_approval(
                 gate_id=req.approval_gate_id or "",
                 org_id=org_id,
                 action_name="hosting.deploy",
-                payload={"app_id": app_id, "commit_sha": req.commit_sha, "image_tag": req.image_tag},
+                payload={
+                    "app_id": app_id,
+                    "commit_sha": req.commit_sha,
+                    "image_tag": req.image_tag,
+                    "image_digest": req.image_digest,
+                    "branch": req.branch,
+                    "is_preview": bool(req.is_preview),
+                    "pr_number": req.pr_number,
+                },
                 approval_token=req.approval_token or "",
             )
         except PermissionError as e:
@@ -123,7 +132,8 @@ async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(requi
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    require_approval = os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
             AgentPlatform.consume_approval(

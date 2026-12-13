@@ -56,28 +56,36 @@ def run_cuda_qualification(execute_docker_gpu: bool = True) -> Dict[str, Any]:
     ]
 
     docker_gpu_ok = None
+    cuda_tensor_ok = False
     docker_err = ""
     if execute_docker_gpu:
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"status": "FAILED", "reason": "docker not found", "commit": commit, "gpus": gpus}
+        tensor_cmd = (
+            "python3 -c \"import time, torch; assert torch.cuda.is_available(); "
+            "t0=time.perf_counter(); a=torch.randn(256,256,device='cuda'); c=a@a; torch.cuda.synchronize(); "
+            "print(f'TENSOR_OK {(time.perf_counter()-t0)*1000:.2f}ms {tuple(c.shape)}')\""
+        )
         chk = subprocess.run(
-            [docker_bin, "run", "--rm", "--gpus", "all", "nvidia/cuda:12.4.1-base-ubuntu22.04", "nvidia-smi", "-L"],
+            [docker_bin, "run", "--rm", "--gpus", "all", "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-runtime", "sh", "-c", tensor_cmd],
             capture_output=True,
             text=True,
             check=False,
-            timeout=60,
+            timeout=120,
         )
         docker_gpu_ok = chk.returncode == 0
+        cuda_tensor_ok = "TENSOR_OK" in chk.stdout
         docker_err = chk.stderr.strip()
 
     return {
-        "status": "PASS" if (docker_gpu_ok is not False) else "FAILED",
+        "status": "PASS" if (docker_gpu_ok is not False and (not execute_docker_gpu or cuda_tensor_ok)) else "FAILED",
         "os": platform.system().lower(),
         "arch": platform.machine().lower(),
         "commit": commit,
         "gpus": gpus,
         "docker_gpu_passthrough": docker_gpu_ok,
+        "cuda_tensor_ok": cuda_tensor_ok,
         "docker_error": docker_err,
     }
 
