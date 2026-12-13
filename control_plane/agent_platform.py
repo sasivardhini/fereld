@@ -425,7 +425,8 @@ class BrowserSandboxRunner:
         elif mode == "restricted":
             egress_net = os.getenv("OPENMODAL_BROWSER_EGRESS_NETWORK", "").strip()
             egress_proxy = os.getenv("OPENMODAL_BROWSER_EGRESS_PROXY", "").strip()
-            if os.getenv("OPENMODAL_REQUIRE_ENFORCED_EGRESS") == "1" and not egress_net and not egress_proxy:
+            allow_unfiltered = os.getenv("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", "").strip() == "1"
+            if not egress_net and not egress_proxy and not allow_unfiltered:
                 raise RuntimeError(
                     "Isolation policy fail-closed: network-level egress policy required "
                     "(configure OPENMODAL_BROWSER_EGRESS_NETWORK, OPENMODAL_BROWSER_EGRESS_PROXY, or network_mode='none')"
