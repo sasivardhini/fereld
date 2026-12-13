@@ -43,8 +43,18 @@
 - [x] Automatic leader failover on crash or graceful release ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
 - [x] Disaster recovery runbook ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md))
 
+## Phase 4 — Security and Genuine Isolation
+- [x] Audit API routes & enforce `read_only` role consistently across `GET /v1/sandboxes`, `GET /v1/billing/*`, `GET /v1/security/audit-logs` ([control_plane/routes/sandboxes.py](control_plane/routes/sandboxes.py), [control_plane/routes/billing.py](control_plane/routes/billing.py), [control_plane/routes/security.py](control_plane/routes/security.py))
+- [x] Individual worker identity, short-lived enrollment tokens, and revocation (`WorkerIdentityManager`, `/v1/security/workers/*`, `/ws/worker`) ([control_plane/security.py](control_plane/security.py), [control_plane/routes/workers.py](control_plane/routes/workers.py))
+- [x] Encrypt sensitive secrets at rest (`enc_v1:...` authenticated encryption) ([control_plane/security.py](control_plane/security.py), [control_plane/database.py](control_plane/database.py))
+- [x] Tamper-resistant hash-chained audit logs (`audit_logs`, `AuditLog.verify_chain`) ([control_plane/security.py](control_plane/security.py), [control_plane/routes/security.py](control_plane/routes/security.py))
+- [x] Rate limiting (`SlidingWindowRateLimiter`) and request-size limits (`security_limits_middleware`) ([control_plane/main.py](control_plane/main.py))
+- [x] SSRF & path traversal guards (`validate_outbound_url`, `safe_join_path`) ([control_plane/security.py](control_plane/security.py))
+- [x] Eliminate misleading microVM capability labels & fail closed when `gvisor`/`runsc`, `kata`, or `firecracker` is requested without host runtime support; block host Docker socket mounts ([agent/worker.py](agent/worker.py))
+- [x] Adversarial security & isolation test suite ([tests/test_phase4_security.py](tests/test_phase4_security.py))
+- [ ] OpenID Connect (OIDC) / enterprise SSO & OpenBao external secret manager adapter
+
 ## Remaining Phases
-- [ ] Phase 4 — Security and genuine isolation
 - [ ] Phase 5 — Coolify-class application hosting
 - [ ] Phase 6 — Networking and trusted HTTPS
 - [ ] Phase 7 — GPU compute and cloud provisioning

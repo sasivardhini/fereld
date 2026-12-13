@@ -1035,9 +1035,31 @@ fn(*args, **kwargs)
                     res_tags.append(f"Port: {p}->{p}")
             res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
 
-            # Sandboxing (MicroVM / Rootless isolation)
-            sandbox = task_data.get("sandbox", "docker")
-            if sandbox == "microvm":
+            # Genuine Runtime Isolation (Fail-Closed on Unsupported Runtimes)
+            sandbox = (task_data.get("sandbox") or "docker").lower().strip()
+            if sandbox in ("gvisor", "kata", "firecracker", "microvm"):
+                available_runtimes = {}
+                try:
+                    info = await loop.run_in_executor(None, self.docker_client.info)
+                    available_runtimes = {k.lower(): k for k in (info.get("Runtimes") or {}).keys()}
+                except Exception:
+                    available_runtimes = {}
+
+                if sandbox == "gvisor":
+                    if "runsc" not in available_runtimes:
+                        raise RuntimeError(
+                            "Isolation policy fail-closed: gVisor ('runsc') runtime was requested but is not installed on this worker."
+                        )
+                    extra_run_kwargs["runtime"] = available_runtimes["runsc"]
+                else:
+                    kata_rt = available_runtimes.get("kata") or available_runtimes.get("kata-runtime")
+                    if not kata_rt and not shutil.which("firecracker"):
+                        raise RuntimeError(
+                            f"Isolation policy fail-closed: '{sandbox}' isolation requires Kata Containers or Firecracker, which is not installed on this worker."
+                        )
+                    if kata_rt:
+                        extra_run_kwargs["runtime"] = kata_rt
+
                 extra_run_kwargs["security_opt"] = ["no-new-privileges:true"]
                 extra_run_kwargs["cap_drop"] = ["ALL"]
                 extra_run_kwargs["pids_limit"] = 64
@@ -1045,8 +1067,21 @@ fn(*args, **kwargs)
                 await ws.send(json.dumps({
                     "type": "LOG",
                     "task_id": task_id,
-                    "data": f"🔒 [MicroVM Sandbox] Enforcing hardened MicroVM boundary (cap_drop=ALL, no_new_privs=True, pids_limit=64, tmpfs=/tmp)\n"
+                    "data": f"🔒 [Isolated Runtime: {sandbox}] Enforcing hardware/kernel isolation boundary\n"
                 }))
+            elif sandbox in ("hardened_docker", "hardened"):
+                extra_run_kwargs["security_opt"] = ["no-new-privileges:true"]
+                extra_run_kwargs["cap_drop"] = ["ALL"]
+                extra_run_kwargs["pids_limit"] = 64
+                extra_run_kwargs["network_mode"] = "none"
+                extra_run_kwargs["tmpfs"] = {"/tmp": "rw,noexec,nosuid,size=64m"}
+
+            # Never allow untrusted workloads to mount host Docker socket or sensitive host paths
+            forbidden_prefixes = ("/var/run/docker.sock", "/run/docker.sock", "/etc", "/root", "/proc", "/sys")
+            for host_bind in list(volume_mounts.keys()):
+                norm_bind = os.path.normpath(str(host_bind))
+                if any(norm_bind == fp or norm_bind.startswith(fp + "/") for fp in forbidden_prefixes):
+                    raise RuntimeError(f"Security policy blocked forbidden host mount: {host_bind}")
 
             await ws.send(json.dumps({
                 "type": "LOG",

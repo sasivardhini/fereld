@@ -4,12 +4,14 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
 from ..auth import verify_cluster_token
 from ..durable_scheduler import DurableScheduler
+from ..security import AuditLog, WorkerIdentityManager
 
 router = APIRouter()
 
 @router.websocket("/ws/worker")
 async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
-    if not verify_cluster_token(token):
+    enrolled_identity = WorkerIdentityManager.verify_worker_credential(None, token)
+    if not verify_cluster_token(token) and not enrolled_identity:
         await websocket.close(code=4001, reason="Unauthorized cluster token")
         return
 
@@ -26,6 +28,13 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             return
 
         worker_id = handshake.get("worker_id")
+        if enrolled_identity and enrolled_identity["worker_id"] != worker_id:
+            await websocket.close(code=4003, reason="Worker credential mismatch")
+            return
+        if worker_id and WorkerIdentityManager.is_worker_revoked(worker_id):
+            AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
+            await websocket.close(code=4003, reason="Worker identity revoked")
+            return
         worker_info = WorkerInfo(
             worker_id=worker_id,
             hostname=handshake.get("hostname", "unknown"),

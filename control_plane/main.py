@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, security as security_route
+from .security import SlidingWindowRateLimiter
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE
 from .scheduler import scheduler
 from .autoscaler import autoscaler
@@ -83,6 +84,30 @@ class CustomDomainMiddleware:
 
 app.add_middleware(CustomDomainMiddleware)
 
+_RATE_LIMITER = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("OPENMODAL_RATE_LIMIT_RPM", "600")),
+    window_seconds=60.0,
+)
+_MAX_REQUEST_BYTES = int(os.getenv("OPENMODAL_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+
+
+@app.middleware("http")
+async def security_limits_middleware(request: Request, call_next):
+    content_len = request.headers.get("content-length")
+    if content_len:
+        try:
+            if int(content_len) > _MAX_REQUEST_BYTES:
+                from fastapi.responses import JSONResponse
+                return JSONResponse(status_code=413, content={"detail": "Request payload too large"})
+        except ValueError:
+            pass
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, _ = _RATE_LIMITER.allow(client_ip)
+    if not allowed:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
+    return await call_next(request)
+
 # Enable CORS for dashboard and configured external origins
 _cors_origins_env = os.getenv("OPENMODAL_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
 _cors_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
@@ -117,6 +142,7 @@ app.include_router(openai.router)
 app.include_router(sandboxes.router)
 app.include_router(lora.router)
 app.include_router(domains.router)
+app.include_router(security_route.router)
 
 def start():
     validate_startup_credentials(HOST)

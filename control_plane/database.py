@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import get_schema_status, run_migrations
+from .security import decrypt_secret_payload, encrypt_secret_payload
 
 
 def init_db():
@@ -708,13 +709,14 @@ class Database:
         cursor = conn.cursor()
         now = time.time()
         org = org_id or "default-org"
+        encrypted_blob = encrypt_secret_payload(env_vars)
         cursor.execute("""
         INSERT INTO secrets (org_id, secret_name, env_vars_json, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (org_id, secret_name) DO UPDATE SET
             env_vars_json = EXCLUDED.env_vars_json,
             updated_at = EXCLUDED.updated_at
-        """, (org, name, json.dumps(env_vars), now, now))
+        """, (org, name, encrypted_blob, now, now))
         conn.commit()
         conn.close()
 
@@ -726,7 +728,7 @@ class Database:
         row = cursor.fetchone()
         conn.close()
         if row:
-            return json.loads(row["env_vars_json"])
+            return decrypt_secret_payload(row["env_vars_json"])
         return None
 
     @staticmethod

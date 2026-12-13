@@ -9,7 +9,7 @@ from typing import Optional, List, Dict, Any
 from .. import config
 from ..config import STRIPE_WEBHOOK_SECRET, is_loopback_host
 from ..database import Database
-from ..auth import verify_api_key, enforce_org_ownership
+from ..auth import verify_api_key, require_role, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 
@@ -23,7 +23,7 @@ class StripeWebhookEvent(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
 
 @router.get("/wallet")
-async def get_wallet(org_id: Optional[str] = None, auth=Depends(verify_api_key)):
+async def get_wallet(org_id: Optional[str] = None, auth=Depends(require_role("read_only"))):
     target_org = org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing wallet")
     wallet = Database.get_wallet(target_org)
@@ -47,7 +47,7 @@ async def topup_wallet(req: TopupRequest, auth=Depends(verify_api_key)):
     }
 
 @router.get("/transactions")
-async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=Depends(verify_api_key)):
+async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=Depends(require_role("read_only"))):
     target_org = org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing transactions")
     txs = Database.list_transactions(target_org, limit=limit)
