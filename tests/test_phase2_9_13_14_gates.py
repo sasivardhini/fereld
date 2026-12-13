@@ -339,8 +339,11 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIsNone(DurableScheduler.claim_next_task_for_worker("w-compute"))
 
         # Exercise OCI digest resolution & OPENMODAL_HOSTING_RUNTIME=docker paths via mocked docker binary
-        # Gateway config switch writes Caddyfile before retiring old containers
+        # Gateway config switch writes complete multi-app Caddyfile atomically & rolls back on reload failure
         gw_cfg_path = Path(self._tmp.name) / "Caddyfile"
+        routes_json_path = Path(f"{gw_cfg_path}.routes.json")
+        routes_json_path.write_text(json.dumps({"other.example.com": {"domain": "other.example.com", "upstream": "127.0.0.1:9999", "health_uri": "/health"}}))
+        gw_cfg_path.write_text("other.example.com {\n  reverse_proxy 127.0.0.1:9999\n}\n")
         with (
             patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
             patch(
@@ -365,13 +368,25 @@ class Phase291314GateTests(unittest.TestCase):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
             self.assertEqual(docker_dep["image_digest"], "sha256:realoci123")
             self.assertTrue(gw_cfg_path.exists())
-            self.assertIn("127.0.0.1:49152", gw_cfg_path.read_text())
+            gw_text = gw_cfg_path.read_text()
+            self.assertIn("127.0.0.1:49152", gw_text)
+            self.assertIn("other.example.com", gw_text)
             rb_docker = HostingPlatform.rollback_app(app["app_id"], "org-audit", docker_dep["deployment_id"])
             self.assertEqual(rb_docker["status"], "RUNNING")
             svc_docker = HostingPlatform.provision_managed_service(
                 "org-audit", prj["project_id"], prj["default_env_id"], "redis", "cache-docker"
             )
             self.assertEqual(svc_docker["status"], "RUNNING")
+
+        # Gateway reload failure MUST restore previous Caddyfile and raise RuntimeError
+        prev_gw = gw_cfg_path.read_text()
+        with (
+            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="caddy reload failed")),
+            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": "caddy reload"}),
+        ):
+            with self.assertRaises(RuntimeError):
+                HostingPlatform._switch_gateway_traffic(app, "cand", 49999)
+        self.assertEqual(gw_cfg_path.read_text(), prev_gw)
 
         # Directly verify _verify_container_health (HTTP + TCP) & _retire_other_app_containers
         import threading
@@ -461,7 +476,21 @@ class Phase291314GateTests(unittest.TestCase):
         finally:
             HACoordinator.release_lease(f"app_deploy:{app_git['app_id']}", holder_id="other-replica")
 
-        # Process queued webhook deployment jobs end-to-end via HostingPlatform.process_pending_webhook_deployments
+        # Generic compute lease reclamation MUST NOT touch expired hosting.deploy tasks
+        from control_plane.db_backend import db_transaction
+        with db_transaction(immediate=True) as (_c, cur):
+            cur.execute(
+                """
+                INSERT INTO tasks (task_id, org_id, app_name, function_name, status, lease_owner, lease_expires_at, created_at, invocation_json)
+                VALUES ('depjob-expired-1', 'org-audit', 'hosting.deploy', 'deploy_from_webhook', 'RUNNING', 'dead-cp', ?, ?, ?)
+                """,
+                (time.time() - 5.0, time.time() - 20.0, json.dumps({"app_id": app_git["app_id"], "commit_sha": sha1, "branch": "main"})),
+            )
+        comp_rec = DurableScheduler.reclaim_expired_leases()
+        self.assertEqual(comp_rec["failed"], [])
+        self.assertEqual(comp_rec["requeued"], [])
+
+        # Process queued + expired webhook deployment jobs end-to-end via HostingPlatform.process_pending_webhook_deployments
         trig2 = HostingPlatform.trigger_webhook_deployments(
             "push",
             {"ref": "refs/heads/main", "after": sha1, "repository": {"html_url": str(repo_dir)}},
@@ -472,7 +501,7 @@ class Phase291314GateTests(unittest.TestCase):
             patch("control_plane.build_runner.run_build_if_available", return_value={"status": "SUCCEEDED"}),
         ):
             done_cnt = HostingPlatform.process_pending_webhook_deployments(limit=5, deploy_runner=lambda _c: True)
-            self.assertEqual(done_cnt, 2)
+            self.assertEqual(done_cnt, 3)
 
         # Build failure MUST abort webhook deployment (never deploy stale image)
         with patch("control_plane.build_runner.run_build_if_available", return_value={"status": "FAILED", "stderr": "syntax error"}):
@@ -687,8 +716,7 @@ class Phase291314GateTests(unittest.TestCase):
                 patch("control_plane.hosting.HostingPlatform.process_pending_webhook_deployments", return_value=0) as wh_mock,
             ):
                 await sched._loop()
-                if getattr(sched, "_webhook_task", None):
-                    await sched._webhook_task
+                await sched.drain(timeout=2.0)
                 wh_mock.assert_called_once()
 
         try:
