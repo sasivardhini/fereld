@@ -939,6 +939,9 @@ def main():
     # openmodal status
     status_parser = subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
     status_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    subparsers.add_parser("init", help="Generate a starter openmodal.yaml universal manifest")
+    doctor_parser = subparsers.add_parser("doctor", help="Check local environment, Docker, GPU, and control plane")
+    doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
     # openmodal test [pattern]
     test_parser = subparsers.add_parser("test", help="Run OpenModal regression test suite across examples")
@@ -1244,6 +1247,24 @@ def main():
         elif args.secret_cmd == "delete":
             api_request(f"/v1/secrets/{args.name}", method="DELETE")
             print(f"\033[33m✔ Secret '{args.name}' deleted.\033[0m")
+
+    elif args.command == "init":
+        target = os.path.abspath("openmodal.yaml")
+        try:
+            with open(target, "x", encoding="utf-8") as fh:
+                fh.write(
+                    "version: '1'\nname: private-ai-app\nservices:\n  database:\n    template: postgres\n"
+                    "  backend:\n    port: 8000\n    depends_on: [database]\npolicies:\n  network: private\n  cloud_spending: disabled\n"
+                )
+        except FileExistsError:
+            print(f"openmodal.yaml already exists at {target}")
+        else:
+            print(f"Created {target}")
+
+    elif args.command == "doctor":
+        from .doctor import print_diagnostics
+
+        print_diagnostics(config.control_plane_url, as_json=args.json)
 
     elif args.command == "status":
         res = api_request("/api/status")

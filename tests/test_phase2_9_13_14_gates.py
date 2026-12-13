@@ -2966,6 +2966,54 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 terminate_skypilot_cluster("c1")
 
+    def test_manifest_plan_is_ordered_and_does_not_claim_deployment(self):
+        import asyncio
+        from fastapi import HTTPException
+        from control_plane.routes.hosting import ManifestApplyReq, apply_manifest_route
+
+        raw = """
+version: 1
+name: private-ai-app
+services:
+  frontend:
+    port: 3000
+    depends_on: [backend]
+  backend:
+    port: 8000
+    depends_on: [database, inference]
+  database:
+    template: postgres
+  inference:
+    engine: ollama
+    model: qwen2.5:0.5b
+  worker:
+    runtime: python
+policies:
+  cloud_spending: disabled
+"""
+        org = Database.create_organization("manifest-org")["org_id"]
+        agent = {"org_id": org, "role": "agent", "is_agent": True}
+        draft = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=raw, dry_run=True), auth=agent))
+        self.assertTrue(draft["dry_run"])
+        order = draft["plan"]["order"]
+        self.assertLess(order.index("database"), order.index("backend"))
+        self.assertLess(order.index("inference"), order.index("backend"))
+        self.assertLess(order.index("backend"), order.index("frontend"))
+        for auth, status in ((agent, 403), ({"org_id": org, "role": "member"}, 501)):
+            with self.assertRaises(HTTPException) as refused:
+                asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=raw), auth=auth))
+            self.assertEqual(refused.exception.status_code, status)
+        self.assertIsNone(Database.kv_get("manifests", "manifest:private-ai-app", org))
+        for invalid in (
+            "invalid: [",
+            raw.replace("version: 1", "version: 2"),
+            raw.replace("depends_on: [backend]", "depends_on: [unknown]"),
+            raw.replace("depends_on: [backend]", "depends_on: [frontend]"),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=invalid, dry_run=True), auth=agent))
+            self.assertEqual(error.exception.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
