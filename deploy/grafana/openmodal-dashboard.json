@@ -1,0 +1,10 @@
+{
+  "title": "OpenModal Control Plane & Scheduler",
+  "schemaVersion": 39,
+  "panels": [
+    {"id": 1, "title": "Queued vs Running Tasks", "type": "timeseries", "targets": [{"expr": "openmodal_tasks_total"}]},
+    {"id": 2, "title": "Active Workers", "type": "stat", "targets": [{"expr": "openmodal_workers_online"}]},
+    {"id": 3, "title": "GPU Utilization %", "type": "gauge", "targets": [{"expr": "openmodal_gpu_utilization_pct"}]},
+    {"id": 4, "title": "Inference TTFT (ms)", "type": "timeseries", "targets": [{"expr": "openmodal_inference_ttft_ms"}]}
+  ]
+}

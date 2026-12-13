@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, security as security_route, hosting as hosting_route
+from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, security as security_route, hosting as hosting_route, platform as platform_route
 from .security import SlidingWindowRateLimiter
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE
 from .scheduler import scheduler
@@ -106,7 +106,11 @@ async def security_limits_middleware(request: Request, call_next):
     if not allowed:
         from fastapi.responses import JSONResponse
         return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded"})
-    return await call_next(request)
+    import uuid
+    corr_id = request.headers.get("x-correlation-id") or f"req-{uuid.uuid4().hex[:12]}"
+    response = await call_next(request)
+    response.headers["X-Correlation-ID"] = corr_id
+    return response
 
 # Enable CORS for dashboard and configured external origins
 _cors_origins_env = os.getenv("OPENMODAL_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
@@ -144,6 +148,7 @@ app.include_router(lora.router)
 app.include_router(domains.router)
 app.include_router(security_route.router)
 app.include_router(hosting_route.router)
+app.include_router(platform_route.router)
 
 def start():
     validate_startup_credentials(HOST)

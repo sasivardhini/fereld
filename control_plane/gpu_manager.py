@@ -1,0 +1,152 @@
+"""
+Phase 7 — GPU Inventory, UUID Allocation, VRAM-Aware Placement, and Cloud Spend Guard.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from .db_backend import db_transaction, get_db
+
+
+class GPUInventoryManager:
+    """Manages NVIDIA/Apple GPU UUID inventory, VRAM-aware placement, and exclusive reservations."""
+
+    @staticmethod
+    def register_worker_gpus(worker_id: str, gpus: List[Dict[str, Any]]) -> int:
+        now = time.time()
+        count = 0
+        with db_transaction(immediate=True) as (conn, cur):
+            for idx, g in enumerate(gpus or []):
+                dev_uuid = g.get("uuid") or f"GPU-{worker_id}-{idx}"
+                name = g.get("name") or "Unknown-GPU"
+                vram_total = int(g.get("vram_total_mb") or g.get("memory_mb") or 0)
+                vram_free = int(g.get("vram_free_mb") or vram_total)
+                mig = g.get("mig_profile")
+                util = float(g.get("utilization_pct") or 0.0)
+                temp = float(g.get("temp_c") or 0.0)
+                cur.execute(
+                    """
+                    INSERT INTO gpu_devices (
+                        device_uuid, worker_id, name, vram_total_mb, vram_free_mb,
+                        mig_profile, utilization_pct, temp_c, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (device_uuid) DO UPDATE SET
+                        worker_id = EXCLUDED.worker_id,
+                        name = EXCLUDED.name,
+                        vram_total_mb = EXCLUDED.vram_total_mb,
+                        vram_free_mb = EXCLUDED.vram_free_mb,
+                        mig_profile = EXCLUDED.mig_profile,
+                        utilization_pct = EXCLUDED.utilization_pct,
+                        temp_c = EXCLUDED.temp_c,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (dev_uuid, worker_id, name, vram_total, vram_free, mig, util, temp, now),
+                )
+                count += 1
+        return count
+
+    @staticmethod
+    def allocate_gpu(
+        task_id: str,
+        required_vram_mb: int = 0,
+        preferred_models: Optional[List[str]] = None,
+        count: int = 1,
+    ) -> List[Dict[str, Any]]:
+        """
+        Atomically allocates `count` GPU device UUIDs matching VRAM requirements and
+        ordered GPU fallback preferences (e.g. ['H100', 'A100', 'L40S']).
+        """
+        now = time.time()
+        prefs = [p.lower() for p in (preferred_models or [])]
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "SELECT * FROM gpu_devices WHERE allocated_task_id IS NULL AND vram_free_mb >= ?",
+                (int(required_vram_mb),),
+            )
+            available = [dict(r) for r in cur.fetchall()]
+            if len(available) < count:
+                return []
+
+            def _pref_rank(dev: Dict[str, Any]) -> tuple:
+                d_name = dev["name"].lower()
+                for idx, p in enumerate(prefs):
+                    if p in d_name:
+                        return (0, idx, -dev["vram_free_mb"])
+                return (1 if prefs else 0, 999, -dev["vram_free_mb"])
+
+            available.sort(key=_pref_rank)
+            chosen = available[:count]
+            allocated: List[Dict[str, Any]] = []
+            for dev in chosen:
+                cur.execute(
+                    "UPDATE gpu_devices SET allocated_task_id = ?, updated_at = ? WHERE device_uuid = ? AND allocated_task_id IS NULL",
+                    (task_id, now, dev["device_uuid"]),
+                )
+                if cur.rowcount == 0:
+                    raise RuntimeError("Concurrent GPU allocation conflict")
+                dev["allocated_task_id"] = task_id
+                allocated.append(dev)
+            return allocated
+
+    @staticmethod
+    def release_gpu(task_id: str) -> int:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
+                (now, task_id),
+            )
+            return cur.rowcount
+
+    @staticmethod
+    def list_devices(worker_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            if worker_id:
+                cur.execute("SELECT * FROM gpu_devices WHERE worker_id = ? ORDER BY device_uuid ASC", (worker_id,))
+            else:
+                cur.execute("SELECT * FROM gpu_devices ORDER BY worker_id ASC, device_uuid ASC")
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+            conn.close()
+
+
+def build_skypilot_task_yaml(
+    *,
+    provider: str,
+    gpu_type: str,
+    count: int = 1,
+    region: str = "us-east-1",
+    use_spot: bool = True,
+    max_hourly_usd: float = 5.0,
+    estimated_hourly_usd: float = 1.5,
+) -> Dict[str, Any]:
+    """Builds a SkyPilot cluster/task spec while enforcing spend limits (no cloud deployment without authorization)."""
+    if estimated_hourly_usd > max_hourly_usd:
+        raise ValueError(
+            f"Spend cap exceeded: estimated ${estimated_hourly_usd:.2f}/hr > max ${max_hourly_usd:.2f}/hr"
+        )
+    supported = {"aws", "gcp", "azure", "runpod", "lambda"}
+    prov = provider.lower().strip()
+    if prov not in supported:
+        raise ValueError(f"Unsupported cloud provider '{provider}'; supported: {sorted(supported)}")
+
+    job_id = f"sky_{uuid.uuid4().hex[:10]}"
+    spec = {
+        "name": f"openmodal-{job_id}",
+        "resources": {
+            "cloud": prov,
+            "region": region,
+            "accelerators": f"{gpu_type}:{count}",
+            "use_spot": use_spot,
+        },
+        "setup": "pip install openmodal-worker",
+        "run": "openmodal-worker --connect",
+    }
+    return {"job_id": job_id, "status": "PLANNED_DRY_RUN", "skypilot_spec": spec}

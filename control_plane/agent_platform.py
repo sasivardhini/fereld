@@ -1,0 +1,182 @@
+"""
+Phase 8 & 9 — Inference Token Metering, Artifact Integrity, Agent Workspaces, Checkpoints & Approval Gates.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from .db_backend import db_transaction, get_db
+
+
+class InferenceMeter:
+    """Tracks token usage, TTFT latency, and model artifact SHA-256 integrity."""
+
+    @staticmethod
+    def record_token_usage(
+        org_id: str,
+        model_id: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        ttft_ms: float = 0.0,
+    ) -> Dict[str, Any]:
+        total = int(prompt_tokens) + int(completion_tokens)
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                INSERT INTO token_usage_logs (
+                    org_id, model_id, prompt_tokens, completion_tokens, total_tokens, ttft_ms, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (org_id or "default-org", model_id, int(prompt_tokens), int(completion_tokens), total, float(ttft_ms), now),
+            )
+        return {
+            "org_id": org_id or "default-org",
+            "model_id": model_id,
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "total_tokens": total,
+            "ttft_ms": float(ttft_ms),
+        }
+
+    @staticmethod
+    def get_usage_summary(org_id: str) -> Dict[str, Any]:
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT COUNT(*) AS requests,
+                       COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                       COALESCE(AVG(ttft_ms), 0.0) AS avg_ttft_ms
+                FROM token_usage_logs
+                WHERE org_id = ?
+                """,
+                (org_id,),
+            )
+            return dict(cur.fetchone())
+        finally:
+            cur.close()
+            conn.close()
+
+    @staticmethod
+    def verify_artifact_sha256(content: bytes, expected_sha256: str) -> bool:
+        actual = hashlib.sha256(content).hexdigest()
+        return hmac.compare_digest(actual.lower(), expected_sha256.lower().strip())
+
+
+class AgentPlatform:
+    """Persistent agent workspaces, pause/resume checkpoints, and human approval gates."""
+
+    @staticmethod
+    def create_workspace(org_id: str, sandbox_id: Optional[str] = None, ttl_seconds: float = 3600.0) -> Dict[str, Any]:
+        wid = f"ws_{uuid.uuid4().hex[:12]}"
+        now = time.time()
+        expires_at = now + ttl_seconds
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                INSERT INTO agent_workspaces (
+                    workspace_id, org_id, sandbox_id, status, checkpoint_json, expires_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, 'RUNNING', '{}', ?, ?, ?)
+                """,
+                (wid, org_id or "default-org", sandbox_id, expires_at, now, now),
+            )
+            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (wid,))
+            return dict(cur.fetchone())
+
+    @staticmethod
+    def save_checkpoint(workspace_id: str, org_id: str, checkpoint: Dict[str, Any]) -> Dict[str, Any]:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE agent_workspaces SET checkpoint_json = ?, updated_at = ? WHERE workspace_id = ? AND org_id = ?",
+                (json.dumps(checkpoint), now, workspace_id, org_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("Workspace not found")
+            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
+            return dict(cur.fetchone())
+
+    @staticmethod
+    def pause_workspace(workspace_id: str, org_id: str) -> Dict[str, Any]:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE agent_workspaces SET status = 'PAUSED', updated_at = ? WHERE workspace_id = ? AND org_id = ?",
+                (now, workspace_id, org_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("Workspace not found")
+            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
+            return dict(cur.fetchone())
+
+    @staticmethod
+    def resume_workspace(workspace_id: str, org_id: str) -> Dict[str, Any]:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ? AND org_id = ?", (workspace_id, org_id))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Workspace not found")
+            if row["expires_at"] and float(row["expires_at"]) < now:
+                raise ValueError("Workspace expired")
+            cur.execute(
+                "UPDATE agent_workspaces SET status = 'RUNNING', updated_at = ? WHERE workspace_id = ?",
+                (now, workspace_id),
+            )
+            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
+            res = dict(cur.fetchone())
+            res["checkpoint"] = json.loads(res["checkpoint_json"])
+            return res
+
+    @staticmethod
+    def request_approval(
+        org_id: str,
+        action_name: str,
+        payload: Optional[Dict[str, Any]] = None,
+        workspace_id: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        gid = f"gate_{uuid.uuid4().hex[:12]}"
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                INSERT INTO approval_gates (
+                    gate_id, org_id, workspace_id, task_id, action_name, payload_json, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                """,
+                (gid, org_id or "default-org", workspace_id, task_id, action_name, json.dumps(payload or {}), now),
+            )
+            cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gid,))
+            return dict(cur.fetchone())
+
+    @staticmethod
+    def resolve_approval(gate_id: str, org_id: str, approved: bool, actor_id: str = "admin") -> Dict[str, Any]:
+        now = time.time()
+        new_status = "APPROVED" if approved else "REJECTED"
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                UPDATE approval_gates
+                SET status = ?, approved_by = ?, resolved_at = ?
+                WHERE gate_id = ? AND org_id = ? AND status = 'PENDING'
+                """,
+                (new_status, actor_id, now, gate_id, org_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("Pending approval gate not found")
+            cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gate_id,))
+            return dict(cur.fetchone())
