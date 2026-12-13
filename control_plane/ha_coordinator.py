@@ -93,10 +93,11 @@ class HACoordinator:
 
     @staticmethod
     def release_lease(lease_name: str = "scheduler_leader", holder_id: Optional[str] = None) -> bool:
+        """Releases leadership while preserving the row & fencing_token so tokens never reset."""
         nid = holder_id or HACoordinator.get_node_id()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
-                "DELETE FROM scheduler_leases WHERE lease_name = ? AND holder_id = ?",
+                "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? AND holder_id = ?",
                 (lease_name, nid),
             )
             return cur.rowcount > 0
@@ -158,9 +159,10 @@ class HACoordinator:
             return int(row["id"]) if row else 0
 
     @staticmethod
-    def fetch_pending_replica_messages(node_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
-        """Claims PENDING replica messages as IN_FLIGHT; caller must call `ack_replica_message` after WebSocket delivery."""
+    def fetch_pending_replica_messages(node_id: Optional[str] = None, limit: int = 50, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """Claims PENDING replica messages as IN_FLIGHT with timestamp; caller must call `ack_replica_message` after WebSocket delivery."""
         nid = node_id or HACoordinator.get_node_id()
+        ts = now if now is not None else time.time()
         messages: List[Dict[str, Any]] = []
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
@@ -175,7 +177,10 @@ class HACoordinator:
             )
             rows = cur.fetchall()
             for r in rows:
-                cur.execute("UPDATE replica_messages SET status = 'IN_FLIGHT' WHERE id = ? AND status = 'PENDING'", (r["id"],))
+                cur.execute(
+                    "UPDATE replica_messages SET status = 'IN_FLIGHT', delivered_at = ? WHERE id = ? AND status = 'PENDING'",
+                    (ts, r["id"]),
+                )
                 if cur.rowcount == 1:
                     try:
                         payload = json.loads(r["payload_json"])
@@ -183,6 +188,18 @@ class HACoordinator:
                         payload = {}
                     messages.append({"id": r["id"], "worker_id": r["worker_id"], "payload": payload})
         return messages
+
+    @staticmethod
+    def reclaim_stale_in_flight_messages(ttl_seconds: float = 30.0, now: Optional[float] = None) -> int:
+        """Returns stale IN_FLIGHT replica messages (e.g. after replica crash) back to PENDING for retry."""
+        ts = now if now is not None else time.time()
+        cutoff = ts - ttl_seconds
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE replica_messages SET status = 'PENDING', delivered_at = NULL WHERE status = 'IN_FLIGHT' AND (delivered_at IS NULL OR delivered_at <= ?)",
+                (cutoff,),
+            )
+            return cur.rowcount
 
     @staticmethod
     def ack_replica_message(message_id: int) -> None:
