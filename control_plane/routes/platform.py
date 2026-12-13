@@ -224,7 +224,11 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
 @router.get("/v1/workflows/temporal/{workflow_id}")
 async def get_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("read_only"))):
     try:
-        return await TemporalWorkflowAdapter.get_workflow_status(workflow_id, namespace=namespace)
+        return await TemporalWorkflowAdapter.get_workflow_status(
+            workflow_id, org_id=auth.get("org_id", "default-org"), namespace=namespace
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
@@ -232,7 +236,11 @@ async def get_temporal_workflow(workflow_id: str, namespace: str = "default", au
 @router.post("/v1/workflows/temporal/{workflow_id}/cancel")
 async def cancel_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("member"))):
     try:
-        return await TemporalWorkflowAdapter.cancel_workflow(workflow_id, namespace=namespace)
+        return await TemporalWorkflowAdapter.cancel_workflow(
+            workflow_id, org_id=auth.get("org_id", "default-org"), namespace=namespace
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
@@ -252,6 +260,7 @@ async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(requi
 
     try:
         return launch_skypilot_cluster(
+            org_id=auth.get("org_id", "default-org"),
             provider=req.provider,
             gpu_type=req.gpu_type,
             count=req.count,
@@ -272,7 +281,9 @@ async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_ro
     from ..gpu_manager import get_skypilot_cluster_status
 
     try:
-        return get_skypilot_cluster_status(cluster_name)
+        return get_skypilot_cluster_status(cluster_name, org_id=auth.get("org_id", "default-org"))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
@@ -282,7 +293,7 @@ async def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require
     from ..gpu_manager import terminate_skypilot_cluster
 
     try:
-        return terminate_skypilot_cluster(cluster_name)
+        return terminate_skypilot_cluster(cluster_name, org_id=auth.get("org_id", "default-org"))
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except RuntimeError as exc:
