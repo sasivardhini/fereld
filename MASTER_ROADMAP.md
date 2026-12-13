@@ -30,3 +30,5 @@ Status legend:
 | 20 | Community & distribution | `BLOCKED_EXTERNAL` | Requires public GitHub repo, tutorials, and community channels |
 | 21 | Customer adoption & retention | `BLOCKED_EXTERNAL` | Requires external users and recurring teams |
 | 22 | Production scale & qualification | `BLOCKED_EXTERNAL` | 100k DB task claims verified; 7-day 1,000-live-worker soak test external |
+| 23 | Distributed scale qualification | `BLOCKED_EXTERNAL` | Requires voluntary multi-node / 1,000-live-worker test infrastructure |
+| 24 | Zero-investment enforcement (₹0) | `INTEGRATION_VERIFIED` | `docs/ZERO_INVESTMENT_POLICY.md`, `docs/index.html`, `scripts/qualify_cuda.py`, zero paid cloud provisioning |
