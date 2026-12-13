@@ -20,7 +20,6 @@ import secrets
 import threading
 import time
 import urllib.parse
-import uuid
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple

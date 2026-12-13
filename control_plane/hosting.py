@@ -17,7 +17,7 @@ import hmac
 import secrets
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .db_backend import db_transaction, get_db
 from .security import decrypt_secret_payload, encrypt_secret_payload

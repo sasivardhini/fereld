@@ -5,7 +5,6 @@ Phase 6 — Networking, Managed Gateway Configs (Caddy/Traefik), ACME & Service 
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Any, Dict, List, Optional
 
 from .db_backend import get_db

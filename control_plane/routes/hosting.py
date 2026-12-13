@@ -1,5 +1,5 @@
 import os
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 

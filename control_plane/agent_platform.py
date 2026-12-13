@@ -9,7 +9,7 @@ import hmac
 import json
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from .db_backend import db_transaction, get_db
 
