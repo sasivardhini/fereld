@@ -303,7 +303,13 @@ class HostingPlatform:
         os.replace(str(tmp_path), str(path_obj))
 
     @classmethod
-    def _switch_gateway_traffic(cls, app: Dict[str, Any], candidate_name: str, host_port: Optional[int]) -> None:
+    def _switch_gateway_traffic(
+        cls,
+        app: Dict[str, Any],
+        candidate_name: str,
+        host_port: Optional[int],
+        deployment_id: Optional[str] = None,
+    ) -> None:
         """
         Atomically updates complete multi-app gateway routes under a distributed + local lock,
         reloads gateway, and rolls back config on reload failure or timeout.
@@ -391,20 +397,30 @@ class HostingPlatform:
 
                 probe_base = os.getenv("OPENMODAL_GATEWAY_PROBE_URL", "").strip().rstrip("/")
                 if probe_base:
+                    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+                        def redirect_request(self, req, fp, code, msg, headers, newurl):
+                            raise urllib.error.HTTPError(req.full_url, code, f"Unexpected gateway redirect ({code}) to {newurl}", headers, fp)
+
                     hc_path = app.get("healthcheck_path") or "/"
                     if not hc_path.startswith("/"):
                         hc_path = f"/{hc_path}"
                     domain_hdr = str(domain or "localhost")
-                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+                    expect_dep = os.getenv("OPENMODAL_GATEWAY_PROBE_EXPECT_DEPLOYMENT", "").strip() == "1"
                     probe_ok = False
                     last_err = ""
                     for _ in range(10):
                         try:
                             req = urllib.request.Request(f"{probe_base}{hc_path}", headers={"Host": domain_hdr})
                             with opener.open(req, timeout=2.5) as r:
-                                if 200 <= r.status < 500:
+                                resp_dep = r.headers.get("X-OpenModal-Deployment")
+                                dep_match = True
+                                if deployment_id and (expect_dep or resp_dep is not None):
+                                    dep_match = resp_dep == deployment_id
+                                if 200 <= r.status < 300 and dep_match:
                                     probe_ok = True
                                     break
+                                last_err = f"status={r.status} deployment_header={resp_dep!r} expected={deployment_id!r}"
                         except Exception as exc:
                             last_err = str(exc)
                             time.sleep(0.2)
@@ -536,7 +552,7 @@ class HostingPlatform:
                     try:
                         if fence_check:
                             fence_check()
-                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
+                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"), deployment_id=dep_id)
                         if fence_check:
                             fence_check()
                         cls._retire_other_app_containers(app_id, candidate_name)
@@ -677,7 +693,7 @@ class HostingPlatform:
                     try:
                         if fence_check:
                             fence_check()
-                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"))
+                        cls._switch_gateway_traffic(app, candidate_name, run_res.get("host_port"), deployment_id=rb_id)
                         if fence_check:
                             fence_check()
                         cls._retire_other_app_containers(app_id, candidate_name)
@@ -925,57 +941,71 @@ class HostingPlatform:
                 from .database import Database
 
                 git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-                git_extra_cfg: List[str] = []
                 creds = Database.get_secret("git-credentials", org_id) or {}
                 http_tok = str(creds.get("token") or os.getenv("OPENMODAL_GIT_HTTP_TOKEN", "")).strip()
                 ssh_key_path = str(creds.get("ssh_key_path") or os.getenv("OPENMODAL_GIT_SSH_KEY_PATH", "")).strip()
+                askpass_file: Optional[str] = None
                 if http_tok and str(app["git_url"]).startswith("http"):
-                    git_extra_cfg = ["-c", f"http.extraHeader=Authorization: Bearer {http_tok}"]
+                    fd, askpass_file = tempfile.mkstemp(prefix="om_git_askpass_", suffix=".sh")
+                    try:
+                        os.write(
+                            fd,
+                            b'#!/bin/sh\ncase "$1" in\n  *Username*|*username*) printf "%s\\n" "x-access-token" ;;\n  *) printf "%s\\n" "$OPENMODAL_GIT_ASKPASS_TOKEN" ;;\nesac\n',
+                        )
+                    finally:
+                        os.close(fd)
+                    os.chmod(askpass_file, 0o700)
+                    git_env["GIT_ASKPASS"] = askpass_file
+                    git_env["OPENMODAL_GIT_ASKPASS_TOKEN"] = http_tok
                 if ssh_key_path and os.path.exists(ssh_key_path):
                     git_env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
                 def _redact_git(text: str) -> str:
                     return text.replace(http_tok, "[REDACTED]") if http_tok else text
 
-                clone_proc = subprocess.run(
-                    ["git", *git_extra_cfg, "clone", "--no-checkout", app["git_url"], tmpdir],
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=60,
-                )
-                if clone_proc.returncode != 0:
-                    raise RuntimeError(f"Git clone failed for {app['git_url']}: {_redact_git(clone_proc.stderr.strip())}")
-                target_ref = commit_sha if commit_sha and commit_sha != "HEAD" else branch
-                co_proc = subprocess.run(
-                    ["git", "-C", tmpdir, "checkout", "--detach", target_ref],
-                    env=git_env,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=30,
-                )
-                if co_proc.returncode != 0:
-                    fetch_proc = subprocess.run(
-                        ["git", *git_extra_cfg, "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                try:
+                    clone_proc = subprocess.run(
+                        ["git", "clone", "--no-checkout", app["git_url"], tmpdir],
                         env=git_env,
                         capture_output=True,
                         text=True,
                         check=False,
                         timeout=60,
                     )
-                    if fetch_proc.returncode != 0:
-                        raise RuntimeError(f"Git fetch failed for {target_ref}: {_redact_git(fetch_proc.stderr.strip())}")
-                    co2 = subprocess.run(
-                        ["git", "-C", tmpdir, "checkout", "--detach", "FETCH_HEAD"],
+                    if clone_proc.returncode != 0:
+                        raise RuntimeError(f"Git clone failed for {app['git_url']}: {_redact_git(clone_proc.stderr.strip())}")
+                    target_ref = commit_sha if commit_sha and commit_sha != "HEAD" else branch
+                    co_proc = subprocess.run(
+                        ["git", "-C", tmpdir, "checkout", "--detach", target_ref],
+                        env=git_env,
                         capture_output=True,
                         text=True,
                         check=False,
                         timeout=30,
                     )
-                    if co2.returncode != 0:
-                        raise RuntimeError(f"Git checkout failed for {target_ref}: {co2.stderr.strip()}")
+                    if co_proc.returncode != 0:
+                        fetch_proc = subprocess.run(
+                            ["git", "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                            env=git_env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=60,
+                        )
+                        if fetch_proc.returncode != 0:
+                            raise RuntimeError(f"Git fetch failed for {target_ref}: {_redact_git(fetch_proc.stderr.strip())}")
+                        co2 = subprocess.run(
+                            ["git", "-C", tmpdir, "checkout", "--detach", "FETCH_HEAD"],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=30,
+                        )
+                        if co2.returncode != 0:
+                            raise RuntimeError(f"Git checkout failed for {target_ref}: {_redact_git(co2.stderr.strip())}")
+                finally:
+                    if askpass_file and os.path.exists(askpass_file):
+                        os.unlink(askpass_file)
                 if commit_sha and commit_sha != "HEAD":
                     rev = subprocess.run(
                         ["git", "-C", tmpdir, "rev-parse", "HEAD"],

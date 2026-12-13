@@ -200,17 +200,23 @@ class UnifiedConnection:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if exc_type is not None:
-            try:
-                self.rollback()
-            except Exception:
-                pass
-        else:
-            try:
-                self.commit()
-            except Exception:
-                pass
-        self.close()
+        try:
+            if exc_type is not None:
+                try:
+                    self.rollback()
+                except Exception:
+                    pass
+            else:
+                try:
+                    self.commit()
+                except Exception:
+                    try:
+                        self.rollback()
+                    except Exception:
+                        pass
+                    raise
+        finally:
+            self.close()
 
 
 def get_db() -> UnifiedConnection:

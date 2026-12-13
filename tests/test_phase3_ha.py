@@ -167,12 +167,13 @@ class TestPostgresPhase3HA(unittest.TestCase, _Phase3HATestMixin):
         config.DATABASE_URL = self._orig_db_url
 
     def test_postgres_pool_recovers_after_connection_drop(self):
-        with get_db() as conn:
-            cur = conn.cursor()
-            cur.execute("SELECT 1 AS ok")
-            self.assertEqual(cur.fetchone()["ok"], 1)
-            # Simulate dropped socket on checked-out connection
-            conn._conn.close()
+        with self.assertRaises(Exception):
+            with get_db() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT 1 AS ok")
+                self.assertEqual(cur.fetchone()["ok"], 1)
+                # Simulate dropped socket on checked-out connection
+                conn._conn.close()
 
         # Next pool checkout must automatically recover via check_connection
         with get_db() as conn2:
