@@ -60,30 +60,23 @@ jobs:
       - name: Upload Distribution Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openmodal-dist
+          name: openmodal-dist-${{ matrix.python-version }}
           path: sdk/dist/
 
       - name: Run Trivy filesystem vulnerability & secret scan
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: vuln,secret,misconfig
-          severity: CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --ignore-unfixed --exit-code 1 .
 
       - name: Generate CycloneDX SBOM
-        uses: anchore/sbom-action@v0.17.7
-        with:
-          path: .
-          format: cyclonedx-json
-          output-file: openmodal-sbom.cdx.json
+        run: |
+          pip install cyclonedx-bom
+          cyclonedx-py environment --of JSON -o openmodal-sbom.cdx.json
 
       - name: Upload SBOM Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openmodal-sbom
+          name: openmodal-sbom-${{ matrix.python-version }}
           path: openmodal-sbom.cdx.json
 
       - name: Install Cosign and sign distribution artifacts on tag
@@ -232,7 +225,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
       - name: Install runtime dependencies
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt

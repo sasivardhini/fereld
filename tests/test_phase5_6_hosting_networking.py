@@ -36,20 +36,36 @@ class TestPhase5And6HostingNetworking(unittest.TestCase):
 
         app = HostingPlatform.create_app("org-h1", prj["project_id"], env["env_id"], "api-svc", port=9000)
 
+        # Fail-closed when runtime is disabled and no deploy_runner is supplied
+        d0 = HostingPlatform.deploy_app(app["app_id"], "org-h1", "sha-v0", "api:v0", image_digest="sha256:0000")
+        self.assertEqual(d0["status"], "FAILED")
+
         # Deploy v1 (healthy)
-        d1 = HostingPlatform.deploy_app(app["app_id"], "org-h1", "sha-v1", "api:v1", image_digest="sha256:1111")
+        d1 = HostingPlatform.deploy_app(
+            app["app_id"], "org-h1", "sha-v1", "api:v1", image_digest="sha256:1111", deploy_runner=lambda _ctx: True
+        )
         self.assertEqual(d1["status"], "ACTIVE")
 
         # Deploy v2 (unhealthy -> must preserve v1 as active!)
-        d2 = HostingPlatform.deploy_app(app["app_id"], "org-h1", "sha-v2", "api:v2", image_digest="sha256:2222", healthcheck_fn=lambda: False)
+        d2 = HostingPlatform.deploy_app(
+            app["app_id"],
+            "org-h1",
+            "sha-v2",
+            "api:v2",
+            image_digest="sha256:2222",
+            healthcheck_fn=lambda: False,
+            deploy_runner=lambda _ctx: True,
+        )
         self.assertEqual(d2["status"], "FAILED")
 
         # Deploy v3 (healthy)
-        d3 = HostingPlatform.deploy_app(app["app_id"], "org-h1", "sha-v3", "api:v3", image_digest="sha256:3333")
+        d3 = HostingPlatform.deploy_app(
+            app["app_id"], "org-h1", "sha-v3", "api:v3", image_digest="sha256:3333", deploy_runner=lambda _ctx: True
+        )
         self.assertEqual(d3["status"], "ACTIVE")
 
         # Exact rollback to v1
-        rb = HostingPlatform.rollback_app(app["app_id"], "org-h1", d1["deployment_id"])
+        rb = HostingPlatform.rollback_app(app["app_id"], "org-h1", d1["deployment_id"], deploy_runner=lambda _ctx: True)
         self.assertEqual(rb["active_image_digest"], "sha256:1111")
 
         # Volume attachment

@@ -281,14 +281,37 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(ok_dep["status"], "ACTIVE")
 
         import asyncio
-        rb_res = asyncio.run(
-            hosting_routes.rollback_app(
-                app["app_id"],
-                hosting_routes.RollbackReq(target_deployment_id=ok_dep["deployment_id"]),
-                {"org_id": "org-audit"},
+        # Route fails closed (500) when no container runtime is configured
+        with self.assertRaises(Exception):
+            asyncio.run(
+                hosting_routes.rollback_app(
+                    app["app_id"],
+                    hosting_routes.RollbackReq(target_deployment_id=ok_dep["deployment_id"]),
+                    {"org_id": "org-audit"},
+                )
             )
-        )
-        self.assertEqual(rb_res["active_image_digest"], "sha256:aaa")
+        # Route succeeds when runtime (docker) is configured and healthcheck passes
+        with (
+            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch(
+                "control_plane.hosting.subprocess.run",
+                side_effect=[
+                    MagicMock(returncode=0, stdout="cid_rb\n", stderr=""),
+                    MagicMock(returncode=0, stdout="127.0.0.1:49150\n", stderr=""),
+                    MagicMock(returncode=0, stdout="", stderr=""),
+                ],
+            ),
+            patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
+            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+        ):
+            rb_res = asyncio.run(
+                hosting_routes.rollback_app(
+                    app["app_id"],
+                    hosting_routes.RollbackReq(target_deployment_id=ok_dep["deployment_id"]),
+                    {"org_id": "org-audit"},
+                )
+            )
+            self.assertEqual(rb_res["active_image_digest"], "sha256:aaa")
 
         # Rollback runner failure must raise RuntimeError rather than silently updating DB
         with self.assertRaises(RuntimeError):
@@ -323,14 +346,17 @@ class Phase291314GateTests(unittest.TestCase):
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
                     MagicMock(returncode=0, stdout="api@sha256:realoci123\n", stderr=""),
-                    MagicMock(returncode=0, stdout="", stderr=""),  # docker rm -f
                     MagicMock(returncode=0, stdout="cid1\n", stderr=""),  # docker run
-                    MagicMock(returncode=0, stdout="", stderr=""),  # rollback rm -f
-                    MagicMock(returncode=0, stdout="cid2\n", stderr=""),  # rollback run
-                    MagicMock(returncode=0, stdout="", stderr=""),  # svc rm -f
-                    MagicMock(returncode=0, stdout="cid3\n", stderr=""),  # svc run
+                    MagicMock(returncode=0, stdout="127.0.0.1:49152\n", stderr=""),  # docker port
+                    MagicMock(returncode=0, stdout="", stderr=""),  # docker ps -a (retire old)
+                    MagicMock(returncode=0, stdout="cid2\n", stderr=""),  # rollback docker run
+                    MagicMock(returncode=0, stdout="127.0.0.1:49153\n", stderr=""),  # rollback docker port
+                    MagicMock(returncode=0, stdout="", stderr=""),  # rollback ps -a
+                    MagicMock(returncode=0, stdout="cid3\n", stderr=""),  # svc docker run
+                    MagicMock(returncode=0, stdout="127.0.0.1:49154\n", stderr=""),  # svc docker port
                 ],
             ),
+            patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
             patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
         ):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
@@ -341,6 +367,63 @@ class Phase291314GateTests(unittest.TestCase):
                 "org-audit", prj["project_id"], prj["default_env_id"], "redis", "cache-docker"
             )
             self.assertEqual(svc_docker["status"], "RUNNING")
+
+        # Directly verify _verify_container_health (HTTP + TCP) & _retire_other_app_containers
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class _HealthHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        hsrv = HTTPServer(("127.0.0.1", 0), _HealthHandler)
+        ht = threading.Thread(target=hsrv.serve_forever, daemon=True)
+        ht.start()
+        prev_np = os.environ.get("no_proxy")
+        os.environ["no_proxy"] = "127.0.0.1,localhost"
+        try:
+            self.assertTrue(HostingPlatform._verify_container_health(hsrv.server_address[1], "/health", timeout=2.0))
+            self.assertTrue(HostingPlatform._verify_container_health(hsrv.server_address[1], "", timeout=2.0))
+            self.assertFalse(HostingPlatform._verify_container_health(None, "/health", timeout=0.1))
+        finally:
+            if prev_np is None:
+                os.environ.pop("no_proxy", None)
+            else:
+                os.environ["no_proxy"] = prev_np
+            hsrv.shutdown()
+            hsrv.server_close()
+
+        with (
+            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch(
+                "control_plane.hosting.subprocess.run",
+                side_effect=[
+                    MagicMock(returncode=0, stdout=f"openmodal-app-{app['app_id']}-old\nopenmodal-app-{app['app_id']}-new\n", stderr=""),
+                    MagicMock(returncode=0, stdout="", stderr=""),
+                ],
+            ),
+        ):
+            HostingPlatform._retire_other_app_containers(app["app_id"], f"openmodal-app-{app['app_id']}-new")
+
+        # Exercise postgres/mysql/mongodb/minio managed service credential wiring
+        for tpl_name in ("postgres", "mysql", "mongodb", "minio"):
+            svc_t = HostingPlatform.provision_managed_service(
+                "org-audit", prj["project_id"], prj["default_env_id"], tpl_name, f"svc-{tpl_name}", launch_runner=lambda _c: True
+            )
+            self.assertEqual(svc_t["status"], "RUNNING")
+
+        # Execute webhook deployment task through durable executor
+        with patch.object(HostingPlatform, "resolve_oci_image_digest", return_value="sha256:whbuild123"):
+            wh_dep = HostingPlatform.execute_webhook_deploy_task(
+                {"app_id": app["app_id"], "commit_sha": "deadbeef1234", "branch": "main"},
+                "org-audit",
+                deploy_runner=lambda ctx: ctx["image_tag"].startswith("openmodal/web-api:deadbeef"),
+            )
+            self.assertEqual(wh_dep["status"], "ACTIVE")
 
     def test_ha_replica_ack_nack_and_stripe_reconciliation(self):
         import asyncio
@@ -362,28 +445,41 @@ class Phase291314GateTests(unittest.TestCase):
         HACoordinator.ack_replica_message(mid)
         self.assertEqual(HACoordinator.fetch_pending_replica_messages("node-r2"), [])
 
-        # Stripe webhook reconciliation: idempotent credit & unknown-org rejection
+        # Multi-replica startup recovery must NOT hijack tasks with active unexpired leases
+        from control_plane.durable_scheduler import DurableScheduler
+        DurableScheduler.enqueue_task({
+            "task_id": "t-replica-live",
+            "org_id": "org-ha",
+            "app_name": "ha",
+            "function_name": "fn",
+            "payload_b64": "e30=",
+        })
+        live_claim = DurableScheduler.claim_next_task_for_worker("w-replica-a", lease_ttl=60.0)
+        self.assertIsNotNone(live_claim)
+        rec_summary = Database.prepare_startup_recovery()
+        self.assertGreaterEqual(rec_summary["skipped_active_leases"], 1)
+        from control_plane.db_backend import get_db
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT status FROM tasks WHERE task_id = 't-replica-live'")
+            still_running = dict(cur.fetchone())
+        finally:
+            cur.close()
+            conn.close()
+        self.assertEqual(still_running["status"], "RUNNING")
+
+        # Server-created Stripe payment binding, idempotency, and cumulative refund delta accounting
         org_info = Database.create_organization("Stripe Org")
         stripe_org_id = org_info["org_id"]
+        binding = Database.create_payment_binding(stripe_org_id, 25.00, currency="usd")
         secret = "whsec_test_audit_123"
         ts = str(int(time.time()))
-        evt = {
-            "id": "evt_100",
-            "type": "checkout.session.completed",
-            "data": {
-                "object": {
-                    "payment_status": "paid",
-                    "currency": "usd",
-                    "amount_total": 2500,
-                    "metadata": {"org_id": stripe_org_id},
-                }
-            },
-        }
-        raw = json.dumps(evt).encode("utf-8")
-        sig = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw, hashlib.sha256).hexdigest()
 
-        with patch.object(cp_config, "STRIPE_WEBHOOK_SECRET", secret):
-            st1, body1 = asyncio.run(
+        def _post_stripe(payload_dict):
+            raw = json.dumps(payload_dict).encode("utf-8")
+            sig = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw, hashlib.sha256).hexdigest()
+            return asyncio.run(
                 _asgi_request(
                     app,
                     "POST",
@@ -392,21 +488,54 @@ class Phase291314GateTests(unittest.TestCase):
                     body=raw,
                 )
             )
+
+        with patch.object(cp_config, "STRIPE_WEBHOOK_SECRET", secret):
+            # Unknown binding must fail 404 (cannot credit from metadata alone)
+            st_unk, _ = _post_stripe({
+                "id": "evt_unk",
+                "type": "checkout.session.completed",
+                "data": {"object": {"id": "cs_forged", "payment_status": "paid", "currency": "usd", "amount_total": 2500}},
+            })
+            self.assertEqual(st_unk, 404)
+
+            # Valid server-created binding credit
+            evt = {
+                "id": "evt_100",
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": binding["binding_id"],
+                        "payment_status": "paid",
+                        "currency": "usd",
+                        "amount_total": 2500,
+                    }
+                },
+            }
+            st1, body1 = _post_stripe(evt)
             self.assertEqual(st1, 200)
             self.assertEqual(json.loads(body1.decode())["wallet"]["balance_cents"], 2500)
 
             # Duplicate event must NOT double-credit
-            st2, body2 = asyncio.run(
-                _asgi_request(
-                    app,
-                    "POST",
-                    "/v1/billing/webhook/stripe",
-                    headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
-                    body=raw,
-                )
-            )
+            st2, body2 = _post_stripe(evt)
             self.assertEqual(st2, 200)
             self.assertEqual(json.loads(body2.decode())["wallet"]["balance_cents"], 2500)
+
+            # Cumulative refund: first $10 (1000 cents), then cumulative $15 (1500 cents -> only $5 incremental deduction!)
+            st_r1, body_r1 = _post_stripe({
+                "id": "evt_ref_1",
+                "type": "charge.refunded",
+                "data": {"object": {"id": binding["binding_id"], "currency": "usd", "amount_refunded": 1000}},
+            })
+            self.assertEqual(st_r1, 200)
+            self.assertEqual(json.loads(body_r1.decode())["wallet"]["balance_cents"], 1500)
+
+            st_r2, body_r2 = _post_stripe({
+                "id": "evt_ref_2",
+                "type": "charge.refunded",
+                "data": {"object": {"id": binding["binding_id"], "currency": "usd", "amount_refunded": 1500}},
+            })
+            self.assertEqual(st_r2, 200)
+            self.assertEqual(json.loads(body_r2.decode())["wallet"]["balance_cents"], 1000)
 
 
 if __name__ == "__main__":

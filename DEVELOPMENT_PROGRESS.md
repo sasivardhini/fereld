@@ -9,7 +9,7 @@
 
 ## Phase 1 — Production Database & Persistence
 - [x] PostgreSQL connection pooling using `psycopg_pool` ([control_plane/db_backend.py](control_plane/db_backend.py), [control_plane/requirements.txt](control_plane/requirements.txt))
-- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v9) ([control_plane/migrations.py](control_plane/migrations.py))
+- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v10) ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Schema compatibility, checksum validation, and rollback verification ([control_plane/migrations.py](control_plane/migrations.py), [tests/test_postgres_durable_scheduler.py](tests/test_postgres_durable_scheduler.py))
 - [x] Scheduler, lease, outbox, and tenant-scoped database indexes ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Transactional idempotency constraints (`idx_tasks_org_idempotency`, `idx_billing_tx_idempotency`)
@@ -31,7 +31,8 @@
 - [x] Task priorities and fair tenant scheduling
 - [x] Per-organization resource quotas & CPU/RAM/GPU reservations preventing concurrent oversubscription
 - [x] Exponential retry backoff with jitter, dead-letter queue (`/v1/tasks/dlq`, `/v1/tasks/dlq/{task_id}/requeue`), execution deadlines (`enforce_task_deadlines`), cancellation, and admission-control backpressure (`429`)
-- [x] Control-plane restart recovery with expired leases & queued tasks ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
+- [x] Multi-replica-safe startup recovery (`prepare_startup_recovery` preserves active unexpired worker leases) ([control_plane/database.py](control_plane/database.py))
+- [ ] Multi-process control-plane failover & network partition soak test
 - [x] Persistent workflow execution state & DAG step recovery integration (`PersistentWorkflowEngine`, `dag_workflow_runs`, `dag_workflow_steps`, `/v1/workflows/dag`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
 
 ## Phase 3 — High Availability
@@ -94,14 +95,14 @@
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
-- [x] Stripe webhook reconciliation (`POST /v1/billing/webhook/stripe` with HMAC-SHA256, server-side org binding, USD/paid validation, idempotent wallet credit, refund/chargeback reconciliation) & CSV/JSON usage export (`GET /v1/billing/export`) ([control_plane/routes/billing.py](control_plane/routes/billing.py))
+- [x] Stripe webhook reconciliation against server-created `payment_bindings` (`POST /v1/billing/checkout-binding`, `POST /v1/billing/webhook/stripe`) with cumulative refund delta tracking & atomic idempotency ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 - [x] Per-organization monthly budgets (`POST/GET /v1/billing/budget`) and per-project cost allocation (`GET /v1/billing/cost-allocation`) ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence
 - [x] Ruff configuration (`pyproject.toml`, passing with 0 errors across core/new `control_plane/` modules), pre-commit config (`.pre-commit-config.yaml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
 - [x] 1,000-task concurrent PostgreSQL throughput test (`12` worker threads, `tests/test_phase10_to_14_complete.py`)
 - [x] Measured coverage: `90%` across 12 core/new `control_plane/` modules (`1734` stmts, `171` miss; full suite `119` tests OK, `9` env-gated skips)
-- [x] Trivy filesystem vuln/secret/misconfig scan (`exit-code: "1"` on CRITICAL), CycloneDX SBOM generation, Cosign keyless signing on tags, Python 3.10+3.11 CI matrix, and `coverage report --fail-under=90` gate in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+- [x] Trivy CLI vuln/secret/misconfig scan (`--exit-code 1` on CRITICAL), `cyclonedx-bom` SBOM generation, unique matrix artifact names, Cosign keyless signing on tags, Python 3.10+3.11 CI matrix, and `coverage report --fail-under=90` gate in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
 - [ ] 1,000-worker soak tests
 
 ## Phase 14 — Release Qualification
