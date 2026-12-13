@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenModal — Your servers. Your GPUs. Your AI cloud.</title>
+  <style>
+    :root { --bg: #0b0f17; --card: #121826; --fg: #e6edf3; --muted: #94a3b8; --accent: #38bdf8; --border: #1e293b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 48px 20px; }
+    h1 { font-size: 2.5rem; margin: 0 0 12px; letter-spacing: -0.02em; }
+    .lead { font-size: 1.2rem; color: var(--muted); margin: 0 0 28px; }
+    .badge { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.8rem; color: var(--accent); margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 32px 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .card h3 { margin-top: 0; color: var(--accent); }
+    pre { background: #070a10; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; font-size: 0.9rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <span class="badge">Apache-2.0 · Trusted-Workload Preview</span>
+    <h1>OpenModal</h1>
+    <p class="lead">Your servers. Your GPUs. Your AI cloud. Deploy apps, run Python workloads, serve private LLMs, and operate sandboxes via code, dashboard, or MCP coding agents.</p>
+
+    <h2>30-Second Quickstart</h2>
+    <pre><code>git clone https://github.com/sasivardhini/openmodal.git &amp;&amp; cd openmodal
+./install.sh
+./openmodal_up.sh</code></pre>
+
+    <div class="grid">
+      <div class="card">
+        <h3>App &amp; DB Hosting</h3>
+        <p>Git push deployments, immutable OCI digest rollbacks, Caddy health-probed switching, and 20 pinned DB &amp; AI templates (Postgres, pgvector, Qdrant, Ollama, vLLM, Open WebUI).</p>
+      </div>
+      <div class="card">
+        <h3>Python &amp; GPU Compute</h3>
+        <p>Connect any Linux CPU or GPU machine behind NAT via outbound WebSocket and run <code>@app.function</code>, DAG workflows, queues, and OpenAI-compatible inference.</p>
+      </div>
+      <div class="card">
+        <h3>Agent-Native MCP</h3>
+        <p>Standalone <code>openmodal-mcp</code> server with server-side, action-bound, single-use human approvals for Claude Code, Cursor, Codex, and Antigravity.</p>
+      </div>
+    </div>
+
+    <p>
+      <a href="LIMITATIONS.html">Preview Limitations</a> ·
+      <a href="THREAT_MODEL.html">Threat Model</a> ·
+      <a href="AGENT_INTEGRATIONS.html">MCP Guide</a> ·
+      <a href="COMPARISON.html">Comparison</a> ·
+      <a href="COMMUNITY_HARDWARE_PROGRAM.html">Community GPU Program</a>
+    </p>
+
+    <footer>OpenModal · Apache-2.0 License · Bring-Your-Own-Compute AI Infrastructure</footer>
+  </main>
+</body>
+</html>
