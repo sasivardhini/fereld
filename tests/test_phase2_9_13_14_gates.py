@@ -76,26 +76,73 @@ class Phase291314GateTests(unittest.TestCase):
         # Re-claim and complete extract
         claimed2 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-2")
         self.assertEqual([s["step_id"] for s in claimed2], ["extract"])
-        PersistentWorkflowEngine.complete_step(run_id, "extract", "org-wf", {"rows": 100})
+        for report in (
+            lambda: PersistentWorkflowEngine.complete_step(
+                run_id, "extract", "org-wf", worker_id="worker-1", attempt=claimed1[0]["attempt"],
+            ),
+            lambda: PersistentWorkflowEngine.fail_step(
+                run_id, "extract", "org-wf", "stale failure", worker_id="worker-1", attempt=claimed1[0]["attempt"],
+            ),
+        ):
+            with self.assertRaises(KeyError):
+                report()
+        PersistentWorkflowEngine.complete_step(
+            run_id, "extract", "org-wf", {"rows": 100}, worker_id="worker-2", attempt=claimed2[0]["attempt"],
+        )
 
         # Now transform is ready; test fail_step retry then completion
         claimed3 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-2")
         self.assertEqual([s["step_id"] for s in claimed3], ["transform"])
-        PersistentWorkflowEngine.fail_step(run_id, "transform", "org-wf", "transient error")
+        PersistentWorkflowEngine.fail_step(
+            run_id, "transform", "org-wf", "transient error", worker_id="worker-2", attempt=claimed3[0]["attempt"],
+        )
         claimed4 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-3")
         self.assertEqual([s["step_id"] for s in claimed4], ["transform"])
-        PersistentWorkflowEngine.complete_step(run_id, "transform", "org-wf", {"ok": True})
+        PersistentWorkflowEngine.complete_step(
+            run_id, "transform", "org-wf", {"ok": True}, worker_id="worker-3", attempt=claimed4[0]["attempt"],
+        )
 
         # Finally load becomes ready and completes the workflow run
         claimed5 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-3")
         self.assertEqual([s["step_id"] for s in claimed5], ["load"])
-        final_run = PersistentWorkflowEngine.complete_step(run_id, "load", "org-wf", {"loaded": 100})
+        final_run = PersistentWorkflowEngine.complete_step(
+            run_id, "load", "org-wf", {"loaded": 100}, worker_id="worker-3", attempt=claimed5[0]["attempt"],
+        )
         self.assertEqual(final_run["status"], "COMPLETED")
+
+    def test_dag_workflow_exhausted_attempts_stay_terminal(self):
+        for interrupted in (True, False):
+            with self.subTest(interrupted=interrupted):
+                tenant = "org-retry"
+                run = PersistentWorkflowEngine.create_run(
+                    tenant, "retry-limit", [{"step_id": "only", "action": "load", "max_retries": 0}],
+                )
+                run_id = run["run_id"]
+                self.assertEqual(PersistentWorkflowEngine.claim_ready_steps(run_id, "org-other", "worker"), [])
+                with self.assertRaises(KeyError):
+                    PersistentWorkflowEngine.complete_step(run_id, "only", tenant, worker_id="worker", attempt=1)
+                first = PersistentWorkflowEngine.claim_ready_steps(run_id, tenant, "worker")[0]
+                if interrupted:
+                    self.assertEqual(PersistentWorkflowEngine.recover_interrupted_runs(tenant), 1)
+                else:
+                    PersistentWorkflowEngine.fail_step(
+                        run_id, "only", tenant, "worker failed", worker_id="worker", attempt=first["attempt"],
+                    )
+                self.assertEqual(PersistentWorkflowEngine.get_run(run_id, tenant)["status"], "FAILED")
+                self.assertEqual(PersistentWorkflowEngine.claim_ready_steps(run_id, tenant, "replacement"), [])
+                with self.assertRaises(KeyError):
+                    PersistentWorkflowEngine.complete_step(
+                        run_id, "only", tenant, worker_id="worker", attempt=first["attempt"],
+                    )
+                with self.assertRaises(KeyError):
+                    PersistentWorkflowEngine.fail_step(
+                        run_id, "only", tenant, "late report", worker_id="worker", attempt=first["attempt"],
+                    )
 
     def test_temporal_adapter_and_browser_sandbox_ssrf_guards(self):
         tcfg = TemporalWorkflowAdapter.build_worker_config(task_queue="agent-q")
         self.assertEqual(tcfg["task_queue"], "agent-q")
-        self.assertIn(tcfg["backend"], ("temporal", "persistent_local_dag"))
+        self.assertEqual(tcfg["backend"], "temporal")
         with self.assertRaises(ValueError):
             TemporalWorkflowAdapter.build_worker_config(task_queue="  ")
 
@@ -1775,8 +1822,10 @@ class Phase291314GateTests(unittest.TestCase):
                 self.assertEqual(_req("GET", f"/v1/workflows/dag/{run_id}", admin_a_tok)[0], 200)
                 self.assertEqual(_req("GET", f"/v1/workflows/dag/{run_id}", admin_b_tok)[0], 404)
 
-                # 4. Admin can mint enroll token & verify tamper-resistant audit log chain
-                self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", admin_a_tok, {"max_uses": 1})[0], 200)
+                # 4. Only root can mint tokens for shared workers.
+                endpoint = "/v1/security/workers/enroll-token"
+                self.assertEqual(_req("POST", endpoint, admin_a_tok, {"max_uses": 1})[0], 403)
+                self.assertEqual(_req("POST", endpoint, env["OPENMODAL_API_KEY"], {"max_uses": 1})[0], 200)
                 st_ver, ver_body = _req("GET", "/v1/security/audit-logs/verify", admin_a_tok)
                 self.assertEqual(st_ver, 200)
                 self.assertTrue(ver_body["valid"])
@@ -1872,26 +1921,75 @@ class Phase291314GateTests(unittest.TestCase):
         with patch.dict(os.environ, {"OPENMODAL_VLLM_URL": "http://127.0.0.1:8001/v1"}):
             self.assertEqual(InferenceEngineAdapter.resolve_endpoint("vllm"), "http://127.0.0.1:8001/v1")
 
-        # 2. TemporalWorkflowAdapter fails closed when require_temporal=True and Temporal is unavailable
-        with self.assertRaises(RuntimeError):
-            asyncio.run(
-                TemporalWorkflowAdapter.execute_workflow(
-                    org_id="org-tmp",
-                    workflow_name="wf-fail-closed",
-                    steps=[{"step_id": "s1", "action": "noop"}],
-                    require_temporal=True,
-                )
-            )
-        res = asyncio.run(
-            TemporalWorkflowAdapter.execute_workflow(
-                org_id="org-tmp",
-                workflow_name="wf-local-dag",
-                steps=[{"step_id": "s1", "action": "noop"}],
-                require_temporal=False,
-            )
-        )
-        self.assertEqual(res["backend"], "persistent_local_dag")
-        self.assertIn("run_id", res)
+        with patch.dict(os.environ, {"OPENMODAL_TEMPORAL_ADDRESS": ""}):
+            with self.assertRaisesRegex(RuntimeError, "Temporal service address"):
+                asyncio.run(TemporalWorkflowAdapter.execute_workflow(
+                    org_id="org-tmp", workflow_name="wf-fail-closed", steps=[{"action": "sleep", "seconds": 1}],
+                ))
+            with self.assertRaises(RuntimeError):
+                asyncio.run(TemporalWorkflowAdapter.create_temporal_worker())
+        invalid_steps = ([], [{"action": "missing", "seconds": 1}], [{"action": "sleep", "seconds": 0}])
+        for steps in invalid_steps:
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                asyncio.run(TemporalWorkflowAdapter.execute_workflow(
+                    org_id="org-tmp", workflow_name="wf-invalid", steps=steps,
+                ))
+        with self.assertRaises(ValueError):
+            asyncio.run(TemporalWorkflowAdapter.execute_workflow(
+                org_id="org-tmp", workflow_name="", steps=[{"action": "sleep", "seconds": 1}],
+            ))
+        Database.kv_set("temporal_workflows", "tenant-dict", {"namespace": "default"}, "org-tmp")
+        with self.assertRaises(PermissionError):
+            asyncio.run(TemporalWorkflowAdapter.get_workflow_status("tenant-dict", org_id="org-tmp"))
+
+    def test_live_temporal_timer_worker_status_cancellation_and_ownership(self):
+        import asyncio
+        from temporalio.testing import WorkflowEnvironment
+
+        async def qualify():
+            async with await WorkflowEnvironment.start_local() as environment:
+                settings = {
+                    "OPENMODAL_TEMPORAL_ADDRESS": environment.client.service_client.config.target_host,
+                    "OPENMODAL_TEMPORAL_NAMESPACE": environment.client.namespace,
+                    "OPENMODAL_TEMPORAL_TASK_QUEUE": "openmodal-qualification-timers",
+                }
+                with patch.dict(os.environ, settings):
+                    async with await TemporalWorkflowAdapter.create_temporal_worker():
+                        completed = await TemporalWorkflowAdapter.execute_workflow(
+                            org_id="org-timer", workflow_name="complete", steps=[{"action": "sleep", "seconds": 1}],
+                        )
+                        workflow_id = completed["workflow_id"]
+                        self.assertEqual(completed["status"], "STARTED")
+                        handle = environment.client.get_workflow_handle(workflow_id)
+                        self.assertEqual(await asyncio.wait_for(handle.result(), 20), [1])
+                        status = await TemporalWorkflowAdapter.get_workflow_status(workflow_id, org_id="org-timer")
+                        self.assertEqual(status["status"], "COMPLETED")
+
+                        started = await TemporalWorkflowAdapter.execute_workflow(
+                            org_id="org-timer", workflow_name="cancel", steps=[{"action": "sleep", "seconds": 300}],
+                        )
+                        workflow_id = started["workflow_id"]
+                        with self.assertRaises(PermissionError):
+                            await TemporalWorkflowAdapter.cancel_workflow(workflow_id, org_id="org-other")
+                        result = await TemporalWorkflowAdapter.cancel_workflow(workflow_id, org_id="org-timer")
+                        self.assertEqual(result["status"], "CANCEL_REQUESTED")
+                        deadline = asyncio.get_running_loop().time() + 15
+                        while asyncio.get_running_loop().time() < deadline:
+                            status = await TemporalWorkflowAdapter.get_workflow_status(workflow_id, org_id="org-timer")
+                            if status["status"] == "CANCELED":
+                                break
+                            await asyncio.sleep(0.05)
+                        self.assertEqual(status["status"], "CANCELED")
+
+                        Database.save_provider_resource(
+                            "temporal", "missing-run", "org-timer", {"namespace": environment.client.namespace},
+                        )
+                        with self.assertRaisesRegex(RuntimeError, "status failed"):
+                            await TemporalWorkflowAdapter.get_workflow_status("missing-run", org_id="org-timer")
+                        with self.assertRaisesRegex(RuntimeError, "cancellation failed"):
+                            await TemporalWorkflowAdapter.cancel_workflow("missing-run", org_id="org-timer")
+
+        asyncio.run(asyncio.wait_for(qualify(), 90))
 
     def test_live_caddy_https_tls_termination_and_traefik_config(self):
         import shutil
@@ -2706,6 +2804,45 @@ class Phase291314GateTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "expired"):
             AgentPlatform.consume_approval(g_exp["gate_id"], org_a, "hosting.deploy", payload, tok_exp)
 
+    def test_inference_children_require_valid_configuration_and_persistence(self):
+        import socket
+        from control_plane.agent_platform import InferenceEngineAdapter
+
+        def start(engine="llama_cpp", **kwargs):
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            return InferenceEngineAdapter.start_local_server(engine, port=port, log_dir=self._tmp.name, **kwargs)
+
+        with patch("shutil.which", return_value=None):
+            for engine in ("ollama", "llama_cpp"):
+                with self.subTest(engine=engine), self.assertRaisesRegex(RuntimeError, "binary not found"):
+                    start(engine)
+        with self.assertRaises(ValueError):
+            InferenceEngineAdapter.start_local_server("ollama", port=0)
+        with self.assertRaises(ValueError):
+            start("unknown")
+        with patch("shutil.which", return_value="/operator/bin/llama-server"):
+            with self.assertRaisesRegex(ValueError, "model_path"):
+                start()
+            proc = MagicMock(pid=123)
+            proc.poll.return_value = None
+            with (
+                patch("subprocess.Popen", return_value=proc) as launch,
+                patch.object(InferenceEngineAdapter, "check_server_health", return_value=True),
+            ):
+                with patch.object(Database, "save_provider_resource", side_effect=RuntimeError("database unavailable")):
+                    with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+                        start(model_path="/models/test.gguf")
+                proc.terminate.assert_called_once()
+                self.assertEqual(InferenceEngineAdapter.recover_local_servers(), [])
+                record = start(model_path="/models/test.gguf")
+                self.assertIn("/models/test.gguf", launch.call_args.args[0])
+                proc.poll.return_value = 0
+                self.assertEqual(InferenceEngineAdapter.recover_local_servers(), [])
+                ended = Database.get_provider_resource("inference", record["process_id"], "default-org")
+                self.assertEqual(ended["status"], "STOPPED")
+
     def test_skypilot_and_local_inference_lifecycle(self):
         import subprocess
         from unittest.mock import MagicMock
@@ -2736,9 +2873,10 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertEqual(st["raw_status"], "UP")
             term = terminate_skypilot_cluster(launched["cluster_name"], org_id="org-sky-a")
             self.assertEqual(term["status"], "TERMINATED")
-            # Keep launched["cluster_name"] in kv_stores for error path test below as c1
-            from control_plane.database import Database
-            Database.kv_set("skypilot_clusters", "c1", {"org_id": "default-org"}, "default-org")
+            Database.save_provider_resource("skypilot", "c1", "default-org", {"status": "LAUNCHED"})
+            Database.kv_set("skypilot_clusters", "tenant-dict", {"status": "LAUNCHED"}, "default-org")
+            with self.assertRaises(PermissionError):
+                get_skypilot_cluster_status("tenant-dict")
 
         # 3. Local inference server start / health / stop lifecycle
         import threading
@@ -2760,36 +2898,51 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertTrue(InferenceEngineAdapter.check_server_health(f"http://127.0.0.1:{hp}"))
             self.assertFalse(InferenceEngineAdapter.check_server_health("http://127.0.0.1:9", timeout=0.2))
 
+            with patch("shutil.which", return_value="/operator/bin/ollama"), patch("subprocess.Popen") as launch:
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    InferenceEngineAdapter.start_local_server("ollama", port=hp, log_dir=self._tmp.name)
+                launch.assert_not_called()
+
+            import socket
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
             fake_proc = MagicMock(pid=os.getpid())
             fake_proc.poll.return_value = None
-            seen_envs = []
-
-            def _fake_popen(cmd, **kwargs):
-                seen_envs.append(kwargs.get("env") or {})
-                return fake_proc
-
-            with patch("shutil.which", return_value="/opt/homebrew/bin/ollama"), patch("subprocess.Popen", side_effect=_fake_popen):
-                started = InferenceEngineAdapter.start_local_server("ollama", host="127.0.0.1", port=hp, ready_timeout=2.0)
-                self.assertEqual(seen_envs[-1].get("OLLAMA_HOST"), f"127.0.0.1:{hp}")
-                self.assertEqual(InferenceEngineAdapter.resolve_endpoint("ollama"), f"http://127.0.0.1:{hp}/v1")
-                recovered = InferenceEngineAdapter.recover_local_servers()
-                self.assertTrue(any(r["process_id"] == started["process_id"] for r in recovered))
+            with (
+                patch("shutil.which", return_value="/operator/bin/ollama"),
+                patch("subprocess.Popen", return_value=fake_proc) as launch,
+                patch.object(InferenceEngineAdapter, "check_server_health", return_value=True),
+            ):
+                started = InferenceEngineAdapter.start_local_server("ollama", port=port, log_dir=self._tmp.name)
+                self.assertEqual(launch.call_args.kwargs["env"]["OLLAMA_HOST"], f"127.0.0.1:{port}")
+                self.assertEqual(InferenceEngineAdapter.resolve_endpoint("ollama"), f"http://127.0.0.1:{port}/v1")
+                with self.assertRaisesRegex(RuntimeError, "already"):
+                    InferenceEngineAdapter.start_local_server("ollama", port=port, log_dir=self._tmp.name)
+                self.assertEqual(InferenceEngineAdapter.recover_local_servers(), [started])
                 self.assertTrue(InferenceEngineAdapter.stop_local_server(started["process_id"]))
                 fake_proc.terminate.assert_called_once()
+                record = Database.get_provider_resource("inference", started["process_id"], "default-org")
+                self.assertEqual(record["status"], "STOPPED")
 
-            # Readiness failure must terminate process and raise RuntimeError
-            dead_proc = MagicMock(pid=99999)
-            dead_proc.poll.return_value = 1
-            with patch("shutil.which", return_value="/usr/local/bin/llama-server"), patch("subprocess.Popen", return_value=dead_proc):
+            stalled_proc = MagicMock()
+            stalled_proc.poll.return_value = None
+            stalled_proc.wait.side_effect = [subprocess.TimeoutExpired("llama-server", 5), 0]
+            with (
+                patch("shutil.which", return_value="/operator/bin/llama-server"),
+                patch("subprocess.Popen", return_value=stalled_proc),
+                patch.object(InferenceEngineAdapter, "check_server_health", return_value=False),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "failed readiness"):
-                    InferenceEngineAdapter.start_local_server("llama_cpp", model_path="/tmp/m.gguf", port=11500, ready_timeout=0.3)
-                dead_proc.terminate.assert_called_once()
+                    InferenceEngineAdapter.start_local_server(
+                        "llama_cpp", model_path="/tmp/m.gguf", port=port, ready_timeout=0.1, log_dir=self._tmp.name,
+                    )
+                stalled_proc.terminate.assert_called_once()
+                stalled_proc.kill.assert_called_once()
 
-            # Dead persisted PID is marked STOPPED on recover_local_servers
-            from control_plane.database import Database
-            Database.kv_set("inference_servers", "ollama:11999", {"process_id": "ollama:11999", "pid": 999999, "engine": "ollama", "endpoint": "http://127.0.0.1:11999/v1", "status": "RUNNING"}, "default-org")
-            InferenceEngineAdapter.recover_local_servers()
-            self.assertEqual(Database.kv_get("inference_servers", "ollama:11999", "default-org")["status"], "STOPPED")
+            Database.kv_set("inference_servers", "tenant-dict", {"pid": os.getpid(), "status": "RUNNING"}, "default-org")
+            self.assertFalse(InferenceEngineAdapter.stop_local_server("tenant-dict"))
+            self.assertEqual(InferenceEngineAdapter.recover_local_servers(), [])
         finally:
             srv.shutdown()
             srv.server_close()
@@ -2808,87 +2961,6 @@ class Phase291314GateTests(unittest.TestCase):
                 get_skypilot_cluster_status("c1")
             with self.assertRaises(RuntimeError):
                 terminate_skypilot_cluster("c1")
-
-        # 5. Temporal worker builder & real activity execution/failure propagation
-        import asyncio
-        import sys
-        import types
-        from control_plane.agent_platform import TemporalWorkflowAdapter
-
-        cmd_ok = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "echo", "command": "echo real-step"}))
-        self.assertEqual(cmd_ok["stdout"], "real-step")
-        with self.assertRaises(RuntimeError):
-            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fail", "command": "false"}))
-        queued = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fn-step", "app_name": "wf-app", "function_name": "run"}))
-        self.assertEqual(queued["status"], "QUEUED")
-        dag_res = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "dag-step", "payload": {"k": 1}}))
-        self.assertEqual(dag_res["status"], "COMPLETED")
-        Database.kv_set("temporal_workflows", "wf-1", {"org_id": "default-org"}, "default-org")
-        with self.assertRaises(RuntimeError):
-            asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address=""))
-        with self.assertRaises(RuntimeError):
-            asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", address=""))
-
-        with patch.object(TemporalWorkflowAdapter, "is_temporal_available", return_value=False):
-            with self.assertRaises(RuntimeError):
-                asyncio.run(TemporalWorkflowAdapter.create_temporal_worker())
-
-        fake_temporal = types.ModuleType("temporalio")
-        fake_act = types.ModuleType("temporalio.activity")
-        fake_wf = types.ModuleType("temporalio.workflow")
-        fake_client = types.ModuleType("temporalio.client")
-        fake_worker = types.ModuleType("temporalio.worker")
-        fake_act.defn = lambda **kw: (lambda fn: fn)
-        fake_wf.defn = lambda **kw: (lambda cls: cls)
-        fake_wf.run = lambda fn: fn
-
-        class _FakeHandle:
-            async def describe(self):
-                return types.SimpleNamespace(status="RUNNING")
-
-            async def cancel(self):
-                return None
-
-        class _FakeClient:
-            @staticmethod
-            async def connect(*a, **kw):
-                return _FakeClient()
-
-            def get_workflow_handle(self, wf_id):
-                return _FakeHandle()
-
-        class _FakeWorker:
-            def __init__(self, client, **kw):
-                self.task_queue = kw["task_queue"]
-                self.workflows = kw["workflows"]
-                self.activities = kw["activities"]
-
-        fake_client.Client = _FakeClient
-        fake_worker.Worker = _FakeWorker
-        with patch.object(TemporalWorkflowAdapter, "is_temporal_available", return_value=True), patch.dict(
-            sys.modules,
-            {
-                "temporalio": fake_temporal,
-                "temporalio.activity": fake_act,
-                "temporalio.workflow": fake_wf,
-                "temporalio.client": fake_client,
-                "temporalio.worker": fake_worker,
-            },
-        ):
-            w = asyncio.run(TemporalWorkflowAdapter.create_temporal_worker(task_queue="q-test"))
-            self.assertEqual(w.task_queue, "q-test")
-            act_res = asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
-            self.assertEqual(act_res["stdout"], "ok")
-            from control_plane.database import Database
-            Database.kv_set("temporal_workflows", "wf-1", {"org_id": "org-tmp-a"}, "org-tmp-a")
-            with self.assertRaises(PermissionError):
-                asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", org_id="org-tmp-b", address="127.0.0.1:7233"))
-            with self.assertRaises(PermissionError):
-                asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", org_id="org-tmp-b", address="127.0.0.1:7233"))
-            st_res = asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", org_id="org-tmp-a", address="127.0.0.1:7233"))
-            self.assertIn("RUNNING", st_res["status"])
-            c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", org_id="org-tmp-a", address="127.0.0.1:7233"))
-            self.assertEqual(c_res["status"], "CANCEL_REQUESTED")
 
 
 if __name__ == "__main__":
