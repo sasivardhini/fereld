@@ -448,6 +448,30 @@ class Phase291314GateTests(unittest.TestCase):
             )
             self.assertEqual(wh_dep["status"], "ACTIVE")
 
+        # Distributed per-app deployment lock must reject concurrent deploy on another replica
+        from control_plane.ha_coordinator import HACoordinator
+        HACoordinator.try_acquire_or_renew_lease(f"app_deploy:{app_git['app_id']}", holder_id="other-replica", ttl_seconds=60.0)
+        try:
+            with self.assertRaises(RuntimeError):
+                HostingPlatform.deploy_app(
+                    app_git["app_id"], "org-audit", "c-lock", "api:v9", image_digest="sha256:999", deploy_runner=lambda _c: True
+                )
+        finally:
+            HACoordinator.release_lease(f"app_deploy:{app_git['app_id']}", holder_id="other-replica")
+
+        # Process queued webhook deployment jobs end-to-end via HostingPlatform.process_pending_webhook_deployments
+        trig2 = HostingPlatform.trigger_webhook_deployments(
+            "push",
+            {"ref": "refs/heads/main", "after": sha1, "repository": {"html_url": str(repo_dir)}},
+        )
+        self.assertEqual(len(trig2), 1)
+        with (
+            patch.object(HostingPlatform, "resolve_oci_image_digest", return_value="sha256:whproc123"),
+            patch("control_plane.build_runner.run_build_if_available", return_value={"status": "SUCCEEDED"}),
+        ):
+            done_cnt = HostingPlatform.process_pending_webhook_deployments(limit=5, deploy_runner=lambda _c: True)
+            self.assertEqual(done_cnt, 1)
+
         # Build failure MUST abort webhook deployment (never deploy stale image)
         with patch("control_plane.build_runner.run_build_if_available", return_value={"status": "FAILED", "stderr": "syntax error"}):
             with self.assertRaises(RuntimeError):
@@ -518,6 +542,21 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(r1["holder_id"], "proc-a")
         self.assertEqual(r2["holder_id"], "proc-a")
 
+        # Reroute messages addressed to a dead replica once worker reconnects to a live replica
+        from control_plane.db_backend import db_transaction
+        with db_transaction(immediate=True) as (_conn, cur):
+            cur.execute(
+                """
+                INSERT INTO workers_state (worker_id, hostname, region, status, connected_at, last_heartbeat, control_plane_node_id)
+                VALUES ('w-reroute', 'h-rr', 'local', 'ONLINE', ?, ?, 'node-live')
+                ON CONFLICT (worker_id) DO UPDATE SET status = 'ONLINE', control_plane_node_id = 'node-live'
+                """,
+                (time.time(), time.time()),
+            )
+        HACoordinator.enqueue_replica_message("node-dead", "w-reroute", {"cmd": "PING"})
+        self.assertEqual(HACoordinator.reroute_dead_replica_messages(), 1)
+        self.assertEqual(len(HACoordinator.fetch_pending_replica_messages("node-live")), 1)
+
         # Multi-replica startup recovery must NOT hijack tasks with active unexpired leases
         from control_plane.durable_scheduler import DurableScheduler
         DurableScheduler.enqueue_task({
@@ -571,13 +610,15 @@ class Phase291314GateTests(unittest.TestCase):
             })
             self.assertEqual(st_unk, 404)
 
-            # Valid server-created binding credit
+            # Valid server-created binding credit (with payment_intent_id recorded)
             evt = {
                 "id": "evt_100",
                 "type": "checkout.session.completed",
                 "data": {
                     "object": {
                         "id": binding["binding_id"],
+                        "payment_intent": "pi_test_100",
+                        "charge": "ch_test_100",
                         "payment_status": "paid",
                         "currency": "usd",
                         "amount_total": 2500,
@@ -600,11 +641,11 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertEqual(json.loads(body3.decode())["status"], "ALREADY_SETTLED")
             self.assertEqual(json.loads(body3.decode())["wallet"]["balance_cents"], 2500)
 
-            # Cumulative refund: first $10 (1000 cents), then cumulative $15 (1500 cents -> only $5 incremental deduction!)
+            # Cumulative refund via payment_intent (without binding_id): first $10, then cumulative $15
             st_r1, body_r1 = _post_stripe({
                 "id": "evt_ref_1",
                 "type": "charge.refunded",
-                "data": {"object": {"id": binding["binding_id"], "currency": "usd", "amount_refunded": 1000}},
+                "data": {"object": {"id": "ch_test_100", "payment_intent": "pi_test_100", "currency": "usd", "amount_refunded": 1000}},
             })
             self.assertEqual(st_r1, 200)
             self.assertEqual(json.loads(body_r1.decode())["wallet"]["balance_cents"], 1500)
@@ -612,7 +653,7 @@ class Phase291314GateTests(unittest.TestCase):
             st_r2, body_r2 = _post_stripe({
                 "id": "evt_ref_2",
                 "type": "charge.refunded",
-                "data": {"object": {"id": binding["binding_id"], "currency": "usd", "amount_refunded": 1500}},
+                "data": {"object": {"id": "ch_test_100", "payment_intent": "pi_test_100", "currency": "usd", "amount_refunded": 1500}},
             })
             self.assertEqual(st_r2, 200)
             self.assertEqual(json.loads(body_r2.decode())["wallet"]["balance_cents"], 1000)

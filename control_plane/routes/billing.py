@@ -228,11 +228,15 @@ async def stripe_webhook(request: Request):
     event_type = str(body.get("type") or "").strip()
     obj = (body.get("data") or {}).get("object") or {}
     binding_id = str(obj.get("id") or (obj.get("metadata") or {}).get("binding_id") or "").strip()
+    payment_intent_id = str(obj.get("payment_intent") or "").strip() or None
+    charge_id = str(obj.get("charge") or (obj.get("id") if str(obj.get("id", "")).startswith("ch_") else "") or "").strip() or None
+    if binding_id.startswith("ch_") or binding_id.startswith("dp_"):
+        binding_id = str((obj.get("metadata") or {}).get("binding_id") or "").strip()
 
     if not event_id:
         raise HTTPException(status_code=400, detail="Missing Stripe event id")
-    if not binding_id:
-        raise HTTPException(status_code=400, detail="Missing server-created payment binding id")
+    if not binding_id and not payment_intent_id and not charge_id:
+        raise HTTPException(status_code=400, detail="Missing server-created payment binding / payment_intent / charge id")
 
     currency = str(obj.get("currency") or "").lower()
     if event_type == "checkout.session.completed":
@@ -242,7 +246,15 @@ async def stripe_webhook(request: Request):
         if amount_cents <= 0:
             raise HTTPException(status_code=400, detail="Invalid non-positive amount_total")
         try:
-            res = Database.reconcile_stripe_payment(event_id, event_type, binding_id, amount_cents, currency)
+            res = Database.reconcile_stripe_payment(
+                event_id,
+                event_type,
+                binding_id,
+                amount_cents,
+                currency,
+                payment_intent_id=payment_intent_id,
+                charge_id=charge_id,
+            )
             return {**res, "event_id": event_id}
         except KeyError as e:
             raise HTTPException(status_code=404, detail=str(e))
@@ -261,6 +273,8 @@ async def stripe_webhook(request: Request):
                 int(obj.get("amount") or refunded_total_cents),
                 currency or "usd",
                 refunded_total_cents=refunded_total_cents,
+                payment_intent_id=payment_intent_id,
+                charge_id=charge_id,
             )
             return {**res, "event_id": event_id}
         except KeyError as e:
