@@ -2005,15 +2005,16 @@ class Database:
         now = time.time()
         idem_key = f"stripe:{event_id}"
         with db_transaction(immediate=True) as (conn, cur):
+            lock_suffix = " FOR UPDATE" if conn.is_postgres else ""
             binding = None
             if binding_id:
-                cur.execute("SELECT * FROM payment_bindings WHERE binding_id = ?", (binding_id,))
+                cur.execute(f"SELECT * FROM payment_bindings WHERE binding_id = ?{lock_suffix}", (binding_id,))
                 binding = cur.fetchone()
             if not binding and payment_intent_id:
-                cur.execute("SELECT * FROM payment_bindings WHERE payment_intent_id = ?", (payment_intent_id,))
+                cur.execute(f"SELECT * FROM payment_bindings WHERE payment_intent_id = ?{lock_suffix}", (payment_intent_id,))
                 binding = cur.fetchone()
             if not binding and charge_id:
-                cur.execute("SELECT * FROM payment_bindings WHERE charge_id = ?", (charge_id,))
+                cur.execute(f"SELECT * FROM payment_bindings WHERE charge_id = ?{lock_suffix}", (charge_id,))
                 binding = cur.fetchone()
             if not binding:
                 raise KeyError(f"Server-created payment binding not found (binding={binding_id}, pi={payment_intent_id}, ch={charge_id})")
@@ -2081,28 +2082,29 @@ class Database:
                 )
                 if delta_cents > 0 and not cur.fetchone():
                     cur.execute(
-                        "UPDATE payment_bindings SET refunded_cents = ?, status = 'REFUNDED' WHERE binding_id = ?",
-                        (already_refunded + delta_cents, resolved_binding_id),
+                        "UPDATE payment_bindings SET refunded_cents = ?, status = 'REFUNDED' WHERE binding_id = ? AND refunded_cents = ?",
+                        (already_refunded + delta_cents, resolved_binding_id, already_refunded),
                     )
-                    cur.execute(
-                        """
-                        UPDATE billing_wallets
-                        SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                            balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
-                            updated_at = ?
-                        WHERE org_id = ?
-                        """,
-                        (delta_cents, delta_cents, delta_cents, delta_cents, now, org_id),
-                    )
-                    kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
-                    cur.execute(
-                        """
-                        INSERT INTO billing_transactions
-                            (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(delta_cents / 100.0), -delta_cents, kind, f"Stripe {event_type} {event_id}", idem_key, now),
-                    )
+                    if cur.rowcount == 1:
+                        cur.execute(
+                            """
+                            UPDATE billing_wallets
+                            SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
+                                balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                                updated_at = ?
+                            WHERE org_id = ?
+                            """,
+                            (delta_cents, delta_cents, delta_cents, delta_cents, now, org_id),
+                        )
+                        kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
+                        cur.execute(
+                            """
+                            INSERT INTO billing_transactions
+                                (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(delta_cents / 100.0), -delta_cents, kind, f"Stripe {event_type} {event_id}", idem_key, now),
+                        )
                 cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
                 return {"status": "RECONCILED_REFUND", "delta_cents": delta_cents, "org_id": org_id, "wallet": dict(cur.fetchone())}
 
