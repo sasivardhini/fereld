@@ -18,8 +18,11 @@ import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
+import tempfile
 import time
+import urllib.request
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
@@ -139,17 +142,78 @@ class HostingPlatform:
         raise ValueError(f"Cannot resolve real OCI digest for '{image_tag}': {res_id.stderr.strip() or 'image not found'}")
 
     @staticmethod
-    def _run_docker_container(container_name: str, image_ref: str, port: int, env_vars: Optional[Dict[str, str]] = None) -> bool:
+    def _run_docker_container(
+        container_name: str,
+        image_ref: str,
+        port: int,
+        env_vars: Optional[Dict[str, str]] = None,
+        volume_mount: Optional[str] = None,
+        command_args: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         docker_bin = shutil.which("docker")
         if not docker_bin:
-            return False
-        subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, check=False, timeout=15)
+            return {"ok": False, "host_port": None}
         cmd = [docker_bin, "run", "-d", "--name", container_name, "-p", f"127.0.0.1::{port}"]
+        if volume_mount:
+            cmd.extend(["-v", volume_mount])
         for k, v in (env_vars or {}).items():
             cmd.extend(["-e", f"{k}={v}"])
         cmd.append(image_ref)
+        if command_args:
+            cmd.extend(command_args)
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
-        return proc.returncode == 0
+        if proc.returncode != 0:
+            return {"ok": False, "host_port": None}
+        port_proc = subprocess.run([docker_bin, "port", container_name, str(port)], capture_output=True, text=True, check=False, timeout=10)
+        host_port: Optional[int] = None
+        if port_proc.returncode == 0:
+            last_line = (port_proc.stdout or "").strip().splitlines()[-1] if (port_proc.stdout or "").strip() else ""
+            if ":" in last_line:
+                try:
+                    host_port = int(last_line.rsplit(":", 1)[1].strip())
+                except ValueError:
+                    host_port = None
+        return {"ok": True, "host_port": host_port}
+
+    @staticmethod
+    def _verify_container_health(host_port: Optional[int], healthcheck_path: str = "/health", timeout: float = 10.0) -> bool:
+        if not host_port:
+            return False
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                if healthcheck_path:
+                    req = urllib.request.Request(f"http://127.0.0.1:{host_port}{healthcheck_path}", method="GET")
+                    with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        if 200 <= resp.status < 400:
+                            return True
+                else:
+                    with socket.create_connection(("127.0.0.1", host_port), timeout=2.0):
+                        return True
+            except Exception:
+                time.sleep(0.25)
+        return False
+
+    @staticmethod
+    def _retire_other_app_containers(app_id: str, keep_container_name: str) -> None:
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return
+        prefix = f"openmodal-app-{app_id}-"
+        ps = subprocess.run([docker_bin, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=False, timeout=10)
+        if ps.returncode != 0:
+            return
+        for name in (ps.stdout or "").splitlines():
+            cname = name.strip()
+            if cname.startswith(prefix) and cname != keep_container_name:
+                subprocess.run([docker_bin, "rm", "-f", cname], capture_output=True, check=False, timeout=10)
+
+    @staticmethod
+    def _immutable_image_ref(image_tag: str, digest: str) -> str:
+        if digest.startswith("sha256:"):
+            repo = image_tag.split("@", 1)[0].split(":", 1)[0]
+            return f"{repo}@{digest}" if repo else digest
+        return image_tag
 
     @classmethod
     def deploy_app(
@@ -166,8 +230,9 @@ class HostingPlatform:
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
         """
-        Records an immutable image-digest deployment, executes container deployment when runtime
-        is enabled or `deploy_runner` is supplied, and atomically promotes it only if healthy.
+        Records an immutable image-digest deployment, launches the replacement container alongside
+        the existing container, verifies healthcheck before cutting over, and fails closed if no
+        runtime execution is available.
         """
         dep_id = f"dep_{uuid.uuid4().hex[:10]}"
         digest = image_digest or cls.resolve_oci_image_digest(image_tag)
@@ -192,20 +257,42 @@ class HostingPlatform:
             )
 
         runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
-        launched = True
+        candidate_name = f"openmodal-app-{app_id}-{dep_id}"
+        launched = False
+        healthy = False
+
         if deploy_runner is not None:
             launched = bool(deploy_runner({"app": app, "deployment_id": dep_id, "image_tag": image_tag, "image_digest": digest}))
+            healthy = launched and (True if healthcheck_fn is None else bool(healthcheck_fn()))
         elif runtime_mode == "docker":
             env_vars = cls.get_environment_variables(app["env_id"], org_id)
-            image_ref = f"{image_tag}@{digest}" if "@" not in image_tag and digest.startswith("sha256:") else image_tag
-            launched = cls._run_docker_container(f"openmodal-app-{app_id}", image_ref, int(app.get("port") or 8080), env_vars)
+            image_ref = cls._immutable_image_ref(image_tag, digest)
+            run_res = cls._run_docker_container(candidate_name, image_ref, int(app.get("port") or 8080), env_vars)
+            launched = bool(run_res.get("ok"))
+            if launched:
+                healthy = bool(healthcheck_fn()) if healthcheck_fn is not None else cls._verify_container_health(
+                    run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
+                )
+                if healthy:
+                    cls._retire_other_app_containers(app_id, candidate_name)
+                else:
+                    docker_bin = shutil.which("docker")
+                    if docker_bin:
+                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+        else:
+            launched = False
+            healthy = False
 
-        healthy = launched and (True if healthcheck_fn is None else bool(healthcheck_fn()))
         done_ts = time.time()
 
         with db_transaction(immediate=True) as (conn, cur):
             if not healthy:
-                reason = "Container launch failed" if not launched else "Healthcheck failed; active deployment preserved"
+                if not launched and deploy_runner is None and runtime_mode != "docker":
+                    reason = "Runtime unavailable: configure OPENMODAL_HOSTING_RUNTIME=docker or supply deploy_runner"
+                elif not launched:
+                    reason = "Container launch failed; active deployment preserved"
+                else:
+                    reason = "Healthcheck failed; active deployment preserved"
                 cur.execute(
                     "UPDATE app_deployments SET status = 'FAILED', build_logs = ?, completed_at = ? WHERE deployment_id = ?",
                     (reason, done_ts, dep_id),
@@ -234,9 +321,10 @@ class HostingPlatform:
         app_id: str,
         org_id: str,
         target_deployment_id: str,
+        healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
-        """Atomically rolls back a hosted app to a previously verified immutable image digest and redeploys it."""
+        """Atomically rolls back a hosted app to a previously verified immutable OCI image digest and verifies health."""
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
@@ -250,8 +338,11 @@ class HostingPlatform:
             cur.execute("SELECT * FROM hosted_apps WHERE app_id = ? AND org_id = ?", (app_id, org_id))
             app = dict(cur.fetchone())
 
+        rb_id = f"dep_{uuid.uuid4().hex[:10]}"
+        candidate_name = f"openmodal-app-{app_id}-{rb_id}"
         runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
-        redeployed = True
+        redeployed = False
+
         if deploy_runner is not None:
             redeployed = bool(
                 deploy_runner({
@@ -262,20 +353,27 @@ class HostingPlatform:
                     "rollback": True,
                 })
             )
+            if redeployed and healthcheck_fn is not None:
+                redeployed = bool(healthcheck_fn())
         elif runtime_mode == "docker":
             env_vars = cls.get_environment_variables(app["env_id"], org_id)
-            redeployed = cls._run_docker_container(
-                f"openmodal-app-{app_id}",
-                target["image_tag"],
-                int(app.get("port") or 8080),
-                env_vars,
-            )
+            immutable_ref = cls._immutable_image_ref(target["image_tag"], target["image_digest"])
+            run_res = cls._run_docker_container(candidate_name, immutable_ref, int(app.get("port") or 8080), env_vars)
+            if run_res.get("ok"):
+                redeployed = bool(healthcheck_fn()) if healthcheck_fn is not None else cls._verify_container_health(
+                    run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
+                )
+                if redeployed:
+                    cls._retire_other_app_containers(app_id, candidate_name)
+                else:
+                    docker_bin = shutil.which("docker")
+                    if docker_bin:
+                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
 
         if not redeployed:
             raise RuntimeError(f"Rollback container redeployment failed for {app_id} -> {target['image_digest']}")
 
         with db_transaction(immediate=True) as (conn, cur):
-            rb_id = f"dep_{uuid.uuid4().hex[:10]}"
             cur.execute(
                 """
                 INSERT INTO app_deployments (
@@ -401,11 +499,38 @@ class HostingPlatform:
         now = time.time()
 
         runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        svc_type = template_type.lower()
+        svc_env: Dict[str, str] = {}
+        svc_cmd: Optional[List[str]] = None
+        vol_target = "/data"
+        if svc_type == "postgres":
+            svc_env = {"POSTGRES_USER": "openmodal", "POSTGRES_PASSWORD": pwd, "POSTGRES_DB": name}
+            vol_target = "/var/lib/postgresql/data"
+        elif svc_type == "mysql":
+            svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name}
+            vol_target = "/var/lib/mysql"
+        elif svc_type == "mongodb":
+            svc_env = {"MONGO_INITDB_ROOT_USERNAME": "openmodal", "MONGO_INITDB_ROOT_PASSWORD": pwd}
+            vol_target = "/data/db"
+        elif svc_type == "minio":
+            svc_env = {"MINIO_ROOT_USER": "openmodal", "MINIO_ROOT_PASSWORD": pwd}
+            svc_cmd = ["server", "/data"]
+        elif svc_type == "redis":
+            svc_cmd = ["redis-server", "--requirepass", pwd]
+
         if launch_runner is not None:
-            ok = bool(launch_runner({"service_id": sid, "image": tpl["image"], "port": tpl["port"], "name": name}))
+            ok = bool(launch_runner({"service_id": sid, "image": tpl["image"], "port": tpl["port"], "name": name, "env": svc_env}))
             status = "RUNNING" if ok else "FAILED"
         elif runtime_mode == "docker":
-            ok = cls._run_docker_container(f"openmodal-svc-{sid}", tpl["image"], int(tpl["port"]))
+            run_res = cls._run_docker_container(
+                f"openmodal-svc-{sid}",
+                tpl["image"],
+                int(tpl["port"]),
+                env_vars=svc_env,
+                volume_mount=f"openmodal-svc-{sid}-data:{vol_target}",
+                command_args=svc_cmd,
+            )
+            ok = bool(run_res.get("ok")) and cls._verify_container_health(run_res.get("host_port"), healthcheck_path="", timeout=10.0)
             status = "RUNNING" if ok else "FAILED"
         else:
             status = "PENDING_PROVISION"
@@ -431,6 +556,52 @@ class HostingPlatform:
             "internal_host": internal_host,
             "status": status,
         }
+
+    @classmethod
+    def execute_webhook_deploy_task(cls, payload: Dict[str, Any], org_id: str, deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Dict[str, Any]:
+        """Executes a durable webhook deployment job by cloning, building, and deploying the app."""
+        from .build_runner import run_build_if_available
+
+        app_id = payload["app_id"]
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM hosted_apps WHERE app_id = ? AND org_id = ?", (app_id, org_id))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Hosted app '{app_id}' not found for webhook deployment")
+            app = dict(row)
+        finally:
+            cur.close()
+            conn.close()
+
+        commit_sha = str(payload.get("commit_sha") or "HEAD")
+        branch = str(payload.get("branch") or app.get("git_branch") or "main")
+        image_tag = f"openmodal/{app['name']}:{commit_sha[:12]}"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            if app.get("git_url"):
+                subprocess.run(
+                    ["git", "clone", "--depth", "1", "--branch", branch, app["git_url"], tmpdir],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=60,
+                )
+            run_build_if_available(
+                repo_dir=tmpdir,
+                image_tag=image_tag,
+                build_type=app.get("build_type") or "dockerfile",
+            )
+        return cls.deploy_app(
+            app_id=app_id,
+            org_id=org_id,
+            commit_sha=commit_sha,
+            image_tag=image_tag,
+            branch=branch,
+            is_preview=bool(payload.get("pr_number")),
+            pr_number=payload.get("pr_number"),
+            deploy_runner=deploy_runner,
+        )
 
     @staticmethod
     def attach_volume(app_id: str, org_id: str, name: str, mount_path: str, size_mb: int = 1024) -> Dict[str, Any]:

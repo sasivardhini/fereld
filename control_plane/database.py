@@ -351,12 +351,14 @@ class Database:
         conn.close()
 
     @staticmethod
-    def prepare_startup_recovery() -> dict:
+    def prepare_startup_recovery(respect_active_leases: bool = True) -> dict:
         """
         Explicit control-plane restart recovery:
         - Preserves QUEUED tasks (with persisted payload_b64) so they are re-enqueued once workers join.
-        - Re-queues interrupted RUNNING tasks that still have recovery budget AND persisted payload_b64
-          (at-least-once semantics, bounded by max_worker_recoveries).
+        - Respects active unexpired worker leases (`lease_expires_at > now`) so starting a second replica
+          NEVER hijacks or requeues tasks legitimately running on another replica.
+        - Re-queues interrupted RUNNING tasks without an active unexpired lease that still have recovery budget
+          AND persisted payload_b64.
         - Marks exhausted or unrecoverable RUNNING/QUEUED tasks (missing payload_b64) as FAILED explicitly.
         """
         conn = get_db()
@@ -366,8 +368,15 @@ class Database:
         rows = cursor.fetchall()
         requeued = 0
         failed = 0
+        skipped_active_leases = 0
         for r in rows:
             t = Database._hydrate_task_row(r)
+            if t["status"] == "RUNNING" and respect_active_leases:
+                lease_exp = t.get("lease_expires_at")
+                if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
+                    skipped_active_leases += 1
+                    continue
+
             has_payload = bool(t.get("payload_b64"))
             if not has_payload:
                 cursor.execute(
@@ -386,30 +395,31 @@ class Database:
             max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
             if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
                 cursor.execute(
-                    "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, started_at = NULL, "
-                    "worker_recovery_count = ?, attempt_count = ?, "
+                    "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                    "started_at = NULL, worker_recovery_count = ?, attempt_count = ?, "
                     "error = NULL WHERE task_id = ?",
                     (rec_count + 1, int(t.get("attempt_count") or 1) + 1, t["task_id"]),
                 )
                 requeued += 1
             else:
                 cursor.execute(
-                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, completed_at = ?, "
-                    "error = ? WHERE task_id = ?",
+                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                    "completed_at = ?, error = ? WHERE task_id = ?",
                     (now, ("Control plane restarted during a non-resumable WebSocket invocation" if (t.get("invocation") or {}).get("mode") == "asgi_ws" else f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})"), t["task_id"]),
                 )
                 failed += 1
 
-        cursor.execute(
-            """
-            UPDATE workflows
-            SET status = 'INTERRUPTED'
-            WHERE status = 'RUNNING'
-            """
-        )
+        if skipped_active_leases == 0:
+            cursor.execute(
+                """
+                UPDATE workflows
+                SET status = 'INTERRUPTED'
+                WHERE status = 'RUNNING'
+                """
+            )
         conn.commit()
         conn.close()
-        return {"requeued": requeued, "failed": failed}
+        return {"requeued": requeued, "failed": failed, "skipped_active_leases": skipped_active_leases}
 
     @staticmethod
     def mark_orphaned_tasks_failed(reason: str = "Control plane restarted before task completed") -> int:
@@ -1959,4 +1969,116 @@ class Database:
         conn.commit()
         conn.close()
         return changed
+
+    @staticmethod
+    def create_payment_binding(org_id: str, amount_usd: float, currency: str = "usd", binding_id: Optional[str] = None) -> dict:
+        import uuid
+        cents = Database._usd_to_cents(amount_usd)
+        if cents <= 0:
+            raise ValueError("Payment binding amount must be positive")
+        bid = binding_id or f"cs_srv_{uuid.uuid4().hex[:16]}"
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
+            cur.execute(
+                """
+                INSERT INTO payment_bindings (binding_id, org_id, amount_cents, currency, status, refunded_cents, created_at)
+                VALUES (?, ?, ?, ?, 'PENDING', 0, ?)
+                """,
+                (bid, org_id, cents, currency.lower().strip(), now),
+            )
+            cur.execute("SELECT * FROM payment_bindings WHERE binding_id = ?", (bid,))
+            return dict(cur.fetchone())
+
+    @staticmethod
+    def reconcile_stripe_payment(
+        event_id: str,
+        event_type: str,
+        binding_id: str,
+        amount_cents: int,
+        currency: str,
+        refunded_total_cents: int = 0,
+    ) -> dict:
+        import uuid
+        now = time.time()
+        idem_key = f"stripe:{event_id}"
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT * FROM payment_bindings WHERE binding_id = ?", (binding_id,))
+            binding = cur.fetchone()
+            if not binding:
+                raise KeyError(f"Server-created payment binding '{binding_id}' not found")
+            org_id = binding["org_id"]
+            if str(binding["currency"]).lower() != currency.lower():
+                raise ValueError("Currency mismatch against server-created payment binding")
+
+            if event_type == "checkout.session.completed":
+                if int(binding["amount_cents"]) != int(amount_cents):
+                    raise ValueError("Amount mismatch against server-created payment binding")
+                cur.execute(
+                    "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
+                    (org_id, idem_key),
+                )
+                if not cur.fetchone():
+                    cur.execute(
+                        "UPDATE payment_bindings SET status = 'SETTLED', settled_at = ? WHERE binding_id = ?",
+                        (now, binding_id),
+                    )
+                    Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
+                    cur.execute(
+                        """
+                        UPDATE billing_wallets
+                        SET balance_cents = balance_cents + ?,
+                            balance_usd = (balance_cents + ?) / 100.0,
+                            updated_at = ?
+                        WHERE org_id = ?
+                        """,
+                        (amount_cents, amount_cents, now, org_id),
+                    )
+                    cur.execute(
+                        """
+                        INSERT INTO billing_transactions
+                            (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
+                        VALUES (?, ?, ?, ?, 'CREDIT', ?, ?, ?)
+                        """,
+                        (f"tx_{uuid.uuid4().hex[:12]}", org_id, amount_cents / 100.0, amount_cents, f"Stripe {event_id}", idem_key, now),
+                    )
+                cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+                return {"status": "RECONCILED_CREDIT", "org_id": org_id, "wallet": dict(cur.fetchone())}
+
+            if event_type in ("charge.refunded", "charge.dispute.created"):
+                already_refunded = int(binding["refunded_cents"] or 0)
+                capped_total = min(int(refunded_total_cents), int(binding["amount_cents"]))
+                delta_cents = max(0, capped_total - already_refunded)
+                cur.execute(
+                    "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
+                    (org_id, idem_key),
+                )
+                if delta_cents > 0 and not cur.fetchone():
+                    cur.execute(
+                        "UPDATE payment_bindings SET refunded_cents = ?, status = 'REFUNDED' WHERE binding_id = ?",
+                        (already_refunded + delta_cents, binding_id),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE billing_wallets
+                        SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
+                            balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                            updated_at = ?
+                        WHERE org_id = ?
+                        """,
+                        (delta_cents, delta_cents, delta_cents, delta_cents, now, org_id),
+                    )
+                    kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
+                    cur.execute(
+                        """
+                        INSERT INTO billing_transactions
+                            (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(delta_cents / 100.0), -delta_cents, kind, f"Stripe {event_type} {event_id}", idem_key, now),
+                    )
+                cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
+                return {"status": "RECONCILED_REFUND", "delta_cents": delta_cents, "org_id": org_id, "wallet": dict(cur.fetchone())}
+
+            return {"status": "IGNORED_EVENT", "org_id": org_id}
 
