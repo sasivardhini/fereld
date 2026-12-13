@@ -152,6 +152,20 @@ async def list_service_templates(auth: dict = Depends(require_role("read_only"))
     return {"templates": SERVICE_TEMPLATES}
 
 
+@router.get("/apps/{app_id}/deployments")
+async def list_app_deployments(app_id: str, auth: dict = Depends(require_role("read_only"))):
+    from contextlib import closing
+    from ..db_backend import get_db
+
+    org_id = auth.get("org_id", "default-org")
+    with closing(get_db()) as conn:
+        rows = conn.execute(
+            "SELECT deployment_id, app_id, commit_sha, branch, image_tag, status, build_logs, created_at FROM app_deployments WHERE app_id = ? AND org_id = ? ORDER BY created_at DESC LIMIT 20",
+            (app_id, org_id),
+        ).fetchall()
+        return {"app_id": app_id, "deployments": [dict(r) for r in rows]}
+
+
 @router.post("/services")
 async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(require_role("member"))):
     try:
