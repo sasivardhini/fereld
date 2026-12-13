@@ -78,6 +78,24 @@ async def get_inference_engines(auth: dict = Depends(require_role("read_only")))
     return {"engines": InferenceEngineAdapter.probe_engines()}
 
 
+@router.post("/v1/inference/chat/completions")
+async def forward_inference_chat(payload: dict, auth: dict = Depends(require_role("member"))):
+    import asyncio
+    try:
+        engine = str(payload.get("engine") or "vllm")
+        body = {k: v for k, v in payload.items() if k != "engine"}
+        return await asyncio.to_thread(
+            InferenceEngineAdapter.forward_chat_completion,
+            org_id=auth.get("org_id", "default-org"),
+            engine=engine,
+            request_body=body,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
 @router.post("/v1/agents/workspaces")
 async def create_workspace(req: WorkspaceCreateReq, auth: dict = Depends(verify_api_key)):
     return AgentPlatform.create_workspace(auth.get("org_id", "default-org"), req.sandbox_id, req.ttl_seconds)

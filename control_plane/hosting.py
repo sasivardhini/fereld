@@ -901,18 +901,35 @@ class HostingPlatform:
         image_tag = f"openmodal/{app['name']}:{tag_ref}"
         with tempfile.TemporaryDirectory() as tmpdir:
             if app.get("git_url"):
+                from .database import Database
+
+                git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+                git_extra_cfg: List[str] = []
+                creds = Database.get_secret("git-credentials", org_id) or {}
+                http_tok = str(creds.get("token") or os.getenv("OPENMODAL_GIT_HTTP_TOKEN", "")).strip()
+                ssh_key_path = str(creds.get("ssh_key_path") or os.getenv("OPENMODAL_GIT_SSH_KEY_PATH", "")).strip()
+                if http_tok and str(app["git_url"]).startswith("http"):
+                    git_extra_cfg = ["-c", f"http.extraHeader=Authorization: Bearer {http_tok}"]
+                if ssh_key_path and os.path.exists(ssh_key_path):
+                    git_env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+                def _redact_git(text: str) -> str:
+                    return text.replace(http_tok, "[REDACTED]") if http_tok else text
+
                 clone_proc = subprocess.run(
-                    ["git", "clone", "--no-checkout", app["git_url"], tmpdir],
+                    ["git", *git_extra_cfg, "clone", "--no-checkout", app["git_url"], tmpdir],
+                    env=git_env,
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=60,
                 )
                 if clone_proc.returncode != 0:
-                    raise RuntimeError(f"Git clone failed for {app['git_url']}: {clone_proc.stderr.strip()}")
+                    raise RuntimeError(f"Git clone failed for {app['git_url']}: {_redact_git(clone_proc.stderr.strip())}")
                 target_ref = commit_sha if commit_sha and commit_sha != "HEAD" else branch
                 co_proc = subprocess.run(
                     ["git", "-C", tmpdir, "checkout", "--detach", target_ref],
+                    env=git_env,
                     capture_output=True,
                     text=True,
                     check=False,
@@ -920,14 +937,15 @@ class HostingPlatform:
                 )
                 if co_proc.returncode != 0:
                     fetch_proc = subprocess.run(
-                        ["git", "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                        ["git", *git_extra_cfg, "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                        env=git_env,
                         capture_output=True,
                         text=True,
                         check=False,
                         timeout=60,
                     )
                     if fetch_proc.returncode != 0:
-                        raise RuntimeError(f"Git fetch failed for {target_ref}: {fetch_proc.stderr.strip()}")
+                        raise RuntimeError(f"Git fetch failed for {target_ref}: {_redact_git(fetch_proc.stderr.strip())}")
                     co2 = subprocess.run(
                         ["git", "-C", tmpdir, "checkout", "--detach", "FETCH_HEAD"],
                         capture_output=True,
