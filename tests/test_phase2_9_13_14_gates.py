@@ -1901,6 +1901,159 @@ class Phase291314GateTests(unittest.TestCase):
             finally:
                 c2.close()
 
+    def test_live_observability_prometheus_metrics_and_jaeger_otlp(self):
+        import asyncio
+        import json
+        import shutil
+        import subprocess
+        import urllib.request
+        import uuid
+        from control_plane.observability import export_otlp_span
+        from control_plane.routes.metrics import get_prometheus_metrics
+
+        # 1. Verify Prometheus exposition format from /metrics route
+        resp = asyncio.run(get_prometheus_metrics())
+        body = resp.body.decode("utf-8")
+        self.assertIn("# TYPE ", body)
+
+        # 2. Verify live OTLP trace ingestion into Jaeger v2 (jaegertracing/jaeger:2.23.0)
+        if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+            self.skipTest("Docker unavailable")
+        if subprocess.run(["docker", "image", "inspect", "jaegertracing/jaeger:2.23.0"], capture_output=True).returncode != 0:
+            self.skipTest("jaegertracing/jaeger:2.23.0 image not cached locally")
+
+        jname = f"openmodal-jaeger-e2e-{uuid.uuid4().hex[:8]}"
+        prev_np = os.environ.get("no_proxy")
+        os.environ["no_proxy"] = "127.0.0.1,localhost"
+        try:
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "--name",
+                    jname,
+                    "-p",
+                    "127.0.0.1::4318",
+                    "-p",
+                    "127.0.0.1::16686",
+                    "jaegertracing/jaeger:2.23.0",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=20,
+            )
+            p_otlp = int(
+                subprocess.run(["docker", "port", jname, "4318/tcp"], check=True, capture_output=True, text=True)
+                .stdout.strip()
+                .splitlines()[0]
+                .rsplit(":", 1)[1]
+            )
+            p_query = int(
+                subprocess.run(["docker", "port", jname, "16686/tcp"], check=True, capture_output=True, text=True)
+                .stdout.strip()
+                .splitlines()[0]
+                .rsplit(":", 1)[1]
+            )
+
+            trace_id = uuid.uuid4().hex
+            for _ in range(25):
+                try:
+                    res = export_otlp_span(
+                        f"http://127.0.0.1:{p_otlp}/v1/traces",
+                        trace_id=trace_id,
+                        span_name="openmodal.e2e.dispatch",
+                        attributes={"org_id": "org-obs", "api_key": "om-secret-should-redact"},
+                    )
+                    if res.get("exported"):
+                        break
+                except Exception:
+                    time.sleep(0.25)
+            else:
+                self.fail("Jaeger OTLP collector never accepted span")
+
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            for _ in range(15):
+                try:
+                    with opener.open(f"http://127.0.0.1:{p_query}/api/traces/{trace_id}", timeout=3) as r:
+                        if r.status == 200:
+                            data = json.loads(r.read().decode("utf-8"))
+                            spans = (data.get("data") or [{}])[0].get("spans", [])
+                            if spans and spans[0].get("operationName") == "openmodal.e2e.dispatch":
+                                attrs = {t["key"]: t["value"] for t in spans[0].get("tags", [])}
+                                self.assertNotEqual(attrs.get("api_key"), "om-secret-should-redact")
+                                return
+                except Exception:
+                    time.sleep(0.25)
+            self.fail(f"Trace {trace_id} not visible in Jaeger Query API")
+        finally:
+            if prev_np is None:
+                os.environ.pop("no_proxy", None)
+            else:
+                os.environ["no_proxy"] = prev_np
+            subprocess.run(["docker", "rm", "-f", jname], capture_output=True)
+
+    def test_live_docker_managed_postgres_connectivity(self):
+        import shutil
+        import subprocess
+        from control_plane.hosting import HostingPlatform
+        from control_plane.database import get_db
+        from control_plane.security import decrypt_secret_payload
+
+        if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+            self.skipTest("Docker unavailable")
+        if subprocess.run(["docker", "image", "inspect", "postgres:17-alpine"], capture_output=True).returncode != 0:
+            self.skipTest("postgres:17-alpine image not cached locally")
+
+        import psycopg
+        sid = None
+        try:
+            with patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}):
+                svc = HostingPlatform.provision_managed_service(
+                    "org-live-pg",
+                    "proj-pg",
+                    "env-pg",
+                    "postgres",
+                    "appdb",
+                )
+            sid = svc["service_id"]
+            self.assertEqual(svc["status"], "RUNNING")
+
+            conn = get_db()
+            cur = conn.cursor()
+            try:
+                cur.execute("SELECT connection_uri_enc FROM managed_services WHERE service_id = ?", (sid,))
+                row = cur.fetchone()
+            finally:
+                cur.close()
+                conn.close()
+            password = decrypt_secret_payload(row["connection_uri_enc"])["password"]
+            port_out = subprocess.run(
+                ["docker", "port", f"openmodal-svc-{sid}", "5432/tcp"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=10,
+            ).stdout.strip()
+            host_port = int(port_out.splitlines()[0].rsplit(":", 1)[1])
+
+            dsn = f"postgresql://openmodal:{password}@127.0.0.1:{host_port}/appdb"
+            for _ in range(25):
+                try:
+                    with psycopg.connect(dsn, autocommit=True) as pg_conn:
+                        pg_conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+                        pg_conn.execute("INSERT INTO kv (k, v) VALUES ('hello', 'openmodal-pg') ON CONFLICT (k) DO NOTHING")
+                        res = pg_conn.execute("SELECT v FROM kv WHERE k = 'hello'").fetchone()
+                        self.assertEqual(res[0], "openmodal-pg")
+                        return
+                except Exception:
+                    time.sleep(0.3)
+            self.fail("Managed Postgres container did not accept authenticated psycopg connection")
+        finally:
+            if sid:
+                subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
+
 
 if __name__ == "__main__":
     unittest.main()
