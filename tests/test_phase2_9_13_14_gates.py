@@ -293,7 +293,7 @@ class Phase291314GateTests(unittest.TestCase):
             )
         # Route succeeds when runtime (docker) is configured and healthcheck passes
         with (
-            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
@@ -346,7 +346,7 @@ class Phase291314GateTests(unittest.TestCase):
         routes_json_path.write_text(json.dumps({"other.example.com": {"domain": "other.example.com", "upstream": "127.0.0.1:9999", "health_uri": "/health"}}))
         gw_cfg_path.write_text("other.example.com {\n  reverse_proxy 127.0.0.1:9999\n}\n")
         with (
-            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
@@ -397,6 +397,19 @@ class Phase291314GateTests(unittest.TestCase):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49998)
         self.assertEqual(gw_cfg_path.read_text(), prev_gw)
 
+        with (
+            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/caddy"),
+            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="invalid caddyfile")),
+            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": ""}),
+        ):
+            with self.assertRaises(RuntimeError):
+                HostingPlatform._switch_gateway_traffic(app, "cand", 49997)
+        self.assertEqual(gw_cfg_path.read_text(), prev_gw)
+
+        with patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": "", "OPENMODAL_GATEWAY_REQUIRE": "1"}):
+            with self.assertRaises(RuntimeError):
+                HostingPlatform._switch_gateway_traffic(app, "cand", 49996)
+
         # Concurrent gateway updates from two different apps preserve both routes under distributed lock
         import concurrent.futures
         app2 = HostingPlatform.create_app("org-audit", prj["project_id"], prj["default_env_id"], "web-api-2")
@@ -440,7 +453,7 @@ class Phase291314GateTests(unittest.TestCase):
             hsrv.server_close()
 
         with (
-            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
@@ -535,7 +548,7 @@ class Phase291314GateTests(unittest.TestCase):
 
         # Local Docker image ID vs Registry OCI manifest digest
         with (
-            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=0, stdout="sha256:localid999\n")),
         ):
             self.assertEqual(HostingPlatform._immutable_image_ref("myimg:v1", "sha256:localid999"), "sha256:localid999")
@@ -743,6 +756,8 @@ class Phase291314GateTests(unittest.TestCase):
             asyncio.run(_run_one_tick())
         finally:
             state.worker_sockets.pop("w-loop-1", None)
+            from control_plane.hosting import HostingPlatform
+            HostingPlatform._shutdown_event.clear()
 
         mock_ws.send_json.assert_awaited_once_with({"type": "PING"})
         self.assertEqual(HACoordinator.fetch_pending_replica_messages(HACoordinator.get_node_id()), [])
@@ -760,6 +775,8 @@ class Phase291314GateTests(unittest.TestCase):
                     pass
             asyncio.run(_enter_exit())
             drain_mock.assert_awaited_once()
+            from control_plane.hosting import HostingPlatform
+            HostingPlatform._shutdown_event.clear()
 
 
 if __name__ == "__main__":

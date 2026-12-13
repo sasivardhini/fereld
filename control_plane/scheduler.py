@@ -139,6 +139,11 @@ class CronScheduler:
         self._last_backup_at: float = 0.0
 
     def start(self):
+        try:
+            from .hosting import HostingPlatform
+            HostingPlatform._shutdown_event.clear()
+        except Exception:
+            pass
         self.is_running = True
         self.task = asyncio.create_task(self._loop())
         print("⏰ [Cron Scheduler] Active and monitoring background jobs.")
@@ -155,6 +160,11 @@ class CronScheduler:
     async def drain(self, timeout: float = 10.0):
         """Gracefully drains active background webhook deployment tasks on shutdown."""
         self.is_running = False
+        try:
+            from .hosting import HostingPlatform
+            HostingPlatform._shutdown_event.set()
+        except Exception:
+            pass
         wh = getattr(self, "_webhook_task", None)
         if wh and not wh.done():
             try:
