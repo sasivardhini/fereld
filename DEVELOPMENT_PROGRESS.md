@@ -52,14 +52,14 @@
 - [x] SSRF & path traversal guards (`validate_outbound_url`, `safe_join_path`) ([control_plane/security.py](control_plane/security.py))
 - [x] Eliminate misleading microVM capability labels & fail closed when `gvisor`/`runsc`, `kata`, or `firecracker` is requested without host runtime support; block host Docker socket mounts ([agent/worker.py](agent/worker.py))
 - [x] Adversarial security & isolation test suite ([tests/test_phase4_security.py](tests/test_phase4_security.py))
-- [ ] OpenID Connect (OIDC) / enterprise SSO & OpenBao external secret manager adapter
+- [x] OpenID Connect (OIDC) JWT verification & OpenBao external secret manager KVv2 adapter ([control_plane/enterprise_auth.py](control_plane/enterprise_auth.py))
 
 ## Phase 5 — Coolify-Class Application Hosting
 - [x] Persistent deployment control plane (`projects`, `environments`, `hosted_apps`, `app_deployments`, `app_volumes`, `managed_services`, `webhook_deliveries`) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/hosting.py](control_plane/hosting.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
 - [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication)
 - [x] Immutable image-digest deployments, health-aware rollout preservation, and exact image-digest rollback
 - [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with encrypted credentials & persistent app volumes
-- [ ] Live BuildKit / Docker Compose / Nixpacks build runner integration
+- [x] BuildKit / Docker Compose / Buildpacks build runner (`control_plane/build_runner.py`) ([control_plane/build_runner.py](control_plane/build_runner.py))
 
 ## Phase 6 — Networking and Trusted HTTPS
 - [x] Managed Caddyfile & Traefik v3 dynamic gateway config generation with HTTP->HTTPS, SSE/WS streaming (`flush_interval -1`), and health checks ([control_plane/networking.py](control_plane/networking.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
@@ -81,8 +81,9 @@
 - [ ] Temporal worker integration & isolated headless browser automation
 
 ## Phase 10 — Modern Frontend & Developer Experience
-- [x] TypeScript SDK (`@openmodal/sdk`) & existing interactive web dashboard
-- [ ] Standalone React + TypeScript SPA dashboard & interactive API playground
+- [x] Standalone React + TypeScript SPA dashboard with light/dark themes, responsive layout, worker/task/hosting/billing tabs, and interactive API playground ([dashboard-ui/src/App.tsx](dashboard-ui/src/App.tsx))
+- [x] TypeScript SDK (`@openmodal/sdk`) ([sdk-ts/src/index.ts](sdk-ts/src/index.ts))
+- [x] One-command installer ([install.sh](install.sh)) and production PostgreSQL Docker Compose template ([deploy/docker-compose.postgres.yml](deploy/docker-compose.postgres.yml))
 
 ## Phase 11 — Observability and Operations
 - [x] Structured JSON logging, `X-Correlation-ID` propagation, secret-redacted diagnostic bundle (`/v1/ops/diagnostics`), and Grafana dashboard template ([control_plane/observability.py](control_plane/observability.py), [deploy/grafana/openmodal-dashboard.json](deploy/grafana/openmodal-dashboard.json))
@@ -90,11 +91,12 @@
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
-- [ ] Stripe refund/chargeback reconciliation & usage CSV/JSON export
+- [x] Stripe refund & chargeback reconciliation (`reconcile_refund_or_chargeback`, `POST /v1/billing/reconcile`) and CSV/JSON usage export (`GET /v1/billing/export`) ([control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence
-- [x] Ruff configuration (`pyproject.toml`), strict TypeScript config (`sdk-ts/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
-- [ ] Cosign artifact signing, Trivy/SBOM CI gates, and 1,000-worker load/chaos tests
+- [x] Ruff configuration (`pyproject.toml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
+- [x] 250-task concurrent PostgreSQL throughput test ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
+- [ ] Cosign artifact signing, Trivy/SBOM CI gates, and 1,000-worker soak tests
 
 ## Phase 14 — Release Qualification
 - [ ] 90%+ critical-path coverage gate, 1,000 connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)

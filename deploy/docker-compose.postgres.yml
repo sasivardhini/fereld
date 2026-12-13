@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: openmodal
+      POSTGRES_PASSWORD: ${OPENMODAL_PG_PASSWORD:-changeme_in_prod}
+      POSTGRES_DB: openmodal
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openmodal"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  control-plane:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.control-plane
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPENMODAL_HOST: 0.0.0.0
+      OPENMODAL_PORT: 8080
+      OPENMODAL_DATABASE_URL: postgresql://openmodal:${OPENMODAL_PG_PASSWORD:-changeme_in_prod}@postgres:5432/openmodal
+      OPENMODAL_API_KEY: ${OPENMODAL_API_KEY:?Set OPENMODAL_API_KEY}
+      OPENMODAL_CLUSTER_TOKEN: ${OPENMODAL_CLUSTER_TOKEN:?Set OPENMODAL_CLUSTER_TOKEN}
+      OPENMODAL_MASTER_KEY: ${OPENMODAL_MASTER_KEY:?Set OPENMODAL_MASTER_KEY}
+    ports:
+      - "8080:8080"
+
+volumes:
+  pg_data:

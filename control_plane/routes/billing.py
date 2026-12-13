@@ -47,7 +47,7 @@ async def topup_wallet(req: TopupRequest, auth=Depends(verify_api_key)):
     }
 
 @router.get("/transactions")
-async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=Depends(require_role("read_only"))):
+async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth: dict = Depends(require_role("read_only"))):
     target_org = org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing transactions")
     txs = Database.list_transactions(target_org, limit=limit)
@@ -55,6 +55,51 @@ async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth=
         "org_id": target_org,
         "transactions": txs
     }
+
+
+@router.get("/export")
+async def export_billing_usage(
+    org_id: Optional[str] = None,
+    format: str = "json",
+    limit: int = 500,
+    auth: dict = Depends(require_role("read_only")),
+):
+    from fastapi.responses import PlainTextResponse
+    target_org = org_id or auth.get("org_id", "default-org")
+    enforce_org_ownership(target_org, auth, "Billing export")
+    txs = Database.list_transactions(target_org, limit=limit)
+    if format.lower() == "csv":
+        lines = ["transaction_id,org_id,type,amount_usd,amount_cents,description,created_at"]
+        for t in txs:
+            desc = str(t.get("description") or "").replace(",", " ")
+            lines.append(
+                f"{t.get('transaction_id')},{t.get('org_id')},{t.get('type')},{t.get('amount_usd')},{t.get('amount_cents', 0)},{desc},{t.get('created_at')}"
+            )
+        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/csv")
+    return {"org_id": target_org, "transactions": txs}
+
+
+class ReconcileRequest(BaseModel):
+    amount_usd: float = Field(gt=0.0)
+    kind: str = "REFUND"
+    idempotency_key: Optional[str] = None
+    description: str = "Manual reconciliation"
+
+
+@router.post("/reconcile")
+async def reconcile_billing(req: ReconcileRequest, auth: dict = Depends(require_role("admin"))):
+    org_id = auth.get("org_id", "default-org")
+    try:
+        wallet = Database.reconcile_refund_or_chargeback(
+            org_id,
+            req.amount_usd,
+            kind=req.kind,
+            idempotency_key=req.idempotency_key,
+            description=req.description,
+        )
+        return {"status": "RECONCILED", "wallet": wallet}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> None:
     """Verifies Stripe-Signature HMAC-SHA256 header when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured."""
