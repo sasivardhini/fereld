@@ -2,7 +2,13 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..agent_platform import AgentPlatform, InferenceMeter
+from ..agent_platform import (
+    AgentPlatform,
+    BrowserSandboxRunner,
+    InferenceMeter,
+    TemporalWorkflowAdapter,
+)
+from ..durable_scheduler import PersistentWorkflowEngine
 from ..auth import require_role, verify_api_key
 from ..gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
 from ..observability import export_diagnostic_bundle
@@ -122,3 +128,42 @@ async def resolve_approval(gate_id: str, req: ApprovalResolveReq, auth: dict = D
 @router.get("/v1/ops/diagnostics")
 async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
     return export_diagnostic_bundle()
+
+
+@router.post("/v1/workflows/dag")
+async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("member"))):
+    try:
+        return PersistentWorkflowEngine.create_run(
+            org_id=auth["org_id"],
+            workflow_name=payload["workflow_name"],
+            steps=payload["steps"],
+            payload=payload.get("payload"),
+        )
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/v1/workflows/dag/{run_id}")
+async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewer"))):
+    run = PersistentWorkflowEngine.get_run(run_id, auth["org_id"])
+    if not run:
+        raise HTTPException(status_code=404, detail="Workflow run not found")
+    return run
+
+
+@router.post("/v1/agents/browser/session")
+async def create_browser_session(payload: dict, auth: dict = Depends(require_role("member"))):
+    try:
+        spec = BrowserSandboxRunner.create_session_spec(
+            org_id=auth["org_id"],
+            workspace_id=payload.get("workspace_id", "default"),
+            target_url=payload["target_url"],
+            runtime=payload.get("runtime", "gvisor"),
+            timeout_seconds=int(payload.get("timeout_seconds", 120)),
+        )
+        spec["temporal"] = TemporalWorkflowAdapter.build_worker_config(
+            task_queue=f"agent-browser-{auth['org_id']}"
+        )
+        return spec
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

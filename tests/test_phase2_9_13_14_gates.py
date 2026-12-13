@@ -1,0 +1,188 @@
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from control_plane import config
+from control_plane.agent_platform import BrowserSandboxRunner, TemporalWorkflowAdapter
+from control_plane.build_runner import build_image_plan, run_build_if_available
+from control_plane.database import Database, init_db
+from control_plane.durable_scheduler import DurableScheduler, PersistentWorkflowEngine
+from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
+
+
+class Phase291314GateTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._prev_db_url = os.environ.pop("OPENMODAL_DATABASE_URL", None)
+        self._prev_db_path = config.DB_PATH
+        config.DB_PATH = Path(self._tmp.name) / "test_gates.db"
+        init_db()
+
+    def tearDown(self):
+        config.DB_PATH = self._prev_db_path
+        if self._prev_db_url is not None:
+            os.environ["OPENMODAL_DATABASE_URL"] = self._prev_db_url
+        self._tmp.cleanup()
+
+    def test_persistent_dag_workflow_execution_and_restart_recovery(self):
+        # Cycle and missing dependency rejected
+        with self.assertRaises(ValueError):
+            PersistentWorkflowEngine.create_run(
+                "org-wf",
+                "bad-cycle",
+                [
+                    {"step_id": "a", "action": "fn1", "depends_on": ["b"]},
+                    {"step_id": "b", "action": "fn2", "depends_on": ["a"]},
+                ],
+            )
+        with self.assertRaises(ValueError):
+            PersistentWorkflowEngine.create_run(
+                "org-wf",
+                "bad-dep",
+                [{"step_id": "a", "action": "fn1", "depends_on": ["missing"]}],
+            )
+
+        run = PersistentWorkflowEngine.create_run(
+            "org-wf",
+            "etl-dag",
+            [
+                {"step_id": "extract", "action": "etl.extract", "max_retries": 2},
+                {"step_id": "transform", "action": "etl.transform", "depends_on": ["extract"], "max_retries": 1},
+                {"step_id": "load", "action": "etl.load", "depends_on": ["transform"]},
+            ],
+            payload={"source": "s3://data"},
+        )
+        run_id = run["run_id"]
+
+        # Only extract is initially claimable
+        claimed1 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-1")
+        self.assertEqual([s["step_id"] for s in claimed1], ["extract"])
+
+        # Simulate control-plane / worker crash mid-step -> recover_interrupted_runs resets extract to PENDING
+        recovered = PersistentWorkflowEngine.recover_interrupted_runs("org-wf")
+        self.assertEqual(recovered, 1)
+
+        # Re-claim and complete extract
+        claimed2 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-2")
+        self.assertEqual([s["step_id"] for s in claimed2], ["extract"])
+        PersistentWorkflowEngine.complete_step(run_id, "extract", "org-wf", {"rows": 100})
+
+        # Now transform is ready; test fail_step retry then completion
+        claimed3 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-2")
+        self.assertEqual([s["step_id"] for s in claimed3], ["transform"])
+        PersistentWorkflowEngine.fail_step(run_id, "transform", "org-wf", "transient error")
+        claimed4 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-3")
+        self.assertEqual([s["step_id"] for s in claimed4], ["transform"])
+        PersistentWorkflowEngine.complete_step(run_id, "transform", "org-wf", {"ok": True})
+
+        # Finally load becomes ready and completes the workflow run
+        claimed5 = PersistentWorkflowEngine.claim_ready_steps(run_id, "org-wf", "worker-3")
+        self.assertEqual([s["step_id"] for s in claimed5], ["load"])
+        final_run = PersistentWorkflowEngine.complete_step(run_id, "load", "org-wf", {"loaded": 100})
+        self.assertEqual(final_run["status"], "COMPLETED")
+
+    def test_temporal_adapter_and_browser_sandbox_ssrf_guards(self):
+        tcfg = TemporalWorkflowAdapter.build_worker_config(task_queue="agent-q")
+        self.assertEqual(tcfg["task_queue"], "agent-q")
+        self.assertIn(tcfg["backend"], ("temporal", "persistent_local_dag"))
+        with self.assertRaises(ValueError):
+            TemporalWorkflowAdapter.build_worker_config(task_queue="  ")
+
+        # SSRF and insecure runtime rejections
+        for bad_url in ("http://localhost:8000", "http://127.0.0.1/admin", "http://169.254.169.254/latest", "ftp://example.com"):
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner.create_session_spec("org-b", "ws-1", bad_url)
+        with self.assertRaises(ValueError):
+            BrowserSandboxRunner.create_session_spec("org-b", "ws-1", "https://example.com", runtime="docker")
+
+        spec = BrowserSandboxRunner.create_session_spec("org-b", "ws-1", "https://example.com/docs", runtime="gvisor")
+        self.assertTrue(spec["headless"])
+        self.assertEqual(spec["network_egress"], "controlled-https-only")
+
+    def test_build_runner_plans_and_subprocess_execution(self):
+        self.assertIn("compose", build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="compose"))
+        self.assertIn("pack", build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="buildpacks"))
+        with self.assertRaises(ValueError):
+            build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="unknown")
+
+        with patch("control_plane.build_runner.shutil.which", return_value="/usr/bin/docker"), patch(
+            "control_plane.build_runner.subprocess.run",
+            return_value=MagicMock(returncode=0, stdout="built ok", stderr=""),
+        ):
+            res = run_build_if_available(repo_dir="/tmp/app", image_tag="app:v1", build_type="dockerfile")
+            self.assertEqual(res["status"], "SUCCEEDED")
+
+    def test_durable_scheduler_dlq_cancel_outbox_retention_and_backup(self):
+        DurableScheduler.enqueue_task({
+            "task_id": "t-cancel",
+            "org_id": "org-cov",
+            "app_name": "app",
+            "function_name": "fn",
+            "payload_b64": "e30=",
+        })
+        cancel_res = DurableScheduler.cancel_task_durable("t-cancel", org_id="org-cov")
+        self.assertTrue(cancel_res["cancelled"])
+        self.assertFalse(DurableScheduler.cancel_task_durable("t-cancel", org_id="org-cov")["cancelled"])
+        self.assertFalse(DurableScheduler.cancel_task_durable("nonexistent", org_id="org-cov")["cancelled"])
+
+        # Lease expiry exhausting recovery budget -> dead letter queue -> requeue
+        DurableScheduler.enqueue_task({
+            "task_id": "t-dlq",
+            "org_id": "org-cov",
+            "app_name": "app",
+            "function_name": "fn",
+            "payload_b64": "e30=",
+            "max_worker_recoveries": 0,
+        })
+        claimed = DurableScheduler.claim_next_task_for_worker("w-cov", lease_ttl=0.01)
+        self.assertIsNotNone(claimed)
+        self.assertTrue(
+            DurableScheduler.renew_task_lease(
+                claimed["task_id"], "w-cov", attempt_id=claimed["attempt_id"], fencing_token=claimed["fencing_token"], lease_ttl=0.01
+            )
+        )
+        self.assertEqual(DurableScheduler.renew_worker_leases("w-cov", lease_ttl=0.01), 1)
+        time.sleep(0.03)
+        rec = DurableScheduler.reclaim_expired_leases()
+        self.assertEqual(len(rec["failed"]), 1)
+
+        dlq_items = DurableScheduler.list_dead_letter_tasks("org-cov")
+        self.assertEqual(len(dlq_items), 1)
+        self.assertTrue(DurableScheduler.requeue_dead_letter_task("t-dlq", "org-cov"))
+        self.assertFalse(DurableScheduler.requeue_dead_letter_task("missing-task", "org-cov"))
+
+        # Outbox delivery + retention purge
+        pending = DurableScheduler.fetch_pending_outbox()
+        self.assertGreater(len(pending), 0)
+        for item in pending:
+            DurableScheduler.mark_outbox_delivered(item["id"])
+        purge_res = DurableScheduler.purge_expired_tasks_and_logs(retention_days=-1.0, max_logs_per_task=2)
+        self.assertGreaterEqual(purge_res["deleted_outbox"], 1)
+
+        # Backup & restore SQLite
+        bkp_path = Path(self._tmp.name) / "bkp.db"
+        bkp_meta = DurableScheduler.backup_database(str(bkp_path))
+        self.assertEqual(bkp_meta["backend"], "sqlite")
+        restored = DurableScheduler.restore_database(str(bkp_path))
+        self.assertEqual(restored["backend"], "sqlite")
+        with self.assertRaises(FileNotFoundError):
+            DurableScheduler.restore_database(str(Path(self._tmp.name) / "no_such.db"))
+
+        # Migration status & rollback round-trip for v9
+        status = get_schema_status()
+        self.assertTrue(status["compatible"])
+        self.assertTrue(rollback_migration(9))
+        self.assertEqual(run_migrations()["applied"], ["0009_workflow_dag_state"])
+
+
+if __name__ == "__main__":
+    unittest.main()

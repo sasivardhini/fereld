@@ -1246,3 +1246,224 @@ class DurableScheduler:
             dst_conn.close()
             src_conn.close()
         return {"backend": "sqlite", "restored_from": str(src), "target": str(target_path)}
+
+
+class PersistentWorkflowEngine:
+    """Durable PostgreSQL/SQLite-backed DAG workflow execution & step recovery."""
+
+    @staticmethod
+    def _validate_dag(steps: list[dict]) -> None:
+        ids = {s["step_id"] for s in steps}
+        if len(ids) != len(steps) or not ids:
+            raise ValueError("Workflow steps must have unique non-empty step_id values")
+        deps_map = {s["step_id"]: list(s.get("depends_on") or []) for s in steps}
+        for sid, deps in deps_map.items():
+            for d in deps:
+                if d not in ids:
+                    raise ValueError(f"Step '{sid}' depends on unknown step '{d}'")
+        # Cycle check via DFS
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def _visit(node: str) -> None:
+            if node in visited:
+                return
+            if node in visiting:
+                raise ValueError(f"Cycle detected in workflow DAG at step '{node}'")
+            visiting.add(node)
+            for dep in deps_map[node]:
+                _visit(dep)
+            visiting.remove(node)
+            visited.add(node)
+
+        for sid in ids:
+            _visit(sid)
+
+    @classmethod
+    def create_run(cls, org_id: str, workflow_name: str, steps: list[dict], payload: Optional[dict] = None) -> dict:
+        cls._validate_dag(steps)
+        run_id = f"wfr_{uuid.uuid4().hex[:16]}"
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                INSERT INTO dag_workflow_runs (run_id, org_id, workflow_name, status, payload_json, created_at, updated_at)
+                VALUES (?, ?, ?, 'RUNNING', ?, ?, ?)
+                """,
+                (run_id, org_id, workflow_name, json.dumps(payload or {}), now, now),
+            )
+            for step in steps:
+                cur.execute(
+                    """
+                    INSERT INTO dag_workflow_steps
+                        (run_id, step_id, org_id, action, depends_on_json, payload_json, status, attempt, max_retries)
+                    VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?)
+                    """,
+                    (
+                        run_id,
+                        step["step_id"],
+                        org_id,
+                        step["action"],
+                        json.dumps(list(step.get("depends_on") or [])),
+                        json.dumps(step.get("payload") or {}),
+                        int(step.get("max_retries", 2)),
+                    ),
+                )
+        return cls.get_run(run_id, org_id) or {"run_id": run_id}
+
+    @staticmethod
+    def claim_ready_steps(run_id: str, org_id: str, worker_id: str) -> list[dict]:
+        now = time.time()
+        claimed: list[dict] = []
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                SELECT step_id, action, depends_on_json, payload_json, status, attempt, max_retries
+                FROM dag_workflow_steps
+                WHERE run_id = ? AND org_id = ?
+                """,
+                (run_id, org_id),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            completed_ids = {r["step_id"] for r in rows if r["status"] == "COMPLETED"}
+            for r in rows:
+                if r["status"] != "PENDING":
+                    continue
+                deps = json.loads(r["depends_on_json"] or "[]")
+                if all(d in completed_ids for d in deps):
+                    new_attempt = int(r["attempt"] or 0) + 1
+                    cur.execute(
+                        """
+                        UPDATE dag_workflow_steps
+                        SET status = 'RUNNING', worker_id = ?, attempt = ?, started_at = ?
+                        WHERE run_id = ? AND step_id = ? AND status = 'PENDING'
+                        """,
+                        (worker_id, new_attempt, now, run_id, r["step_id"]),
+                    )
+                    if cur.rowcount == 1:
+                        claimed.append({
+                            "step_id": r["step_id"],
+                            "action": r["action"],
+                            "payload": json.loads(r["payload_json"] or "{}"),
+                            "attempt": new_attempt,
+                        })
+        return claimed
+
+    @classmethod
+    def complete_step(cls, run_id: str, step_id: str, org_id: str, output: Optional[dict] = None) -> dict:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                UPDATE dag_workflow_steps
+                SET status = 'COMPLETED', output_json = ?, completed_at = ?
+                WHERE run_id = ? AND step_id = ? AND org_id = ? AND status IN ('RUNNING', 'PENDING')
+                """,
+                (json.dumps(output or {}), now, run_id, step_id, org_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Workflow step not active: {run_id}/{step_id}")
+            cur.execute(
+                "SELECT COUNT(*) AS remaining FROM dag_workflow_steps WHERE run_id = ? AND status != 'COMPLETED'",
+                (run_id,),
+            )
+            row_rem = cur.fetchone()
+            remaining = int(row_rem["remaining"]) if row_rem else 1
+            if remaining == 0:
+                cur.execute(
+                    "UPDATE dag_workflow_runs SET status = 'COMPLETED', updated_at = ?, completed_at = ? WHERE run_id = ?",
+                    (now, now, run_id),
+                )
+            else:
+                cur.execute("UPDATE dag_workflow_runs SET updated_at = ? WHERE run_id = ?", (now, run_id))
+        return cls.get_run(run_id, org_id) or {"run_id": run_id}
+
+    @classmethod
+    def fail_step(cls, run_id: str, step_id: str, org_id: str, error: str) -> dict:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "SELECT attempt, max_retries FROM dag_workflow_steps WHERE run_id = ? AND step_id = ? AND org_id = ?",
+                (run_id, step_id, org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise KeyError(f"Workflow step not found: {run_id}/{step_id}")
+            attempt = int(row["attempt"] or 0)
+            max_retries = int(row["max_retries"] or 0)
+            if attempt <= max_retries:
+                cur.execute(
+                    """
+                    UPDATE dag_workflow_steps
+                    SET status = 'PENDING', worker_id = NULL, error = ?
+                    WHERE run_id = ? AND step_id = ? AND org_id = ?
+                    """,
+                    (error[:500], run_id, step_id, org_id),
+                )
+                cur.execute("UPDATE dag_workflow_runs SET updated_at = ? WHERE run_id = ?", (now, run_id))
+            else:
+                cur.execute(
+                    """
+                    UPDATE dag_workflow_steps
+                    SET status = 'FAILED', error = ?, completed_at = ?
+                    WHERE run_id = ? AND step_id = ? AND org_id = ?
+                    """,
+                    (error[:500], now, run_id, step_id, org_id),
+                )
+                cur.execute(
+                    "UPDATE dag_workflow_runs SET status = 'FAILED', error = ?, updated_at = ?, completed_at = ? WHERE run_id = ?",
+                    (error[:500], now, now, run_id),
+                )
+        return cls.get_run(run_id, org_id) or {"run_id": run_id}
+
+    @staticmethod
+    def recover_interrupted_runs(org_id: Optional[str] = None) -> int:
+        """Resets interrupted RUNNING workflow steps back to PENDING (or FAILED if retries exhausted)."""
+        now = time.time()
+        recovered = 0
+        with db_transaction(immediate=True) as (conn, cur):
+            if org_id:
+                cur.execute(
+                    "SELECT run_id, step_id, org_id, attempt, max_retries FROM dag_workflow_steps WHERE status = 'RUNNING' AND org_id = ?",
+                    (org_id,),
+                )
+            else:
+                cur.execute("SELECT run_id, step_id, org_id, attempt, max_retries FROM dag_workflow_steps WHERE status = 'RUNNING'")
+            for row in cur.fetchall():
+                if int(row["attempt"] or 0) <= int(row["max_retries"] or 0):
+                    cur.execute(
+                        "UPDATE dag_workflow_steps SET status = 'PENDING', worker_id = NULL WHERE run_id = ? AND step_id = ?",
+                        (row["run_id"], row["step_id"]),
+                    )
+                else:
+                    cur.execute(
+                        "UPDATE dag_workflow_steps SET status = 'FAILED', error = 'interrupted_retries_exhausted', completed_at = ? WHERE run_id = ? AND step_id = ?",
+                        (now, row["run_id"], row["step_id"]),
+                    )
+                    cur.execute(
+                        "UPDATE dag_workflow_runs SET status = 'FAILED', error = 'interrupted_retries_exhausted', updated_at = ?, completed_at = ? WHERE run_id = ?",
+                        (now, now, row["run_id"]),
+                    )
+                recovered += 1
+        return recovered
+
+    @staticmethod
+    def get_run(run_id: str, org_id: str) -> Optional[dict]:
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM dag_workflow_runs WHERE run_id = ? AND org_id = ?", (run_id, org_id))
+            run = cur.fetchone()
+            if not run:
+                return None
+            cur.execute(
+                "SELECT step_id, action, depends_on_json, payload_json, output_json, status, worker_id, attempt, max_retries, error FROM dag_workflow_steps WHERE run_id = ? ORDER BY step_id ASC",
+                (run_id,),
+            )
+            steps = [dict(r) for r in cur.fetchall()]
+            out = dict(run)
+            out["steps"] = steps
+            return out
+        finally:
+            cur.close()
+            conn.close()
