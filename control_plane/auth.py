@@ -85,12 +85,14 @@ def _resolve_token(token: str, required_role: str = "member") -> dict:
         raise HTTPException(status_code=401, detail="Invalid API Key or Token")
 
     key_info["is_root_admin"] = False
-    role = key_info.get("role", "member")
+    role = (key_info.get("role") or "").strip().lower()
+    role_rank = {"read_only": 1, "viewer": 1, "member": 2, "developer": 2, "admin": 3}
+    caller_rank = role_rank.get(role, 0)
+    needed_rank = role_rank.get((required_role or "member").strip().lower(), 2)
 
-    if required_role == "admin" and role != "admin":
-        raise HTTPException(status_code=403, detail="Forbidden: Action requires 'admin' role privileges")
-
-    if required_role == "member" and role == "read_only":
+    if caller_rank < needed_rank:
+        if needed_rank >= 3:
+            raise HTTPException(status_code=403, detail="Forbidden: Action requires 'admin' role privileges")
         raise HTTPException(status_code=403, detail="Forbidden: Read-only tokens cannot execute tasks or mutate resources")
 
     return key_info

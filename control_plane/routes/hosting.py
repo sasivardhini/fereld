@@ -4,7 +4,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from ..auth import require_role, verify_api_key
+from ..auth import require_role
 from ..hosting import HostingPlatform, SERVICE_TEMPLATES
 from ..networking import compute_domain_verification_token, generate_caddyfile, generate_traefik_dynamic_config, resolve_internal_service
 
@@ -55,17 +55,17 @@ class ServiceProvisionReq(BaseModel):
 
 
 @router.post("/projects")
-async def create_project(req: ProjectCreateReq, auth: dict = Depends(verify_api_key)):
+async def create_project(req: ProjectCreateReq, auth: dict = Depends(require_role("member"))):
     return HostingPlatform.create_project(auth.get("org_id", "default-org"), req.name, req.description)
 
 
 @router.post("/environments")
-async def create_environment(req: EnvCreateReq, auth: dict = Depends(verify_api_key)):
+async def create_environment(req: EnvCreateReq, auth: dict = Depends(require_role("member"))):
     return HostingPlatform.create_environment(auth.get("org_id", "default-org"), req.project_id, req.name, req.variables)
 
 
 @router.post("/apps")
-async def create_app(req: AppCreateReq, auth: dict = Depends(verify_api_key)):
+async def create_app(req: AppCreateReq, auth: dict = Depends(require_role("member"))):
     return HostingPlatform.create_app(
         org_id=auth.get("org_id", "default-org"),
         project_id=req.project_id,
@@ -81,7 +81,7 @@ async def create_app(req: AppCreateReq, auth: dict = Depends(verify_api_key)):
 
 
 @router.post("/apps/{app_id}/deploy")
-async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(verify_api_key)):
+async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member"))):
     try:
         return HostingPlatform.deploy_app(
             app_id=app_id,
@@ -98,7 +98,7 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(verify_ap
 
 
 @router.post("/apps/{app_id}/rollback")
-async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(verify_api_key)):
+async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member"))):
     try:
         return HostingPlatform.rollback_app(
             app_id=app_id,
@@ -117,7 +117,7 @@ async def list_service_templates(auth: dict = Depends(require_role("read_only"))
 
 
 @router.post("/services")
-async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(verify_api_key)):
+async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(require_role("member"))):
     try:
         return HostingPlatform.provision_managed_service(
             org_id=auth.get("org_id", "default-org"),
