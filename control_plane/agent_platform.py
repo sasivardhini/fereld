@@ -214,22 +214,23 @@ class BrowserSandboxRunner:
     """
 
     @staticmethod
-    def validate_target_url(url: str) -> str:
+    def validate_target_url(url: str, allow_loopback: bool = False) -> str:
         from urllib.parse import urlparse
         import ipaddress
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"Unsupported browser URL: {url}")
         host = parsed.hostname.lower()
-        if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host.endswith(".internal"):
-            raise ValueError(f"Blocked internal browser target: {host}")
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                raise ValueError(f"Blocked non-public IP for browser sandbox: {host}")
-        except ValueError as exc:
-            if "Blocked" in str(exc):
-                raise
+        if not allow_loopback:
+            if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host.endswith(".internal"):
+                raise ValueError(f"Blocked internal browser target: {host}")
+            try:
+                ip = ipaddress.ip_address(host)
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                    raise ValueError(f"Blocked non-public IP for browser sandbox: {host}")
+            except ValueError as exc:
+                if "Blocked" in str(exc):
+                    raise
         return url
 
     @classmethod
@@ -240,8 +241,9 @@ class BrowserSandboxRunner:
         target_url: str,
         runtime: str = "gvisor",
         timeout_seconds: int = 120,
+        allow_loopback: bool = False,
     ) -> Dict[str, Any]:
-        safe_url = cls.validate_target_url(target_url)
+        safe_url = cls.validate_target_url(target_url, allow_loopback=allow_loopback)
         if runtime not in ("gvisor", "kata", "firecracker"):
             raise ValueError(f"Browser sandbox requires isolated runtime, got '{runtime}'")
         return {
@@ -255,3 +257,76 @@ class BrowserSandboxRunner:
             "timeout_seconds": max(5, min(int(timeout_seconds), 900)),
             "chromium_flags": ["--no-sandbox", "--disable-dev-shm-usage", "--headless=new"],
         }
+
+    @staticmethod
+    def _find_browser_executable() -> Optional[str]:
+        import os
+        import shutil
+
+        candidates = [
+            os.getenv("OPENMODAL_BROWSER_EXECUTABLE", "").strip(),
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/usr/bin/google-chrome",
+            shutil.which("chromium") or "",
+            shutil.which("google-chrome") or "",
+        ]
+        for candidate in candidates:
+            if candidate and os.path.exists(candidate):
+                return candidate
+        return None
+
+    @classmethod
+    def execute_session(
+        cls,
+        org_id: str,
+        workspace_id: str,
+        target_url: str,
+        runtime: str = "gvisor",
+        timeout_seconds: int = 30,
+        selector: Optional[str] = None,
+        allow_loopback: bool = False,
+    ) -> Dict[str, Any]:
+        spec = cls.create_session_spec(
+            org_id=org_id,
+            workspace_id=workspace_id,
+            target_url=target_url,
+            runtime=runtime,
+            timeout_seconds=timeout_seconds,
+            allow_loopback=allow_loopback,
+        )
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError("Playwright is not installed for live browser sandbox execution") from exc
+
+        timeout_ms = spec["timeout_seconds"] * 1000
+        exec_path = cls._find_browser_executable()
+        with sync_playwright() as p:
+            launch_kwargs: Dict[str, Any] = {
+                "headless": True,
+                "args": spec["chromium_flags"],
+            }
+            try:
+                browser = p.chromium.launch(**launch_kwargs)
+            except Exception:
+                if not exec_path:
+                    raise
+                browser = p.chromium.launch(executable_path=exec_path, **launch_kwargs)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                resp = page.goto(spec["target_url"], wait_until="domcontentloaded", timeout=timeout_ms)
+                title = page.title()
+                target_sel = selector or "body"
+                excerpt = (page.text_content(target_sel, timeout=timeout_ms) or "").strip()[:512]
+                return {
+                    "status": "COMPLETED",
+                    "session": spec,
+                    "http_status": resp.status if resp else None,
+                    "title": title,
+                    "content_excerpt": excerpt,
+                }
+            finally:
+                browser.close()
