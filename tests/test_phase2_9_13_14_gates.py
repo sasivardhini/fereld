@@ -1464,6 +1464,134 @@ class Phase291314GateTests(unittest.TestCase):
                 if p.stdout:
                     p.stdout.close()
 
+    def test_live_fastapi_rbac_tenant_isolation_and_audit_chain(self):
+        import json
+        import socket
+        import subprocess
+        import sys
+        import tempfile
+        import urllib.error
+        import urllib.request
+        import uuid
+        from control_plane.database import Database
+
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        runtime_python = sys.executable
+        if subprocess.run([runtime_python, "-c", "import uvicorn, fastapi"], capture_output=True).returncode != 0:
+            venv_py = os.path.join(repo_root, ".venv", "bin", "python")
+            if os.path.exists(venv_py) and subprocess.run([venv_py, "-c", "import uvicorn, fastapi"], capture_output=True).returncode == 0:
+                runtime_python = venv_py
+            else:
+                self.skipTest("uvicorn/fastapi unavailable")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "rbac_e2e.db")
+            with patch.object(config, "DB_PATH", Path(db_path)), patch.object(config, "DATABASE_URL", ""):
+                from control_plane.database import init_db
+                init_db()
+                org_a = Database.create_organization("rbac-org-a")["org_id"]
+                org_b = Database.create_organization("rbac-org-b")["org_id"]
+                viewer_tok = Database.create_api_key("viewer-a", org_a, role="viewer")["token"]
+                member_tok = Database.create_api_key("member-a", org_a, role="member")["token"]
+                admin_a_tok = Database.create_api_key("admin-a", org_a, role="admin")["token"]
+                admin_b_tok = Database.create_api_key("admin-b", org_b, role="admin")["token"]
+
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = int(s.getsockname()[1])
+
+            env = {
+                **os.environ,
+                "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}",
+                "OPENMODAL_DB_PATH": db_path,
+                "OPENMODAL_DATABASE_URL": "",
+                "OPENMODAL_API_KEY": f"om_root_{uuid.uuid4().hex}",
+                "OPENMODAL_CLUSTER_TOKEN": f"om_cluster_{uuid.uuid4().hex}",
+                "OPENMODAL_HOST": "127.0.0.1",
+                "OPENMODAL_PORT": str(port),
+                "no_proxy": "127.0.0.1,localhost",
+                "NO_PROXY": "127.0.0.1,localhost",
+            }
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            proc = subprocess.Popen(
+                [runtime_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(port)],
+                cwd=repo_root,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+            def _req(method: str, path: str, token: str, body=None):
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                headers = {"Authorization": f"Bearer {token}"}
+                if data is not None:
+                    headers["Content-Type"] = "application/json"
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=headers, method=method)
+                try:
+                    with opener.open(req, timeout=5) as r:
+                        raw = r.read().decode("utf-8")
+                        return r.status, (json.loads(raw) if raw else {})
+                except urllib.error.HTTPError as exc:
+                    raw = exc.read().decode("utf-8")
+                    return exc.code, (json.loads(raw) if raw else {})
+
+            try:
+                deadline = time.monotonic() + 20.0
+                while time.monotonic() < deadline:
+                    if proc.poll() is not None:
+                        self.fail(f"Control plane exited early:\n{proc.stdout.read()}")
+                    try:
+                        with opener.open(f"http://127.0.0.1:{port}/health/ready", timeout=2) as r:
+                            if r.status == 200:
+                                break
+                    except Exception:
+                        time.sleep(0.2)
+                else:
+                    self.fail("Control plane never became ready for RBAC E2E")
+
+                # 1. Viewer cannot mutate hosting, workspaces, browser sessions, or enroll tokens
+                self.assertEqual(_req("GET", "/v1/hosting/templates", viewer_tok)[0], 200)
+                self.assertEqual(_req("GET", "/v1/gpus", viewer_tok)[0], 200)
+                self.assertEqual(_req("POST", "/v1/hosting/projects", viewer_tok, {"name": "p1"})[0], 403)
+                self.assertEqual(_req("POST", "/v1/agents/workspaces", viewer_tok, {"name": "ws1"})[0], 403)
+                self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", viewer_tok, {})[0], 403)
+                self.assertEqual(_req("POST", "/v1/agents/browser/session", viewer_tok, {"target_url": "https://example.com"})[0], 403)
+
+                # 2. Member can create workspaces & DAG workflows, but cannot call admin security endpoints
+                self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", member_tok, {})[0], 403)
+                self.assertEqual(_req("GET", "/v1/security/audit-logs/verify", member_tok)[0], 403)
+                self.assertEqual(_req("GET", "/v1/security/audit-logs", viewer_tok)[0], 200)
+                self.assertEqual(_req("POST", "/v1/agents/workspaces", member_tok, {"name": "ws-mem"})[0], 200)
+
+                st_dag, dag_body = _req(
+                    "POST",
+                    "/v1/workflows/dag",
+                    member_tok,
+                    {"workflow_name": "tenant-dag", "steps": [{"step_id": "s1", "action": "echo ok"}]},
+                )
+                self.assertEqual(st_dag, 200)
+                run_id = dag_body["run_id"]
+
+                # 3. Cross-tenant isolation: org_b admin cannot read org_a workflow run
+                self.assertEqual(_req("GET", f"/v1/workflows/dag/{run_id}", admin_a_tok)[0], 200)
+                self.assertEqual(_req("GET", f"/v1/workflows/dag/{run_id}", admin_b_tok)[0], 404)
+
+                # 4. Admin can mint enroll token & verify tamper-resistant audit log chain
+                self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", admin_a_tok, {"max_uses": 1})[0], 200)
+                st_ver, ver_body = _req("GET", "/v1/security/audit-logs/verify", admin_a_tok)
+                self.assertEqual(st_ver, 200)
+                self.assertTrue(ver_body["valid"])
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                if proc.stdout:
+                    proc.stdout.close()
+
 
 if __name__ == "__main__":
     unittest.main()
