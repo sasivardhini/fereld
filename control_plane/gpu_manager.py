@@ -22,8 +22,10 @@ class GPUInventoryManager:
             for idx, g in enumerate(gpus or []):
                 dev_uuid = g.get("uuid") or f"GPU-{worker_id}-{idx}"
                 name = g.get("name") or "Unknown-GPU"
-                vram_total = int(g.get("vram_total_mb") or g.get("memory_mb") or 0)
-                vram_free = int(g.get("vram_free_mb") or vram_total)
+                vram_total_raw = g.get("vram_total_mb") if g.get("vram_total_mb") is not None else g.get("memory_mb")
+                vram_total = int(vram_total_raw if vram_total_raw is not None else 0)
+                vram_free_raw = g.get("vram_free_mb")
+                vram_free = int(vram_free_raw if vram_free_raw is not None else vram_total)
                 mig = g.get("mig_profile")
                 util = float(g.get("utilization_pct") or 0.0)
                 temp = float(g.get("temp_c") or 0.0)

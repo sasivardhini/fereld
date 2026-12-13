@@ -918,6 +918,16 @@ class Phase291314GateTests(unittest.TestCase):
                     subprocess.run(["docker", "rm", "-f", cname.strip()], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", tag_v1, tag_v2], capture_output=True)
 
+    def test_gpu_zero_free_vram_is_not_treated_as_full_free(self):
+        from control_plane.gpu_manager import GPUInventoryManager
+
+        GPUInventoryManager.register_worker_gpus(
+            "w-gpu-zero",
+            [{"uuid": "GPU-ZERO-FREE", "name": "NVIDIA A100", "vram_total_mb": 81920, "vram_free_mb": 0}],
+        )
+        # Must NOT allocate a 0-free-VRAM GPU when 1024 MB is required
+        self.assertEqual(GPUInventoryManager.allocate_gpu("t-need-vram", required_vram_mb=1024), [])
+
 
 if __name__ == "__main__":
     unittest.main()
