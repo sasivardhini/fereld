@@ -2385,6 +2385,11 @@ class Phase291314GateTests(unittest.TestCase):
             try:
                 if method == "GET" and path == "/v1/hosting/templates":
                     return asyncio.run(list_service_templates(auth=auth))
+                if method == "GET" and path == "/status":
+                    return {"total_workers": 2}
+                if method == "GET" and path == f"/v1/hosting/apps/{app_rec['app_id']}/deployments":
+                    from control_plane.routes.hosting import list_app_deployments
+                    return asyncio.run(list_app_deployments(app_rec["app_id"], auth=auth))
                 if method == "POST" and path == "/v1/agents/approvals":
                     return asyncio.run(request_approval(ApprovalCreateReq(**body), auth=auth))
                 if method == "POST" and path == f"/v1/hosting/apps/{app_rec['app_id']}/deploy":
@@ -2548,6 +2553,12 @@ class Phase291314GateTests(unittest.TestCase):
                     }
                 )
                 self.assertEqual(_json.loads(rb_ok["result"]["content"][0]["text"])["deployment_id"], "dep_rb")
+
+            diag_resp = mcp_server.handle_jsonrpc_message(
+                {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "openmodal_diagnose_app", "arguments": {"app_id": app_rec["app_id"]}}}
+            )
+            diag_data = _json.loads(diag_resp["result"]["content"][0]["text"])
+            self.assertEqual(diag_data["active_workers"], 2)
 
     def test_doctor_diagnostics_collects_runtime_fields(self):
         from scripts.doctor import collect_diagnostics

@@ -102,6 +102,18 @@ TOOLS: List[Dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "openmodal_diagnose_app",
+        "description": "Inspect recent deployments, failure statuses, and cluster worker availability for an app to diagnose issues and recommend rollback targets.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app_id": {"type": "string"},
+            },
+            "required": ["app_id"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -218,6 +230,24 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
                 "messages": list(arguments["messages"]),
             },
         )
+
+    if name == "openmodal_diagnose_app":
+        app_id = str(arguments["app_id"]).strip()
+        if not app_id:
+            raise ValueError("app_id must not be empty")
+        deps = _api_request("GET", f"/v1/hosting/apps/{app_id}/deployments").get("deployments", [])
+        status = _api_request("GET", "/status")
+        latest = deps[0] if deps else None
+        last_good = next((d for d in deps if d.get("status") in ("ACTIVE", "SUPERSEDED")), None)
+        return {
+            "app_id": app_id,
+            "latest_deployment": latest,
+            "recommended_rollback_target": last_good.get("deployment_id") if last_good else None,
+            "active_workers": status.get("total_workers", 0),
+            "diagnosis": (
+                f"Latest deployment is {latest.get('status')}" if latest else "No deployments recorded yet"
+            ),
+        }
 
     raise ValueError(f"Unknown MCP tool: {name}")
 
