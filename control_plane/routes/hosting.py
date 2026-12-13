@@ -171,27 +171,48 @@ async def gitlab_webhook(
     x_gitlab_event: str = Header(default="Push Hook", alias="X-Gitlab-Event"),
     x_gitlab_event_uuid: str = Header(default="", alias="X-Gitlab-Event-UUID"),
 ):
-    import hmac
-
     secret = os.getenv("OPENMODAL_GITLAB_WEBHOOK_SECRET", "").strip()
     if not secret:
         raise HTTPException(status_code=503, detail="GitLab webhook secret not configured")
-    if not x_gitlab_token or not hmac.compare_digest(x_gitlab_token, secret):
-        raise HTTPException(status_code=401, detail="Invalid GitLab webhook token")
+    if not HostingPlatform.verify_gitlab_webhook(x_gitlab_token, secret, x_gitlab_event_uuid, x_gitlab_event):
+        raise HTTPException(status_code=401, detail="Invalid token or replayed/missing delivery UUID")
     raw = await request.body()
     try:
         payload = json.loads(raw.decode("utf-8") or "{}")
     except Exception:
         payload = {}
-    repo_url = (payload.get("project") or {}).get("git_http_url") or (payload.get("repository") or {}).get("url") or ""
-    ref = payload.get("ref") or (payload.get("object_attributes") or {}).get("source_branch") or "main"
-    commit_sha = payload.get("checkout_sha") or (payload.get("object_attributes") or {}).get("last_commit", {}).get("id") or ""
-    normalized = {
-        "repository": {"clone_url": repo_url},
-        "ref": ref if str(ref).startswith("refs/") else f"refs/heads/{ref}",
-        "after": commit_sha,
-    }
-    event_name = "pull_request" if "Merge Request" in x_gitlab_event else "push"
+    project = payload.get("project") or {}
+    repo_obj = payload.get("repository") or {}
+    repo_url = project.get("git_http_url") or project.get("web_url") or repo_obj.get("url") or ""
+    if "Merge Request" in x_gitlab_event:
+        attrs = payload.get("object_attributes") or {}
+        if str(attrs.get("action") or "").lower() in ("close", "merge"):
+            return {
+                "status": "IGNORED",
+                "delivery_id": x_gitlab_event_uuid,
+                "event": x_gitlab_event,
+                "triggered_deployments": [],
+            }
+        commit_sha = (attrs.get("last_commit") or {}).get("id") or payload.get("checkout_sha") or ""
+        target_branch = attrs.get("target_branch") or "main"
+        normalized = {
+            "repository": {"clone_url": repo_url, "html_url": project.get("web_url") or repo_url},
+            "pull_request": {
+                "number": attrs.get("iid"),
+                "base": {"ref": target_branch},
+                "head": {"ref": attrs.get("source_branch") or target_branch, "sha": commit_sha},
+            },
+        }
+        event_name = "pull_request"
+    else:
+        ref = payload.get("ref") or "main"
+        commit_sha = payload.get("checkout_sha") or payload.get("after") or ""
+        normalized = {
+            "repository": {"clone_url": repo_url, "html_url": project.get("web_url") or repo_url},
+            "ref": ref if str(ref).startswith("refs/") else f"refs/heads/{ref}",
+            "after": commit_sha,
+        }
+        event_name = "push"
     triggered = HostingPlatform.trigger_webhook_deployments(event_name, normalized)
     return {
         "status": "ACCEPTED",

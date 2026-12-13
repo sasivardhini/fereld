@@ -1096,6 +1096,8 @@ class Phase291314GateTests(unittest.TestCase):
             captured_cmds.append(cmd)
             if cmd[1:3] == ["info", "--format"]:
                 return subprocess.CompletedProcess(cmd, 0, stdout='{"runc":{},"runsc":{"path":"/usr/bin/runsc"}}', stderr="")
+            if cmd[1:3] == ["network", "inspect"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
             return subprocess.CompletedProcess(
                 cmd,
                 0,
@@ -1106,15 +1108,21 @@ class Phase291314GateTests(unittest.TestCase):
         with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
             "shutil.which", return_value="/usr/bin/docker"
         ), patch("subprocess.run", side_effect=_fake_run):
-            # Must fail closed by default when no egress network/proxy is configured
+            # Must fail closed by default when no --internal egress network + proxy is configured
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("OPENMODAL_BROWSER_EGRESS_NETWORK", None)
                 os.environ.pop("OPENMODAL_BROWSER_EGRESS_PROXY", None)
                 os.environ.pop("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", None)
-                with self.assertRaisesRegex(RuntimeError, "network-level egress policy required"):
+                with self.assertRaisesRegex(RuntimeError, "genuine network-level egress policy required"):
                     BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
-            # With egress network configured, passes --network=<egress_net>
-            with patch.dict(os.environ, {"OPENMODAL_BROWSER_EGRESS_NETWORK": "openmodal-egress"}):
+            # With --internal network + filtering proxy configured, passes --network=<egress_net> + proxy env
+            with patch.dict(
+                os.environ,
+                {
+                    "OPENMODAL_BROWSER_EGRESS_NETWORK": "openmodal-egress",
+                    "OPENMODAL_BROWSER_EGRESS_PROXY": "http://10.89.0.2:3128",
+                },
+            ):
                 res = BrowserSandboxRunner.execute_session(
                     "org-b",
                     "ws-1",
@@ -1133,6 +1141,7 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("--read-only", run_cmd)
         self.assertIn("--user=65534:65534", run_cmd)
         self.assertIn("--network=openmodal-egress", run_cmd)
+        self.assertIn("HTTP_PROXY=http://10.89.0.2:3128", run_cmd)
 
         # 3b. Verify network_mode='none' passes --network=none
         with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
@@ -1847,15 +1856,15 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.routes.hosting import gitlab_webhook
         from fastapi import HTTPException
 
-        # 1. GitLab webhook validation + fail-closed when secret missing / wrong
-        async def _call_gitlab(tok: str, body: dict):
+        # 1. GitLab webhook validation + replay deduplication + Merge Request normalization
+        async def _call_gitlab(tok: str, body: dict, *, event: str = "Push Hook", uuid_hdr: str = "gl-1"):
             raw = json.dumps(body).encode("utf-8")
 
             async def _recv():
                 return {"type": "http.request", "body": raw, "more_body": False}
 
             req = Request({"type": "http", "method": "POST", "path": "/v1/hosting/webhooks/gitlab", "headers": []}, _recv)
-            return await gitlab_webhook(req, x_gitlab_token=tok, x_gitlab_event="Push Hook", x_gitlab_event_uuid="gl-1")
+            return await gitlab_webhook(req, x_gitlab_token=tok, x_gitlab_event=event, x_gitlab_event_uuid=uuid_hdr)
 
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("OPENMODAL_GITLAB_WEBHOOK_SECRET", None)
@@ -1867,14 +1876,64 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as ctx401:
                 asyncio.run(_call_gitlab("wrong", {}))
             self.assertEqual(ctx401.exception.status_code, 401)
+            # Missing delivery UUID rejected
+            with self.assertRaises(HTTPException) as ctx_empty:
+                asyncio.run(_call_gitlab("gl-secret", {}, uuid_hdr=""))
+            self.assertEqual(ctx_empty.exception.status_code, 401)
+            # First delivery accepted
             res = asyncio.run(
                 _call_gitlab(
                     "gl-secret",
                     {"project": {"git_http_url": "https://gitlab.example.com/a/b.git"}, "ref": "refs/heads/main", "checkout_sha": "abc123"},
+                    uuid_hdr="gl-uuid-1",
                 )
             )
             self.assertEqual(res["status"], "ACCEPTED")
-            self.assertEqual(res["delivery_id"], "gl-1")
+            self.assertEqual(res["delivery_id"], "gl-uuid-1")
+            # Replay of same UUID rejected with 401
+            with self.assertRaises(HTTPException) as ctx_replay:
+                asyncio.run(
+                    _call_gitlab(
+                        "gl-secret",
+                        {"project": {"git_http_url": "https://gitlab.example.com/a/b.git"}, "ref": "refs/heads/main", "checkout_sha": "abc123"},
+                        uuid_hdr="gl-uuid-1",
+                    )
+                )
+            self.assertEqual(ctx_replay.exception.status_code, 401)
+            # Closed MR ignored cleanly
+            res_mr_close = asyncio.run(
+                _call_gitlab(
+                    "gl-secret",
+                    {"object_attributes": {"iid": 42, "action": "close", "target_branch": "main"}},
+                    event="Merge Request Hook",
+                    uuid_hdr="gl-uuid-mr-close",
+                )
+            )
+            self.assertEqual(res_mr_close["status"], "IGNORED")
+            # Open MR normalized with pr_number & head sha
+            with patch("control_plane.hosting.HostingPlatform.trigger_webhook_deployments", return_value=[{"task_id": "t-mr"}]) as m_trig:
+                res_mr_open = asyncio.run(
+                    _call_gitlab(
+                        "gl-secret",
+                        {
+                            "project": {"git_http_url": "https://gitlab.example.com/a/b.git"},
+                            "object_attributes": {
+                                "iid": 42,
+                                "action": "open",
+                                "target_branch": "main",
+                                "source_branch": "feat-x",
+                                "last_commit": {"id": "deadbeef"},
+                            },
+                        },
+                        event="Merge Request Hook",
+                        uuid_hdr="gl-uuid-mr-open",
+                    )
+                )
+                self.assertEqual(res_mr_open["status"], "ACCEPTED")
+                ev, norm_payload = m_trig.call_args[0]
+                self.assertEqual(ev, "pull_request")
+                self.assertEqual(norm_payload["pull_request"]["number"], 42)
+                self.assertEqual(norm_payload["pull_request"]["head"]["sha"], "deadbeef")
 
         # 2. Live PostgreSQL connection pool recovery after connection close/drop
         pg_url = (

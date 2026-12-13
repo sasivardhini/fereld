@@ -706,25 +706,37 @@ class HostingPlatform:
             return dict(cur.fetchone())
 
     @staticmethod
-    def verify_github_webhook(raw_body: bytes, signature_header: str, secret: str, delivery_id: str, event_type: str) -> bool:
+    def record_webhook_delivery_once(delivery_id: str, provider: str, event_type: str) -> bool:
+        """Persists delivery_id atomically and returns False if replayed or missing."""
+        if not delivery_id or not delivery_id.strip():
+            return False
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT delivery_id FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id.strip(),))
+            if cur.fetchone():
+                return False
+            cur.execute(
+                "INSERT INTO webhook_deliveries (delivery_id, provider, event_type, processed_at) VALUES (?, ?, ?, ?)",
+                (delivery_id.strip(), provider, event_type, now),
+            )
+        return True
+
+    @classmethod
+    def verify_github_webhook(cls, raw_body: bytes, signature_header: str, secret: str, delivery_id: str, event_type: str) -> bool:
         """Verifies HMAC-SHA256 GitHub webhook signature and enforces replay resistance."""
         if not signature_header or not signature_header.startswith("sha256="):
             return False
         expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, signature_header.strip()):
             return False
-        if not delivery_id:
+        return cls.record_webhook_delivery_once(delivery_id, "github", event_type)
+
+    @classmethod
+    def verify_gitlab_webhook(cls, token_header: str, secret: str, delivery_id: str, event_type: str) -> bool:
+        """Verifies GitLab secret token and enforces replay resistance via X-Gitlab-Event-UUID."""
+        if not token_header or not secret or not hmac.compare_digest(token_header.strip(), secret.strip()):
             return False
-        now = time.time()
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("SELECT delivery_id FROM webhook_deliveries WHERE delivery_id = ?", (delivery_id,))
-            if cur.fetchone():
-                return False  # Replay rejected!
-            cur.execute(
-                "INSERT INTO webhook_deliveries (delivery_id, provider, event_type, processed_at) VALUES (?, 'github', ?, ?)",
-                (delivery_id, event_type, now),
-            )
-        return True
+        return cls.record_webhook_delivery_once(delivery_id, "gitlab", event_type)
 
     @classmethod
     def trigger_webhook_deployments(cls, event_type: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
