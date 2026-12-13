@@ -2575,6 +2575,30 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 generate_env_file(env_path)
 
+    def test_qualify_cuda_reports_blocked_without_gpu_and_passes_with_mocked_nvidia(self):
+        import subprocess
+        from scripts.qualify_cuda import run_cuda_qualification
+
+        with patch("shutil.which", side_effect=lambda name: None if name == "nvidia-smi" else "/usr/bin/git"):
+            blocked = run_cuda_qualification(execute_docker_gpu=False)
+            self.assertEqual(blocked["status"], "BLOCKED_EXTERNAL")
+
+        def _fake_which(name):
+            return f"/usr/bin/{name}"
+
+        def _fake_run(cmd, **kwargs):
+            if cmd[0].endswith("nvidia-smi"):
+                return subprocess.CompletedProcess(cmd, 0, stdout="GPU-123, NVIDIA RTX 4090, 24564 MiB, 550.54\n", stderr="")
+            if cmd[0].endswith("docker"):
+                return subprocess.CompletedProcess(cmd, 0, stdout="GPU 0: NVIDIA RTX 4090\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ec7face\n", stderr="")
+
+        with patch("shutil.which", side_effect=_fake_which), patch("subprocess.run", side_effect=_fake_run):
+            ok = run_cuda_qualification(execute_docker_gpu=True)
+            self.assertEqual(ok["status"], "PASS")
+            self.assertTrue(ok["docker_gpu_passthrough"])
+            self.assertEqual(ok["gpus"][0]["uuid"], "GPU-123")
+
 
 if __name__ == "__main__":
     unittest.main()
