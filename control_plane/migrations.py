@@ -850,6 +850,95 @@ def _migration_0006_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         cur.execute(f"DROP TABLE IF EXISTS {tbl}")
 
 
+def _migration_0007_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS gpu_devices (
+            device_uuid TEXT PRIMARY KEY,
+            worker_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            vram_total_mb INTEGER NOT NULL DEFAULT 0,
+            vram_free_mb INTEGER NOT NULL DEFAULT 0,
+            mig_profile TEXT,
+            utilization_pct {real_t} DEFAULT 0.0,
+            temp_c {real_t} DEFAULT 0.0,
+            allocated_task_id TEXT,
+            updated_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS cloud_provision_jobs (
+            job_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            region TEXT NOT NULL,
+            gpu_type TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 1,
+            max_hourly_usd {real_t} NOT NULL,
+            spot INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'PLANNED',
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS token_usage_logs (
+            id {auto_pk},
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            model_id TEXT NOT NULL,
+            prompt_tokens INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            total_tokens INTEGER NOT NULL DEFAULT 0,
+            ttft_ms {real_t} DEFAULT 0.0,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS agent_workspaces (
+            workspace_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            sandbox_id TEXT,
+            status TEXT NOT NULL DEFAULT 'RUNNING',
+            checkpoint_json TEXT NOT NULL DEFAULT '{{}}',
+            expires_at {real_t},
+            created_at {real_t} NOT NULL,
+            updated_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS approval_gates (
+            gate_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            workspace_id TEXT,
+            task_id TEXT,
+            action_name TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{{}}',
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            approved_by TEXT,
+            created_at {real_t} NOT NULL,
+            resolved_at {real_t}
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_gpu_devices_worker ON gpu_devices (worker_id, allocated_task_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_token_usage_org ON token_usage_logs (org_id, created_at DESC)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_approval_gates_org ON approval_gates (org_id, status)")
+
+
+def _migration_0007_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for tbl in ("approval_gates", "agent_workspaces", "token_usage_logs", "cloud_provision_jobs", "gpu_devices"):
+        cur.execute(f"DROP TABLE IF EXISTS {tbl}")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -857,6 +946,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=4, name="0004_ha_leases_cross_replica_and_tenant_keys", up=_migration_0004_up, down=_migration_0004_down),
     Migration(version=5, name="0005_security_audit_policies_and_identities", up=_migration_0005_up, down=_migration_0005_down),
     Migration(version=6, name="0006_hosting_and_networking", up=_migration_0006_up, down=_migration_0006_down),
+    Migration(version=7, name="0007_gpu_inference_and_agent_platform", up=_migration_0007_up, down=_migration_0007_down),
 ]
 
 

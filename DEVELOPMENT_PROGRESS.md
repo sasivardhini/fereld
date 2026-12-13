@@ -66,12 +66,35 @@
 - [x] Domain ownership DNS TXT verification token & tenant-isolated internal service discovery (`resolve_internal_service`)
 - [ ] Live ACME Let's Encrypt production DNS-01/HTTP-01 issuance & renewal integration test
 
-## Remaining Phases
-- [ ] Phase 7 — GPU compute and cloud provisioning
-- [ ] Phase 8 — High-performance AI inference
-- [ ] Phase 9 — AI agent execution platform
-- [ ] Phase 10 — Modern frontend and developer experience
-- [ ] Phase 11 — Observability and operations
-- [ ] Phase 12 — Enterprise billing and governance
-- [ ] Phase 13 — Software engineering excellence
-- [ ] Phase 14 — Release qualification
+## Phase 7 — GPU Compute and Cloud Provisioning
+- [x] GPU UUID inventory, MIG profile tracking, VRAM-aware placement & ordered GPU fallback preferences ([control_plane/gpu_manager.py](control_plane/gpu_manager.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
+- [x] SkyPilot multi-cloud spec generator (`aws`, `gcp`, `azure`, `runpod`, `lambda`) with `max_hourly_usd` spend-cap guard
+- [ ] Live CUDA tensor execution & multi-GPU cloud worker provisioning (requires authorized GPU/cloud hardware)
+
+## Phase 8 — High-Performance AI Inference
+- [x] Token usage & TTFT metering (`InferenceMeter`, `token_usage_logs`, `/v1/inference/usage`) and SHA-256 artifact integrity verification ([control_plane/agent_platform.py](control_plane/agent_platform.py))
+- [ ] Live vLLM / SGLang / llama.cpp TTFT & TPS hardware benchmarks
+
+## Phase 9 — AI Agent Execution Platform
+- [x] Persistent agent workspaces (`agent_workspaces`), state checkpoints, pause/resume, and human approval gates (`approval_gates`, `/v1/agents/*`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
+- [x] Strict TypeScript SDK (`sdk-ts/src/index.ts`, `sdk-ts/tsconfig.json`)
+- [ ] Temporal worker integration & isolated headless browser automation
+
+## Phase 10 — Modern Frontend & Developer Experience
+- [x] TypeScript SDK (`@openmodal/sdk`) & existing interactive web dashboard
+- [ ] Standalone React + TypeScript SPA dashboard & interactive API playground
+
+## Phase 11 — Observability and Operations
+- [x] Structured JSON logging, `X-Correlation-ID` propagation, secret-redacted diagnostic bundle (`/v1/ops/diagnostics`), and Grafana dashboard template ([control_plane/observability.py](control_plane/observability.py), [deploy/grafana/openmodal-dashboard.json](deploy/grafana/openmodal-dashboard.json))
+- [ ] Live OpenTelemetry collector & Alertmanager delivery tests
+
+## Phase 12 — Enterprise Billing and Governance
+- [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
+- [ ] Stripe refund/chargeback reconciliation & usage CSV/JSON export
+
+## Phase 13 — Software Engineering Excellence
+- [x] Ruff configuration (`pyproject.toml`), strict TypeScript config (`sdk-ts/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
+- [ ] Cosign artifact signing, Trivy/SBOM CI gates, and 1,000-worker load/chaos tests
+
+## Phase 14 — Release Qualification
+- [ ] 90%+ critical-path coverage gate, 1,000 connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)
