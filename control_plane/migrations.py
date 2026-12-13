@@ -946,6 +946,39 @@ def _migration_0007_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         cur.execute(f"DROP TABLE IF EXISTS {tbl}")
 
 
+def _migration_0008_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS org_budgets (
+            org_id TEXT PRIMARY KEY,
+            monthly_limit_cents BIGINT NOT NULL,
+            alert_threshold_pct INTEGER NOT NULL DEFAULT 80,
+            updated_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS project_cost_allocation (
+            id {auto_pk},
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            project_id TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            cost_cents BIGINT NOT NULL DEFAULT 0,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_cost_alloc_org ON project_cost_allocation (org_id, project_id)")
+
+
+def _migration_0008_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS project_cost_allocation")
+    cur.execute("DROP TABLE IF EXISTS org_budgets")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -954,6 +987,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=5, name="0005_security_audit_policies_and_identities", up=_migration_0005_up, down=_migration_0005_down),
     Migration(version=6, name="0006_hosting_and_networking", up=_migration_0006_up, down=_migration_0006_down),
     Migration(version=7, name="0007_gpu_inference_and_agent_platform", up=_migration_0007_up, down=_migration_0007_down),
+    Migration(version=8, name="0008_budgets_and_cost_allocation", up=_migration_0008_up, down=_migration_0008_down),
 ]
 
 

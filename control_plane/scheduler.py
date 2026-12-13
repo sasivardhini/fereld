@@ -135,6 +135,7 @@ class CronScheduler:
     def __init__(self):
         self.is_running = False
         self.task: Optional[asyncio.Task] = None
+        self._last_backup_at: float = 0.0
 
     def start(self):
         self.is_running = True
@@ -236,6 +237,16 @@ class CronScheduler:
                     next_run = job.get("next_run_at", 0)
                     if now >= next_run:
                         await self._trigger_job(job)
+
+                # 5. Scheduled backups when OPENMODAL_BACKUP_DIR is configured
+                import os
+                bkp_dir = os.getenv("OPENMODAL_BACKUP_DIR", "").strip()
+                if bkp_dir:
+                    interval = float(os.getenv("OPENMODAL_BACKUP_INTERVAL_SECONDS", "3600"))
+                    if (now - self._last_backup_at) >= interval:
+                        self._last_backup_at = now
+                        ext = "dump" if os.getenv("OPENMODAL_DATABASE_URL", "").startswith("postgres") else "db"
+                        DurableScheduler.backup_database(os.path.join(bkp_dir, f"openmodal_{int(now)}.{ext}"))
             except Exception as e:
                 print(f"Error in scheduler loop: {e}")
 
