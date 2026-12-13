@@ -1,6 +1,5 @@
 import argparse
 import asyncio
-import io
 import json
 import os
 import signal
@@ -221,7 +220,7 @@ def volume_put(vol_name: str, local_path: str, remote_path: str = ""):
         },
         method="POST"
     )
-    with urllib.request.urlopen(req, timeout=30) as res:
+    with urllib.request.urlopen(req, timeout=30):
         print(f"\033[32m✔ Successfully uploaded\033[0m {local_path} ({len(file_bytes):,} B) -> \033[36m{vol_name}:{dest}\033[0m")
 
 def volume_get(vol_name: str, remote_path: str, local_path: str):
@@ -396,11 +395,11 @@ def run_script(target: str, raw_args: list):
         if k in sig.parameters:
             param = sig.parameters[k]
             ann = param.annotation
-            if ann == int:
+            if ann is int:
                 cast_kwargs[k] = int(v)
-            elif ann == float:
+            elif ann is float:
                 cast_kwargs[k] = float(v)
-            elif ann == bool and isinstance(v, str):
+            elif ann is bool and isinstance(v, str):
                 cast_kwargs[k] = v.lower() in ("true", "1", "yes")
             else:
                 cast_kwargs[k] = v
@@ -620,7 +619,7 @@ def token_list():
 def token_create(name: str, role: str = "member", org_id: str = "default-org"):
     res = api_request("/v1/keys", method="POST", data={"name": name, "role": role, "org_id": org_id})
     if res and res.get("token"):
-        print(f"\033[32m✔ API Key created successfully!\033[0m")
+        print("\033[32m✔ API Key created successfully!\033[0m")
         print(f"  • Name:  {res['name']}")
         print(f"  • Role:  \033[33m{res['role']}\033[0m")
         print(f"  • Org:   {res['org_id']}")
@@ -821,8 +820,8 @@ def lora_list():
     print(f"\n🎯 \033[1mOpenModal Dynamic LoRA Adapters ({len(loras)})\033[0m")
     print(f"{'ADAPTER ID':<25} {'BASE MODEL':<35} {'APP'}")
     print("-" * 75)
-    for l in loras:
-        print(f"\033[36m{l['adapter_id']:<25}\033[0m {l.get('base_model', '-'):<35} {l.get('app_name', '-')}")
+    for lora in loras:
+        print(f"\033[36m{lora['adapter_id']:<25}\033[0m {lora.get('base_model', '-'):<35} {lora.get('app_name', '-')}")
     print("=" * 75 + "\n")
 
 def domain_list():
@@ -938,7 +937,8 @@ def main():
     del_parser.add_argument("name", help="Secret name to delete")
 
     # openmodal status
-    subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
+    status_parser = subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
+    status_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
     # openmodal test [pattern]
     test_parser = subparsers.add_parser("test", help="Run OpenModal regression test suite across examples")
@@ -1247,6 +1247,9 @@ def main():
 
     elif args.command == "status":
         res = api_request("/api/status")
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+            return
         print("\n⚡ \033[1mOpenModal Cluster Status\033[0m")
         print(f"  • Active Workers: {res.get('total_workers', 0)}")
         print(f"  • Total Tasks:    {res.get('total_tasks', 0)}")
