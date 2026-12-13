@@ -330,11 +330,12 @@ class TemporalWorkflowAdapter:
         if cls.is_temporal_available() and target_addr:
             from temporalio.client import Client
 
+            cls.validate_temporal_steps(steps)
             wf_id = f"om-wf-{uuid.uuid4().hex[:12]}"
             client = await Client.connect(target_addr, namespace=namespace)
             handle = await client.start_workflow(
-                workflow_name,
-                {"org_id": org_id, "steps": steps, "payload": payload or {}},
+                "OpenModalDagWorkflow",
+                {"org_id": org_id, "workflow_name": workflow_name, "steps": steps, "payload": payload or {}},
                 id=wf_id,
                 task_queue=task_queue,
             )
@@ -402,45 +403,28 @@ class TemporalWorkflowAdapter:
         )
 
     @staticmethod
-    async def _execute_step_real(step: Dict[str, Any]) -> Dict[str, Any]:
-        """Executes a workflow step via OpenModal's real task/DAG/http/command runner and raises on failure."""
-        import asyncio
-        import subprocess
-        from .database import Database
+    def validate_temporal_steps(steps: List[Dict[str, Any]]) -> None:
+        """Fail closed until durable, isolated task dispatch is implemented."""
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("Temporal requires a non-empty list of steps")
+        for step in steps:
+            if not isinstance(step, dict):
+                raise ValueError("Invalid Temporal step")
+            if "command" in step:
+                raise ValueError("Host commands are not supported by Temporal; use isolated task execution")
+            if any(key in step for key in ("app_name", "function_name", "payload_b64", "org_id", "depends_on")):
+                raise ValueError("Temporal task dispatch and dependency execution are not yet supported")
+            if step.get("action") != "noop":
+                raise ValueError("Only explicit noop Temporal steps are currently supported")
 
-        step_name = str(step.get("name") or step.get("id") or "step")
+    @staticmethod
+    async def _execute_step_real(step: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute an explicit no-op; never report unexecuted work as completed."""
+        TemporalWorkflowAdapter.validate_temporal_steps([step])
+        step_name = str(step.get("name") or step.get("step_id") or step.get("id") or "step")
         if step.get("fail"):
             raise RuntimeError(f"Step '{step_name}' failed: {step.get('error') or 'explicit failure'}")
-
-        if step.get("command"):
-            cmd = step["command"] if isinstance(step["command"], list) else ["sh", "-c", str(step["command"])]
-            proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False, timeout=30)
-            if proc.returncode != 0:
-                raise RuntimeError(f"Step '{step_name}' command failed (rc={proc.returncode}): {proc.stderr.strip()}")
-            return {"step": step_name, "status": "COMPLETED", "stdout": proc.stdout.strip()}
-
-        if step.get("function_name") or step.get("app_name"):
-            tid = f"wf-task-{uuid.uuid4().hex[:10]}"
-            Database.save_task({
-                "task_id": tid,
-                "app_name": str(step.get("app_name") or "workflow"),
-                "function_name": str(step.get("function_name") or step_name),
-                "image": str(step.get("image") or "python:3.10-slim"),
-                "org_id": str(step.get("org_id") or "default-org"),
-                "region": str(step.get("region") or "local"),
-                "payload_b64": str(step.get("payload_b64") or ""),
-                "status": "QUEUED",
-            })
-            return {"step": step_name, "status": "QUEUED", "task_id": tid}
-
-        from .durable_scheduler import PersistentWorkflowEngine
-        run = PersistentWorkflowEngine.create_run(
-            org_id=str(step.get("org_id") or "default-org"),
-            workflow_name=f"activity-{step_name}",
-            steps=[{"step_id": step_name, "action": str(step.get("action") or step_name), "name": step_name, "payload": step.get("payload") or {}}],
-            payload=step.get("payload") or {},
-        )
-        return {"step": step_name, "status": "COMPLETED", "run_id": run.get("run_id")}
+        return {"step": step_name, "status": "COMPLETED"}
 
     @classmethod
     async def get_workflow_status(
