@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 from control_plane import config
 from control_plane.database import Database, get_db, init_db
+from control_plane.hosting import HostingPlatform
 from control_plane.state import TaskRecord
-from scripts.migrate_sqlite_to_postgres import migrate, TABLES
+from scripts.migrate_sqlite_to_postgres import migrate, TABLES, V2_SCHEMA_TABLES
 
 
 class MigrationTests(unittest.TestCase):
@@ -32,10 +33,15 @@ class MigrationTests(unittest.TestCase):
                 Database.save_secret("test-secret", {"TOKEN": "fixture-only"}, org)
                 task = TaskRecord(task_id="migration-task", app_name="test", function_name="fn", image="python:3.10-slim", org_id=org, region="east", payload_b64="opaque", status="QUEUED")
                 Database.save_task(task.model_dump())
+                proj = HostingPlatform.create_project(org, "mig-proj")
+                env = HostingPlatform.create_environment(org, proj["project_id"], "prod")
+                app = HostingPlatform.create_app(org, proj["project_id"], env["env_id"], "mig-app")
                 with closing(get_db()) as conn:
-                    source_counts = {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in TABLES}
+                    source_counts = {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in (*TABLES, *V2_SCHEMA_TABLES)}
             with patch.object(config, "DATABASE_URL", os.environ["OPENMODAL_POSTGRES_MIGRATION_TEST_URL"]):
                 self.assertEqual(migrate(path), source_counts)
+                with closing(get_db()) as conn:
+                    self.assertEqual(conn.execute("SELECT name FROM hosted_apps WHERE app_id = ?", (app["app_id"],)).fetchone()["name"], "mig-app")
                 self.assertEqual(Database.validate_token(key["token"])["org_id"], org)
                 self.assertEqual(Database.get_wallet(org)["balance_usd"], 10.0)
                 self.assertEqual(Database.get_secret("test-secret", org), {"TOKEN": "fixture-only"})

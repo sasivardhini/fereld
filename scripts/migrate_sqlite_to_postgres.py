@@ -23,17 +23,39 @@ TABLES = (
     "artifact_blobs", "ha_cluster_nodes", "registered_llms", "sandboxes",
     "lora_adapters", "custom_domains", "acme_challenges", "volumes",
 )
-V2_SCHEMA_TABLES = frozenset({
-    "schema_migrations", "agent_workspaces", "api_key_metadata", "app_deployments",
-    "app_volumes", "approval_gates", "audit_logs", "backup_history",
-    "cloud_provision_jobs", "dag_workflow_runs", "dag_workflow_steps",
-    "dead_letter_tasks", "environments", "gpu_devices", "hosted_apps",
-    "managed_services", "org_budgets", "org_quotas", "payment_bindings",
-    "project_cost_allocation", "projects", "replica_messages", "scheduler_leases",
-    "service_accounts", "task_attempts", "task_outbox", "token_usage_logs",
-    "webhook_deliveries", "worker_enrollment_tokens", "worker_identities",
+V2_SCHEMA_TABLES = (
+    "schema_migrations",
+    "service_accounts",
+    "api_key_metadata",
+    "worker_identities",
+    "worker_enrollment_tokens",
     "workers_state",
-})
+    "scheduler_leases",
+    "task_attempts",
+    "task_outbox",
+    "dead_letter_tasks",
+    "replica_messages",
+    "org_quotas",
+    "org_budgets",
+    "project_cost_allocation",
+    "payment_bindings",
+    "token_usage_logs",
+    "audit_logs",
+    "approval_gates",
+    "backup_history",
+    "projects",
+    "environments",
+    "hosted_apps",
+    "app_deployments",
+    "app_volumes",
+    "managed_services",
+    "webhook_deliveries",
+    "gpu_devices",
+    "cloud_provision_jobs",
+    "agent_workspaces",
+    "dag_workflow_runs",
+    "dag_workflow_steps",
+)
 IDENTITY_TABLES = ("queues", "compute_telemetry", "workflow_steps", "billing_transactions")
 
 
@@ -56,6 +78,7 @@ def migrate(source_path: Path) -> dict:
         allowed_tables = set(TABLES) | set(V2_SCHEMA_TABLES)
         if not set(TABLES).issubset(source_tables) or not source_tables.issubset(allowed_tables):
             raise ValueError("Source tables do not match the current OpenModal schema; upgrade a backup first")
+        ordered_tables = list(TABLES) + [t for t in V2_SCHEMA_TABLES if t in source_tables]
         with closing(get_db()) as target, target:
             # Uses the same transaction lock as schema initialization.
             _begin_serialized_write(target, 761001)
@@ -63,10 +86,12 @@ def migrate(source_path: Path) -> dict:
             if existing:
                 raise ValueError("Target schema is not empty; refusing to overwrite data")
             _initialize_schema(target)
-            # Replace only the seed records in the transaction we just created.
+            # Replace only the seed/bootstrap records in the transaction we just created.
             for table in ("billing_wallets", "api_keys", "organizations"):
                 target.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))
-            for table in TABLES:
+            if "schema_migrations" in source_tables:
+                target.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier("schema_migrations")))
+            for table in ordered_tables:
                 columns = [row["name"] for row in source.execute(f'PRAGMA table_info("{table}")')]
                 target_columns = {
                     row["column_name"] for row in target.execute(
@@ -91,9 +116,17 @@ def migrate(source_path: Path) -> dict:
                     raise RuntimeError(f"Row count mismatch for {table}")
                 counts[table] = total
             # Explicit IDs must not collide with subsequent identity inserts.
-            for table in IDENTITY_TABLES:
-                maximum = target.execute(sql.SQL("SELECT MAX(id) AS n FROM {}").format(sql.Identifier(table))).fetchone()["n"]
-                target.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), ?, ?)", (table, maximum or 1, maximum is not None))
+            for table in ordered_tables:
+                has_id = target.execute(
+                    "SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? AND column_name='id'",
+                    (table,),
+                ).fetchone()
+                if not has_id:
+                    continue
+                seq_row = target.execute("SELECT pg_get_serial_sequence(?, 'id') AS seq", (table,)).fetchone()
+                if seq_row and seq_row["seq"]:
+                    maximum = target.execute(sql.SQL("SELECT MAX(id) AS n FROM {}").format(sql.Identifier(table))).fetchone()["n"]
+                    target.execute("SELECT setval(?, ?, ?)", (seq_row["seq"], maximum or 1, maximum is not None))
             # No automatic retry or truncation. The context commits only after
             # every table and identity sequence has been checked.
     return counts

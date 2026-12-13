@@ -1077,11 +1077,34 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.database import Database
         from control_plane.hosting import HostingPlatform
 
-        # 1. InferenceEngineAdapter forwards chat completion & records token usage
+        # 1. InferenceEngineAdapter forwards JSON & streaming chat completions with Bearer auth & error handling
+        seen_auth = []
+
         class _OpenAIServer(BaseHTTPRequestHandler):
             def do_POST(self):
+                seen_auth.append(self.headers.get("Authorization"))
                 length = int(self.headers.get("Content-Length") or 0)
-                _ = self.rfile.read(length)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if body.get("force_error"):
+                    err = b'{"error":"bad upstream"}'
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+                if body.get("stream"):
+                    chunks = (
+                        b'data: {"id":"chatcmpl-s1","model":"llama-3.1-8b","choices":[{"delta":{"content":"hi"}}]}\n\n'
+                        b'data: {"id":"chatcmpl-s1","model":"llama-3.1-8b","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\n'
+                        b"data: [DONE]\n\n"
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(chunks)))
+                    self.end_headers()
+                    self.wfile.write(chunks)
+                    return
                 payload = json.dumps(
                     {
                         "id": "chatcmpl-test",
@@ -1104,21 +1127,40 @@ class Phase291314GateTests(unittest.TestCase):
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         try:
-            with patch.dict(os.environ, {"OPENMODAL_VLLM_URL": f"http://127.0.0.1:{port}/v1"}):
+            with patch.dict(
+                os.environ,
+                {"OPENMODAL_VLLM_URL": f"http://127.0.0.1:{port}/v1", "OPENMODAL_VLLM_API_KEY": "sk-vllm-secret"},
+            ):
                 out = InferenceEngineAdapter.forward_chat_completion(
                     org_id="org-inf",
                     engine="vllm",
                     request_body={"model": "llama-3.1-8b", "messages": [{"role": "user", "content": "ping"}]},
                 )
-            self.assertEqual(out["choices"][0]["message"]["content"], "pong")
+                self.assertEqual(out["choices"][0]["message"]["content"], "pong")
+                streamed = b"".join(
+                    InferenceEngineAdapter.stream_chat_completion(
+                        org_id="org-inf",
+                        engine="vllm",
+                        request_body={"model": "llama-3.1-8b", "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                ).decode("utf-8")
+                self.assertIn("data: [DONE]", streamed)
+                with self.assertRaises(RuntimeError) as err_ctx:
+                    InferenceEngineAdapter.forward_chat_completion(
+                        org_id="org-inf",
+                        engine="vllm",
+                        request_body={"model": "llama-3.1-8b", "force_error": True},
+                    )
+                self.assertIn("Inference upstream HTTP 502", str(err_ctx.exception))
+            self.assertTrue(all(a == "Bearer sk-vllm-secret" for a in seen_auth))
             summary = InferenceMeter.get_usage_summary("org-inf")
-            self.assertEqual(summary["prompt_tokens"], 12)
-            self.assertEqual(summary["completion_tokens"], 8)
+            self.assertEqual(summary["prompt_tokens"], 17)
+            self.assertEqual(summary["completion_tokens"], 11)
         finally:
             srv.shutdown()
             srv.server_close()
 
-        # 2. Private Git HTTPS auth uses org secret and redacts token in errors
+        # 2. Private Git HTTPS auth uses GIT_ASKPASS (never cmdline argv) and redacts token in errors
         org_git = Database.create_organization("git-priv-org")["org_id"]
         proj = HostingPlatform.create_project(org_git, "priv-proj")
         env = HostingPlatform.create_environment(org_git, proj["project_id"], "prod")
@@ -1126,9 +1168,11 @@ class Phase291314GateTests(unittest.TestCase):
         Database.save_secret("git-credentials", {"token": "glpat_super_secret_tok"}, org_git)
 
         seen_cmds = []
+        seen_envs = []
 
         def _fail_clone(cmd, **kwargs):
             seen_cmds.append(cmd)
+            seen_envs.append(kwargs.get("env") or {})
             return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: auth failed for glpat_super_secret_tok")
 
         with patch("subprocess.run", side_effect=_fail_clone):
@@ -1139,7 +1183,10 @@ class Phase291314GateTests(unittest.TestCase):
                 )
         self.assertNotIn("glpat_super_secret_tok", str(ctx.exception))
         self.assertIn("[REDACTED]", str(ctx.exception))
-        self.assertTrue(any("Authorization: Bearer glpat_super_secret_tok" in str(arg) for arg in seen_cmds[0]))
+        self.assertFalse(any("glpat_super_secret_tok" in str(arg) for arg in seen_cmds[0]))
+        self.assertTrue(seen_envs[0].get("GIT_ASKPASS"))
+        self.assertEqual(seen_envs[0].get("OPENMODAL_GIT_ASKPASS_TOKEN"), "glpat_super_secret_tok")
+        self.assertFalse(os.path.exists(seen_envs[0]["GIT_ASKPASS"]))
 
     def test_gateway_traffic_probe_failure_rolls_back_and_preserves_old_container(self):
         import tempfile
@@ -2241,78 +2288,71 @@ class Phase291314GateTests(unittest.TestCase):
                 subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
                 subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
 
-    def test_inference_forwarding_and_private_git_repo_auth(self):
-        import json
-        import subprocess
+    def test_db_connection_context_manager_propagates_commit_failure(self):
+        from unittest.mock import MagicMock
+        from control_plane.db_backend import UnifiedConnection
+
+        raw = MagicMock()
+        raw.commit.side_effect = RuntimeError("disk full / serialization failure")
+        conn = UnifiedConnection(raw, pg=False, pool=None)
+        with self.assertRaisesRegex(RuntimeError, "serialization failure"):
+            with conn:
+                pass
+        raw.rollback.assert_called_once()
+        raw.close.assert_called_once()
+
+    def test_gateway_probe_rejects_redirects_and_wrong_deployment(self):
+        import tempfile
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from control_plane.agent_platform import InferenceEngineAdapter, InferenceMeter
-        from control_plane.database import Database
         from control_plane.hosting import HostingPlatform
 
-        # 1. InferenceEngineAdapter forwards chat completion & records token usage
-        class _OpenAIServer(BaseHTTPRequestHandler):
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length") or 0)
-                _ = self.rfile.read(length)
-                payload = json.dumps(
-                    {
-                        "id": "chatcmpl-test",
-                        "model": "llama-3.1-8b",
-                        "choices": [{"message": {"role": "assistant", "content": "pong"}}],
-                        "usage": {"prompt_tokens": 12, "completion_tokens": 8},
-                    }
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+        class _RedirectOrWrongDep(BaseHTTPRequestHandler):
+            mode = "redirect"
+
+            def do_GET(self):
+                if self.mode == "redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.send_header("X-OpenModal-Deployment", "dep-stale")
+                    self.end_headers()
 
             def log_message(self, fmt, *args):
                 return
 
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), _OpenAIServer)
-        port = srv.server_address[1]
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectOrWrongDep)
+        gw_port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
         try:
-            with patch.dict(os.environ, {"OPENMODAL_VLLM_URL": f"http://127.0.0.1:{port}/v1"}):
-                out = InferenceEngineAdapter.forward_chat_completion(
-                    org_id="org-inf",
-                    engine="vllm",
-                    request_body={"model": "llama-3.1-8b", "messages": [{"role": "user", "content": "ping"}]},
-                )
-            self.assertEqual(out["choices"][0]["message"]["content"], "pong")
-            summary = InferenceMeter.get_usage_summary("org-inf")
-            self.assertEqual(summary["prompt_tokens"], 12)
-            self.assertEqual(summary["completion_tokens"], 8)
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cfg_path = os.path.join(tmpdir, "Caddyfile")
+                with open(cfg_path, "w") as f:
+                    f.write("# prev\n")
+                app = {
+                    "app_id": "app-gw-redir",
+                    "name": "gw-redir",
+                    "org_id": "org-gw-redir",
+                    "healthcheck_path": "/health",
+                }
+                with patch.dict(
+                    os.environ,
+                    {
+                        "OPENMODAL_GATEWAY_CONFIG_PATH": cfg_path,
+                        "OPENMODAL_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
+                    },
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "Gateway traffic probe failed"):
+                        HostingPlatform._switch_gateway_traffic(app, "cand-1", 18081, deployment_id="dep-new")
+                    _RedirectOrWrongDep.mode = "wrong_dep"
+                    with self.assertRaisesRegex(RuntimeError, "Gateway traffic probe failed"):
+                        HostingPlatform._switch_gateway_traffic(app, "cand-1", 18081, deployment_id="dep-new")
         finally:
             srv.shutdown()
             srv.server_close()
-
-        # 2. Private Git HTTPS auth uses org secret and redacts token in errors
-        org_git = Database.create_organization("git-priv-org")["org_id"]
-        proj = HostingPlatform.create_project(org_git, "priv-proj")
-        env = HostingPlatform.create_environment(org_git, proj["project_id"], "prod")
-        app = HostingPlatform.create_app(org_git, proj["project_id"], env["env_id"], "priv-app", git_url="https://git.internal/org/repo.git")
-        Database.save_secret("git-credentials", {"token": "glpat_super_secret_tok"}, org_git)
-
-        seen_cmds = []
-
-        def _fail_clone(cmd, **kwargs):
-            seen_cmds.append(cmd)
-            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: auth failed for glpat_super_secret_tok")
-
-        with patch("subprocess.run", side_effect=_fail_clone):
-            with self.assertRaises(RuntimeError) as ctx:
-                HostingPlatform.execute_webhook_deploy_task(
-                    {"app_id": app["app_id"], "commit_sha": "abc1234", "branch": "main"},
-                    org_id=org_git,
-                )
-        self.assertNotIn("glpat_super_secret_tok", str(ctx.exception))
-        self.assertIn("[REDACTED]", str(ctx.exception))
-        self.assertTrue(any("Authorization: Bearer glpat_super_secret_tok" in str(arg) for arg in seen_cmds[0]))
 
 
 if __name__ == "__main__":

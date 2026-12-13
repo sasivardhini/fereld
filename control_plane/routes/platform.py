@@ -81,19 +81,32 @@ async def get_inference_engines(auth: dict = Depends(require_role("read_only")))
 @router.post("/v1/inference/chat/completions")
 async def forward_inference_chat(payload: dict, auth: dict = Depends(require_role("member"))):
     import asyncio
+    from fastapi.responses import StreamingResponse
+
     try:
         engine = str(payload.get("engine") or "vllm")
         body = {k: v for k, v in payload.items() if k != "engine"}
+        org_id = auth.get("org_id", "default-org")
+        if body.get("stream"):
+            return StreamingResponse(
+                InferenceEngineAdapter.stream_chat_completion(
+                    org_id=org_id,
+                    engine=engine,
+                    request_body=body,
+                ),
+                media_type="text/event-stream",
+            )
         return await asyncio.to_thread(
             InferenceEngineAdapter.forward_chat_completion,
-            org_id=auth.get("org_id", "default-org"),
+            org_id=org_id,
             engine=engine,
             request_body=body,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+        status_code = 502 if "Inference upstream" in str(exc) else 503
+        raise HTTPException(status_code=status_code, detail=str(exc))
 
 
 @router.post("/v1/agents/workspaces")

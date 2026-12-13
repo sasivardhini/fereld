@@ -298,29 +298,67 @@ class InferenceEngineAdapter:
         return endpoint
 
     @classmethod
+    def _resolve_api_key(cls, engine: str, api_key: Optional[str] = None) -> str:
+        import os
+
+        key = (api_key or "").strip()
+        if key:
+            return key
+        env_prefix = engine.strip().upper().replace(".", "_")
+        return (
+            os.getenv(f"OPENMODAL_{env_prefix}_API_KEY", "").strip()
+            or os.getenv("OPENMODAL_INFERENCE_API_KEY", "").strip()
+        )
+
+    @classmethod
+    def _build_chat_request(
+        cls,
+        *,
+        engine: str,
+        request_body: Dict[str, Any],
+        api_key: Optional[str] = None,
+    ):
+        import json
+        import urllib.request
+
+        endpoint = cls.resolve_endpoint(engine).rstrip("/")
+        url = f"{endpoint}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        tok = cls._resolve_api_key(engine, api_key)
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        return urllib.request.Request(
+            url,
+            data=json.dumps(request_body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+
+    @classmethod
     def forward_chat_completion(
         cls,
         *,
         org_id: str,
         engine: str,
         request_body: Dict[str, Any],
+        api_key: Optional[str] = None,
         timeout: float = 30.0,
     ) -> Dict[str, Any]:
         """Forwards an OpenAI-compatible chat completion to a live inference engine and meters token usage."""
         import json
+        import urllib.error
         import urllib.request
 
-        endpoint = cls.resolve_endpoint(engine).rstrip("/")
-        url = f"{endpoint}/chat/completions"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(request_body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        req = cls._build_chat_request(engine=engine, request_body=request_body, api_key=api_key)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=timeout) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:512]
+            raise RuntimeError(f"Inference upstream HTTP {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Inference upstream connection error: {exc.reason}") from exc
         usage = result.get("usage") or {}
         prompt_toks = int(usage.get("prompt_tokens") or 0)
         comp_toks = int(usage.get("completion_tokens") or 0)
@@ -333,6 +371,57 @@ class InferenceEngineAdapter:
                 completion_tokens=comp_toks,
             )
         return result
+
+    @classmethod
+    def stream_chat_completion(
+        cls,
+        *,
+        org_id: str,
+        engine: str,
+        request_body: Dict[str, Any],
+        api_key: Optional[str] = None,
+        timeout: float = 60.0,
+    ):
+        """Streams SSE chat completion chunks from a live inference engine and meters final usage."""
+        import json
+        import urllib.error
+        import urllib.request
+
+        body = {**request_body, "stream": True}
+        req = cls._build_chat_request(engine=engine, request_body=body, api_key=api_key)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        prompt_toks = 0
+        comp_toks = 0
+        model_name = str(request_body.get("model") or engine)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                for raw_line in resp:
+                    yield raw_line
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if line.startswith("data:") and line != "data: [DONE]":
+                        try:
+                            chunk = json.loads(line[5:].strip())
+                            if chunk.get("model"):
+                                model_name = str(chunk["model"])
+                            usage = chunk.get("usage") or {}
+                            if usage:
+                                prompt_toks = int(usage.get("prompt_tokens") or prompt_toks)
+                                comp_toks = int(usage.get("completion_tokens") or comp_toks)
+                        except Exception:
+                            pass
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:512]
+            raise RuntimeError(f"Inference upstream HTTP {exc.code}: {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Inference upstream connection error: {exc.reason}") from exc
+        finally:
+            if prompt_toks or comp_toks:
+                InferenceMeter.record_token_usage(
+                    org_id=org_id,
+                    model_id=model_name,
+                    prompt_tokens=prompt_toks,
+                    completion_tokens=comp_toks,
+                )
 
 
 class BrowserSandboxRunner:
