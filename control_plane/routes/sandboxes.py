@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any, Union
 from ..database import Database
 from ..state import state
-from ..auth import verify_api_key, enforce_org_ownership
+from ..auth import verify_api_key, require_role, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/sandboxes", tags=["sandboxes"])
 
@@ -88,13 +88,13 @@ async def _expire_sandbox_if_needed(sb: dict) -> dict:
     return sb
 
 @router.get("")
-async def list_sandboxes(app_name: Optional[str] = None, auth=Depends(verify_api_key)):
+async def list_sandboxes(app_name: Optional[str] = None, auth=Depends(require_role("read_only"))):
     sandboxes = Database.list_sandboxes(app_name=app_name, org_id=auth.get("org_id", "default-org"))
     refreshed = [await _expire_sandbox_if_needed(sb) for sb in sandboxes]
     return {"sandboxes": refreshed}
 
 @router.get("/{sandbox_id}")
-async def get_sandbox(sandbox_id: str, auth=Depends(verify_api_key)):
+async def get_sandbox(sandbox_id: str, auth=Depends(require_role("read_only"))):
     sb = Database.get_sandbox(sandbox_id)
     if not sb:
         raise HTTPException(status_code=404, detail="Sandbox not found")

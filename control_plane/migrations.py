@@ -661,11 +661,90 @@ def _migration_0004_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP TABLE IF EXISTS scheduler_leases")
 
 
+def _migration_0005_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+
+    # 1. Individual worker identities & short-lived enrollment tokens
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS worker_enrollment_tokens (
+            token_hash TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            created_by TEXT,
+            max_uses INTEGER NOT NULL DEFAULT 1,
+            uses_count INTEGER NOT NULL DEFAULT 0,
+            expires_at {real_t} NOT NULL,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS worker_identities (
+            worker_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            credential_hash TEXT NOT NULL,
+            cert_fingerprint TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            enrolled_at {real_t} NOT NULL,
+            revoked_at {real_t}
+        )
+        """
+    )
+
+    # 2. Scoped service accounts & API key scopes
+    _ensure_column(conn, cur, "api_keys", "scopes_json", "TEXT DEFAULT '[\"*\"]'", None)
+    _ensure_column(conn, cur, "api_keys", "expires_at", "REAL", "DOUBLE PRECISION")
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS service_accounts (
+            sa_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member',
+            scopes_json TEXT NOT NULL DEFAULT '[]',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at {real_t} NOT NULL,
+            revoked_at {real_t}
+        )
+        """
+    )
+
+    # 3. Tamper-resistant hash-chained audit logs
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id {auto_pk},
+            org_id TEXT NOT NULL DEFAULT 'default-org',
+            actor_id TEXT NOT NULL,
+            actor_role TEXT NOT NULL,
+            action TEXT NOT NULL,
+            resource_type TEXT NOT NULL,
+            resource_id TEXT,
+            status TEXT NOT NULL DEFAULT 'ALLOWED',
+            ip_address TEXT,
+            details_json TEXT,
+            prev_hash TEXT NOT NULL,
+            entry_hash TEXT NOT NULL,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_org ON audit_logs (org_id, id DESC)")
+
+
+def _migration_0005_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for tbl in ("audit_logs", "service_accounts", "worker_identities", "worker_enrollment_tokens"):
+        cur.execute(f"DROP TABLE IF EXISTS {tbl}")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
     Migration(version=3, name="0003_tenant_isolation_and_indexes", up=_migration_0003_up, down=_migration_0003_down),
     Migration(version=4, name="0004_ha_leases_cross_replica_and_tenant_keys", up=_migration_0004_up, down=_migration_0004_down),
+    Migration(version=5, name="0005_security_audit_policies_and_identities", up=_migration_0005_up, down=_migration_0005_down),
 ]
 
 
