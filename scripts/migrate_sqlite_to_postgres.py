@@ -55,6 +55,7 @@ V2_SCHEMA_TABLES = (
     "agent_workspaces",
     "dag_workflow_runs",
     "dag_workflow_steps",
+    "provider_resources",
 )
 IDENTITY_TABLES = ("queues", "compute_telemetry", "workflow_steps", "billing_transactions")
 

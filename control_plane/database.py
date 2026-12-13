@@ -535,6 +535,28 @@ class Database:
         conn.commit()
         conn.close()
 
+    # Control-plane-owned provider resources
+    @staticmethod
+    def save_provider_resource(provider: str, resource_id: str, org_id: str, metadata: dict) -> None:
+        with db_transaction() as (_, cursor):
+            cursor.execute("""
+                INSERT INTO provider_resources (provider, resource_id, org_id, metadata_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (provider, resource_id) DO UPDATE SET metadata_json = EXCLUDED.metadata_json
+                WHERE provider_resources.org_id = EXCLUDED.org_id
+            """, (provider, resource_id, org_id, json.dumps(metadata)))
+            if cursor.rowcount != 1:
+                raise PermissionError("Provider resource already belongs to another organization")
+
+    @staticmethod
+    def get_provider_resource(provider: str, resource_id: str, org_id: str) -> Optional[dict]:
+        with closing(get_db()) as conn:
+            row = conn.execute("""
+                SELECT metadata_json FROM provider_resources
+                WHERE provider = ? AND resource_id = ? AND org_id = ?
+            """, (provider, resource_id, org_id)).fetchone()
+            return json.loads(row["metadata_json"]) if row else None
+
     # KV Store (openmodal.Dict)
     @staticmethod
     def kv_set(dict_name: str, key: str, value: Any, org_id: str = "default-org"):

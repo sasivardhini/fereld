@@ -1069,6 +1069,22 @@ def _migration_0011_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP INDEX IF EXISTS idx_payment_bindings_pi")
 
 
+def _migration_0012_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS provider_resources (
+            provider TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            org_id TEXT NOT NULL,
+            metadata_json TEXT NOT NULL,
+            PRIMARY KEY (provider, resource_id)
+        )
+    """)
+
+
+def _migration_0012_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS provider_resources")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1081,6 +1097,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=9, name="0009_workflow_dag_state", up=_migration_0009_up, down=_migration_0009_down),
     Migration(version=10, name="0010_payment_bindings", up=_migration_0010_up, down=_migration_0010_down),
     Migration(version=11, name="0011_payment_intent_mapping", up=_migration_0011_up, down=_migration_0011_down),
+    Migration(version=12, name="0012_provider_resources", up=_migration_0012_up, down=_migration_0012_down),
 ]
 
 

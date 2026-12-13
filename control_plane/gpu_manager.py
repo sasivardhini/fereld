@@ -4,6 +4,7 @@ Phase 7 — GPU Inventory, UUID Allocation, VRAM-Aware Placement, and Cloud Spen
 
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -138,33 +139,37 @@ def build_skypilot_task_yaml(
     max_hourly_usd: float = 5.0,
     estimated_hourly_usd: float = 1.5,
 ) -> Dict[str, Any]:
-    """Builds a SkyPilot cluster/task spec while enforcing provider-backed spend limits."""
-    supported = {"aws", "gcp", "azure", "runpod", "lambda"}
+    """Build a SkyPilot resource request using an indicative local price catalog."""
     prov = provider.lower().strip()
-    if prov not in supported:
-        raise ValueError(f"Unsupported cloud provider '{provider}'; supported: {sorted(supported)}")
+    if prov not in PROVIDER_HOURLY_RATE_CATALOG:
+        raise ValueError(f"Unsupported cloud provider '{provider}'")
 
     gpu_key = gpu_type.strip().upper()
-    catalog_unit = PROVIDER_HOURLY_RATE_CATALOG.get(prov, {}).get(gpu_key, 1.0)
+    if gpu_key not in PROVIDER_HOURLY_RATE_CATALOG[prov]:
+        raise ValueError(f"No price estimate for {gpu_key} on {prov}")
+    if type(count) is not int or count < 1:
+        raise ValueError("GPU count must be a positive integer")
+    if not math.isfinite(max_hourly_usd) or not math.isfinite(estimated_hourly_usd):
+        raise ValueError("Hourly amounts must be finite")
+    catalog_unit = PROVIDER_HOURLY_RATE_CATALOG[prov][gpu_key]
     if use_spot:
         catalog_unit *= 0.65
-    effective_hourly = max(float(estimated_hourly_usd), catalog_unit * max(1, int(count)))
+    effective_hourly = max(estimated_hourly_usd, catalog_unit * count)
     if effective_hourly > max_hourly_usd:
         raise ValueError(
             f"Spend cap exceeded: effective ${effective_hourly:.2f}/hr > max ${max_hourly_usd:.2f}/hr"
         )
 
-    job_id = f"sky_{uuid.uuid4().hex[:10]}"
+    suffix = uuid.uuid4().hex[:12]
+    job_id = f"sky_{suffix}"
     spec = {
-        "name": f"openmodal-{job_id}",
+        "name": f"openmodal-{suffix}",
         "resources": {
             "cloud": prov,
             "region": region,
-            "accelerators": f"{gpu_type}:{count}",
+            "accelerators": f"{gpu_key}:{count}",
             "use_spot": use_spot,
         },
-        "setup": "pip install openmodal-worker",
-        "run": "openmodal-worker --connect",
     }
     return {"job_id": job_id, "status": "PLANNED_DRY_RUN", "skypilot_spec": spec}
 
@@ -203,20 +208,20 @@ def launch_skypilot_cluster(
     if not sky_bin:
         raise RuntimeError("SkyPilot CLI ('sky') is not installed")
     cluster_name = plan["skypilot_spec"]["name"]
+    record = {"org_id": org_id, "job_id": plan["job_id"], "cluster_name": cluster_name, "status": "LAUNCH_REQUESTED"}
+    Database.save_provider_resource("skypilot", cluster_name, org_id, record)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tf:
         tf.write(json.dumps(plan["skypilot_spec"], indent=2))
         yaml_path = tf.name
     try:
         proc = subprocess.run([sky_bin, "launch", "-y", "-c", cluster_name, yaml_path], capture_output=True, text=True, check=False, timeout=600)
         if proc.returncode != 0:
-            raise RuntimeError(f"SkyPilot launch failed: {proc.stderr.strip()}")
-        Database.kv_set(
-            "skypilot_clusters",
-            cluster_name,
-            {"org_id": org_id, "job_id": plan["job_id"], "cluster_name": cluster_name, "status": "LAUNCHED"},
-            org_id,
-        )
+            raise RuntimeError(f"SkyPilot launch failed for {cluster_name}: {proc.stderr.strip()}")
+        record["status"] = "LAUNCHED"
+        Database.save_provider_resource("skypilot", cluster_name, org_id, record)
         return {"job_id": plan["job_id"], "org_id": org_id, "cluster_name": cluster_name, "status": "LAUNCHED"}
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"SkyPilot launch timed out for {cluster_name}; check provider status") from exc
     finally:
         if os.path.exists(yaml_path):
             os.unlink(yaml_path)
@@ -227,7 +232,7 @@ def get_skypilot_cluster_status(cluster_name: str, *, org_id: str = "default-org
     import subprocess
     from .database import Database
 
-    if not Database.kv_get("skypilot_clusters", cluster_name, org_id):
+    if not Database.get_provider_resource("skypilot", cluster_name, org_id):
         raise PermissionError("SkyPilot cluster not found for organization")
     sky_bin = shutil.which("sky")
     if not sky_bin:
@@ -239,14 +244,11 @@ def get_skypilot_cluster_status(cluster_name: str, *, org_id: str = "default-org
 
 
 def terminate_skypilot_cluster(cluster_name: str, *, org_id: str = "default-org") -> Dict[str, Any]:
-    import os
     import shutil
     import subprocess
     from .database import Database
 
-    if os.getenv("OPENMODAL_ALLOW_CLOUD_PROVISION", "").strip() != "1":
-        raise PermissionError("Cloud provisioning operations disabled: set OPENMODAL_ALLOW_CLOUD_PROVISION=1")
-    rec = Database.kv_get("skypilot_clusters", cluster_name, org_id)
+    rec = Database.get_provider_resource("skypilot", cluster_name, org_id)
     if not rec:
         raise PermissionError("SkyPilot cluster not found for organization")
     sky_bin = shutil.which("sky")
@@ -256,5 +258,5 @@ def terminate_skypilot_cluster(cluster_name: str, *, org_id: str = "default-org"
     if proc.returncode != 0:
         raise RuntimeError(f"SkyPilot termination failed: {proc.stderr.strip()}")
     rec["status"] = "TERMINATED"
-    Database.kv_set("skypilot_clusters", cluster_name, rec, org_id)
+    Database.save_provider_resource("skypilot", cluster_name, org_id, rec)
     return {"cluster_name": cluster_name, "org_id": org_id, "status": "TERMINATED"}
