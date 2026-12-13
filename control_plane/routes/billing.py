@@ -3,7 +3,7 @@ import hashlib
 import json
 import time
 import uuid
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, HTTPException, Depends, Request, Query
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from .. import config
@@ -14,7 +14,7 @@ from ..auth import verify_api_key, require_role, enforce_org_ownership
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 
 class TopupRequest(BaseModel):
-    amount_usd: float = Field(gt=0.0, description="Amount in USD to add to wallet")
+    amount_usd: float = Field(gt=0.0, le=1000000.0, allow_inf_nan=False, description="Amount in USD to add to wallet")
     org_id: Optional[str] = None
     description: Optional[str] = "Manual Wallet Top-Up"
 
@@ -35,7 +35,9 @@ async def get_wallet(org_id: Optional[str] = None, auth=Depends(require_role("re
     }
 
 @router.post("/topup")
-async def topup_wallet(req: TopupRequest, auth=Depends(verify_api_key)):
+async def topup_wallet(req: TopupRequest, auth=Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required for manual credits")
     target_org = req.org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing wallet")
     updated = Database.topup_wallet(target_org, req.amount_usd, description=req.description or "Top-Up")
@@ -47,7 +49,7 @@ async def topup_wallet(req: TopupRequest, auth=Depends(verify_api_key)):
     }
 
 @router.get("/transactions")
-async def list_transactions(org_id: Optional[str] = None, limit: int = 50, auth: dict = Depends(require_role("read_only"))):
+async def list_transactions(org_id: Optional[str] = None, limit: int = Query(default=50, ge=1, le=500), auth: dict = Depends(require_role("read_only"))):
     target_org = org_id or auth.get("org_id", "default-org")
     enforce_org_ownership(target_org, auth, "Billing transactions")
     txs = Database.list_transactions(target_org, limit=limit)
@@ -137,18 +139,16 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> N
 @router.post("/webhook/stripe")
 async def stripe_webhook(request: Request):
     """
-    Stripe-compatible webhook handler for automated credit recharging.
-    Parses checkout.session.completed or charge.succeeded and adds credits.
-    Verifies Stripe-Signature HMAC when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured.
+    Authenticate Stripe webhooks, but do not credit wallets until reconciliation is implemented.
     """
     raw_body = await request.body()
     webhook_secret = STRIPE_WEBHOOK_SECRET or getattr(config, "STRIPE_WEBHOOK_SECRET", "")
     if webhook_secret:
         _verify_stripe_signature(raw_body, request.headers.get("Stripe-Signature", ""), webhook_secret)
-    elif not is_loopback_host(getattr(config, "HOST", "127.0.0.1")):
+    else:
         raise HTTPException(
             status_code=503,
-            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required when binding to a non-loopback host.",
+            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required.",
         )
 
     try:
@@ -156,21 +156,10 @@ async def stripe_webhook(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    event_type = body.get("type", "")
-    data_obj = body.get("data", {}).get("object", {})
-
-    if event_type in ("checkout.session.completed", "charge.succeeded", "payment_intent.succeeded"):
-        # Extract amount (Stripe amounts are in cents)
-        amount_cents = data_obj.get("amount", 2500)
-        amount_usd = amount_cents / 100.0
-        customer_email = data_obj.get("customer_email", "billing@customer.com")
-        org_id = data_obj.get("client_reference_id") or data_obj.get("metadata", {}).get("org_id", "default-org")
-
-        Database.topup_wallet(
-            org_id=org_id,
-            amount_usd=amount_usd,
-            description=f"Stripe Payment ({event_type}) - {customer_email}"
-        )
-        return {"received": True, "type": event_type, "credited_usd": amount_usd, "org_id": org_id}
-
-    return {"received": True, "type": event_type, "action": "ignored"}
+    # Fail closed until payment-to-organization binding, atomic deduplication,
+    # currency validation and reconciliation are implemented end-to-end.
+    # A signed event alone does not authorize crediting an arbitrary wallet.
+    raise HTTPException(
+        status_code=503,
+        detail="Automatic Stripe credits are disabled pending payment reconciliation support",
+    )

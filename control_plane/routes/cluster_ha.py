@@ -5,13 +5,13 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from ..database import Database
+from ..config import database_backend
 from ..auth import verify_api_key, require_role
 from ..ha_coordinator import HACoordinator
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
 CURRENT_NODE_ID = os.getenv("OPENMODAL_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
-DB_BACKEND = "sqlite" if not os.getenv("OPENMODAL_DATABASE_URL") else "postgres"
 
 # Auto-register this control plane instance as leader or follower
 try:
@@ -37,8 +37,9 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
     leader = next((n for n in nodes if n["role"] == "LEADER" and n["is_active"] == 1), None)
     lease = HACoordinator.get_lease_status("scheduler_leader")
     return {
-        "status": "DRAINING" if HACoordinator.is_draining() else "HEALTHY",
-        "backend": DB_BACKEND,
+        "status": "DRAINING" if HACoordinator.is_draining() else ("HEALTHY" if lease and lease.get("is_active") else "SINGLE_CONTROL_PLANE"),
+        "automatic_failover": bool(lease and lease.get("is_active")),
+        "backend": database_backend(),
         "lease_ttl_seconds": 15.0,
         "current_node_id": CURRENT_NODE_ID,
         "draining": HACoordinator.is_draining(),
@@ -61,7 +62,9 @@ async def drain_node(auth: dict = Depends(require_role("admin"))):
     }
 
 @router.post("/heartbeat")
-async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(verify_api_key)):
+async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required")
     Database.register_ha_node(req.node_id, req.host, req.port, req.role)
     return {
         "status": "ACK",
@@ -70,7 +73,9 @@ async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(verify_api_key)
     }
 
 @router.post("/elect")
-async def elect_leader(req: ElectLeaderRequest, auth=Depends(verify_api_key)):
+async def elect_leader(req: ElectLeaderRequest, auth=Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required")
     Database.elect_ha_leader(req.node_id)
     return {
         "status": "ELECTED",

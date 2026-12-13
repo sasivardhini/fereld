@@ -196,6 +196,11 @@ class UnifiedConnection:
                 self.rollback()
             except Exception:
                 pass
+        else:
+            try:
+                self.commit()
+            except Exception:
+                pass
         self.close()
 
 

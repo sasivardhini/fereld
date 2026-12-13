@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import re
+from contextlib import closing
 import json
 import os
 import shutil
@@ -9,6 +13,20 @@ from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import get_schema_status, run_migrations
 from .security import decrypt_secret_payload, encrypt_secret_payload
+
+def _api_key_digest(token: str) -> str:
+    return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+def _begin_serialized_write(conn, key: int):
+    """Serialize read/modify/write transactions across database connections."""
+    if config.database_backend() == "postgresql":
+        conn.execute("SELECT pg_advisory_xact_lock(?)", (key,))
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+
+
+def _initialize_schema(conn=None):
+    run_migrations()
 
 
 def init_db():
@@ -47,7 +65,7 @@ def init_db():
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (key_id) DO UPDATE SET token = EXCLUDED.token
                 """,
-                ("key-root", "default-org", "root-admin", config.ADMIN_API_KEY, "admin", now),
+                ("key-root", "default-org", "root-admin", _api_key_digest(config.ADMIN_API_KEY), "admin", now),
             )
 
         cursor.execute(
@@ -226,6 +244,8 @@ class Database:
             "secrets": _jload("secrets_json", []),
             "payload_b64": r["payload_b64"] if "payload_b64" in keys else None,
             "invocation": _jload("invocation_json", None),
+            "region": r["region"] if "region" in keys else None,
+            "sandbox": (r["sandbox"] or "docker") if "sandbox" in keys else "docker",
             "gpu": Database._decode_gpu_val(r["gpu"]),
             "timeout": r["timeout"],
             "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
@@ -299,6 +319,13 @@ class Database:
         return tasks
 
     @staticmethod
+    def get_active_tasks() -> List[dict]:
+        from contextlib import closing
+        with closing(get_db()) as conn:
+            rows = conn.execute("SELECT * FROM tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY created_at ASC, task_id ASC").fetchall()
+            return [Database._hydrate_task_row(row) for row in rows]
+
+    @staticmethod
     def get_task_by_idempotency_key(org_id: str, idempotency_key: str) -> Optional[dict]:
         if not idempotency_key:
             return None
@@ -357,7 +384,7 @@ class Database:
             # Interrupted RUNNING task: apply bounded recovery budget
             rec_count = int(t.get("worker_recovery_count") or 0)
             max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
-            if rec_count < max_rec:
+            if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
                 cursor.execute(
                     "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, started_at = NULL, "
                     "worker_recovery_count = ?, attempt_count = ?, "
@@ -369,7 +396,7 @@ class Database:
                 cursor.execute(
                     "UPDATE tasks SET status = 'FAILED', worker_id = NULL, completed_at = ?, "
                     "error = ? WHERE task_id = ?",
-                    (now, f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})", t["task_id"]),
+                    (now, ("Control plane restarted during a non-resumable WebSocket invocation" if (t.get("invocation") or {}).get("mode") == "asgi_ws" else f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})"), t["task_id"]),
                 )
                 failed += 1
 
@@ -560,22 +587,15 @@ class Database:
 
     @staticmethod
     def queue_pop(queue_name: str, org_id: str = "default-org") -> Optional[Any]:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT id, item_json FROM queues WHERE org_id = ? AND queue_name = ? ORDER BY id ASC LIMIT 1
-        """, (org_id or "default-org", queue_name))
-        row = cursor.fetchone()
-        if not row:
-            conn.close()
-            return None
-        
-        item_id = row["id"]
-        val = json.loads(row["item_json"])
-        cursor.execute("DELETE FROM queues WHERE id = ?", (item_id,))
-        conn.commit()
-        conn.close()
-        return val
+        with closing(get_db()) as conn, conn:
+            _begin_serialized_write(conn, 761003)
+            row = conn.execute("""
+                SELECT id, item_json FROM queues WHERE org_id = ? AND queue_name = ? ORDER BY id ASC LIMIT 1
+            """, (org_id or "default-org", queue_name)).fetchone()
+            if not row:
+                return None
+            conn.execute("DELETE FROM queues WHERE id = ?", (row["id"],))
+            return json.loads(row["item_json"])
 
     @staticmethod
     def queue_size(queue_name: str, org_id: str = "default-org") -> int:
@@ -778,19 +798,15 @@ class Database:
 
     @staticmethod
     def claim_volume(volume_name: str, org_id: str = "default-org") -> str:
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,))
-        row = cursor.fetchone()
-        if row:
-            owner = row["org_id"] or "default-org"
-            conn.close()
-            return owner
         org = org_id or "default-org"
-        cursor.execute("INSERT INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?) ON CONFLICT (volume_name) DO NOTHING", (volume_name, org, time.time()))
-        conn.commit()
-        conn.close()
-        return org
+        with db_transaction(immediate=True) as (conn, cursor):
+            cursor.execute(
+                "INSERT INTO volumes (volume_name, org_id, created_at) VALUES (?, ?, ?) ON CONFLICT (volume_name) DO NOTHING",
+                (volume_name, org, time.time()),
+            )
+            cursor.execute("SELECT org_id FROM volumes WHERE volume_name = ?", (volume_name,))
+            row = cursor.fetchone()
+            return (row["org_id"] if row else org) or "default-org"
 
     # App Lifecycle Management
     @staticmethod
@@ -847,7 +863,7 @@ class Database:
         cursor.execute("""
         INSERT INTO api_keys (key_id, org_id, name, token, role, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        """, (key_id, org_id, name, token, role, now))
+        """, (key_id, org_id, name, _api_key_digest(token), role, now))
         conn.commit()
         conn.close()
         return {
@@ -869,8 +885,7 @@ class Database:
             cursor.execute("SELECT key_id, org_id, name, token, role, created_at FROM api_keys ORDER BY created_at ASC")
         rows = []
         for r in cursor.fetchall():
-            tok = r["token"]
-            masked = tok[:7] + "..." + tok[-4:] if len(tok) > 12 else "***"
+            masked = "***"  # Raw tokens are returned only on creation.
             rows.append({
                 "key_id": r["key_id"],
                 "org_id": r["org_id"],
@@ -886,7 +901,7 @@ class Database:
     def revoke_api_key(key_id: str) -> bool:
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM api_keys WHERE key_id = ? OR token = ?", (key_id, key_id))
+        cursor.execute("DELETE FROM api_keys WHERE key_id != 'key-root' AND (key_id = ? OR token = ?)", (key_id, _api_key_digest(key_id)))
         affected = cursor.rowcount > 0
         conn.commit()
         conn.close()
@@ -897,12 +912,21 @@ class Database:
         if not token:
             return None
         admin_key = config.ADMIN_API_KEY or ""
-        if admin_key and token == admin_key:
+        if admin_key and hmac.compare_digest(token.encode("utf-8"), admin_key.encode("utf-8")):
             return {"key_id": "key-root", "org_id": "default-org", "name": "root-admin", "role": "admin"}
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT key_id, org_id, name, role FROM api_keys WHERE token = ?", (token,))
+        digest = _api_key_digest(token)
+        cursor.execute("SELECT key_id, org_id, name, role FROM api_keys WHERE token = ? AND key_id != 'key-root'", (digest,))
         row = cursor.fetchone()
+        if not row and not token.startswith("sha256:"):
+            cursor.execute("SELECT key_id, org_id, name, role, token FROM api_keys WHERE token = ? AND key_id != 'key-root'", (token,))
+            row = cursor.fetchone()
+            if row and not str(row["token"]).startswith("sha256:"):
+                cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = ?", (digest, row["key_id"]))
+                conn.commit()
+            else:
+                row = None
         conn.close()
         if row:
             return {"key_id": row["key_id"], "org_id": row["org_id"], "name": row["name"], "role": row["role"]}
@@ -1324,7 +1348,10 @@ class Database:
 
     @staticmethod
     def topup_wallet(org_id: str, amount_usd: float, description: str = "Wallet Top-Up", idempotency_key: Optional[str] = None) -> dict:
+        import math
         import uuid
+        if not math.isfinite(amount_usd) or amount_usd <= 0:
+            raise ValueError("Credit amount must be finite and positive")
         cents = Database._usd_to_cents(amount_usd)
         if cents <= 0:
             raise ValueError("Top-up amount must be positive")
@@ -1365,13 +1392,28 @@ class Database:
 
     @staticmethod
     def deduct_wallet(org_id: str, amount_usd: float, task_id: Optional[str] = None, description: str = "Compute Usage") -> bool:
+        import math
         import uuid
+        if not math.isfinite(amount_usd) or amount_usd <= 0:
+            raise ValueError("Debit amount must be finite and positive")
         cents = Database._usd_to_cents(amount_usd)
-        if cents <= 0:
+        if cents == 0:
             return True
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
-            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=5000)
+            if task_id is not None:
+                cursor.execute(
+                    "SELECT amount_cents, amount_usd FROM billing_transactions WHERE org_id = ? AND task_id = ? AND type = 'TASK_DEDUCTION'",
+                    (org_id, task_id),
+                )
+                prior = cursor.fetchone()
+                if prior is not None:
+                    prior_cents = int(prior["amount_cents"]) if prior["amount_cents"] else Database._usd_to_cents(prior["amount_usd"])
+                    if prior_cents != cents:
+                        raise ValueError("Conflicting amount for previously charged task")
+                    return True
+            init_cents = 5000 if org_id == "default-org" else 0
+            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
             cursor.execute(
                 """
                 UPDATE billing_wallets
@@ -1575,7 +1617,7 @@ class Database:
 
     # ---------------- Programmatic Sandboxes Methods ----------------
     @staticmethod
-    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB", org_id: str = "default-org") -> dict:
+    def save_sandbox(sandbox_id: str, app_name: str, worker_id: str, image: str, status: str = "RUNNING", timeout: int = 600, cpu: float = 1.0, memory: str = "2GiB", org_id: str = "default-org", runtime: str = "docker") -> dict:
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
@@ -1599,6 +1641,7 @@ class Database:
         conn.close()
         return {
             "sandbox_id": sandbox_id,
+            "runtime": runtime,
             "org_id": org,
             "app_name": app_name,
             "worker_id": worker_id,

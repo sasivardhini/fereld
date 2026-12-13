@@ -272,6 +272,10 @@ class DurableScheduler:
         now = task.get("created_at") or time.time()
 
         with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT * FROM tasks WHERE task_id = ? LIMIT 1", (task["task_id"],))
+            existing_id = cur.fetchone()
+            if existing_id:
+                return {"deduplicated": True, "task": Database._hydrate_task_row(existing_id)}
             if idem_key:
                 cur.execute(
                     "SELECT * FROM tasks WHERE org_id = ? AND idempotency_key = ? LIMIT 1",

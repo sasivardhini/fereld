@@ -42,7 +42,8 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             cpu_count=handshake.get("cpu_count", 1),
             ram_gb=handshake.get("ram_gb", 1.0),
             max_containers=handshake.get("max_containers", 4),
-            region=handshake.get("region", "local")
+            region=handshake.get("region", "local"),
+            sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
         await state.register_worker(worker_info, websocket)
 
@@ -60,6 +61,12 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
             data = json.loads(data_raw)
             msg_type = data.get("type")
             task_id = data.get("task_id")
+            if state.worker_sockets.get(worker_id) is not websocket:
+                return
+            if msg_type in ("LOG", "YIELD", "TASK_COMPLETE", "TASK_FAILED", "ASGI_WS_EVENT"):
+                task = state.tasks.get(task_id)
+                if not task or task.status != "RUNNING" or task.worker_id != worker_id:
+                    continue
 
             if msg_type == "HEARTBEAT":
                 sent_ts = data.get("timestamp")
@@ -146,12 +153,12 @@ async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
                     state.set_debug_response(req_id, data)
 
     except WebSocketDisconnect:
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id, reason="WebSocket disconnected")
     except Exception as e:
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id, reason=f"worker stream error: {e}")
         print(f"Worker socket exception: {e}")
-        if worker_id:
+        if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id)
 

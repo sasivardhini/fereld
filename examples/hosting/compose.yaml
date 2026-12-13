@@ -1,0 +1,11 @@
+services:
+  web:
+    image: python:3.10-slim
+    command: ["python", "-m", "http.server", "8000"]
+    ports:
+      - "127.0.0.1::8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

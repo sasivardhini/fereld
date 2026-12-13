@@ -65,8 +65,17 @@ ADMIN_API_KEY, CLUSTER_TOKEN = _resolve_initial_credentials()
 STRIPE_WEBHOOK_SECRET = os.getenv("OPENMODAL_STRIPE_WEBHOOK_SECRET", "")
 
 
+def database_backend() -> str:
+    if not DATABASE_URL or DATABASE_URL.startswith("sqlite:///"):
+        return "sqlite"
+    if DATABASE_URL.startswith(("postgresql://", "postgres://")):
+        return "postgresql"
+    raise RuntimeError("Unsupported OPENMODAL_DATABASE_URL: use SQLite or PostgreSQL.")
+
+
 def validate_startup_credentials(host: str = HOST) -> None:
-    """Fails closed if binding non-loopback without explicit non-placeholder credentials."""
+    """Reject unsupported persistence configuration and unsafe remote credentials."""
+    database_backend()
     if is_loopback_host(host):
         if not ADMIN_API_KEY or not CLUSTER_TOKEN:
             raise RuntimeError("Control plane credentials could not be initialized.")

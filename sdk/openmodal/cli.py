@@ -12,6 +12,7 @@ import urllib.request
 import urllib.error
 import websockets
 from .config import config
+from .hosting import add_host_parser, run_host
 
 def api_request(path: str, method: str = "GET", data: dict = None):
     if not config.api_key:
@@ -1056,10 +1057,17 @@ def main():
     debug_parser = subparsers.add_parser("debug", help="Run script with interactive remote post-mortem debugger")
     debug_parser.add_argument("target", help="Script to debug (e.g. app.py)")
 
+    add_host_parser(subparsers)
+
     # Parse known args so trailing flags can pass to openmodal run
     args, unknown = parser.parse_known_args()
 
-    if args.command == "test":
+    if args.command == "host":
+        if unknown:
+            parser.error("unrecognized hosting arguments: " + " ".join(unknown))
+        sys.exit(run_host(args))
+
+    elif args.command == "test":
         run_tests(args.pattern, args.stop_on_fail)
 
     elif args.command == "login":

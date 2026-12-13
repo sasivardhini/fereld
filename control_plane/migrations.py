@@ -693,9 +693,16 @@ def _migration_0005_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         """
     )
 
-    # 2. Scoped service accounts & API key scopes
-    _ensure_column(conn, cur, "api_keys", "scopes_json", "TEXT DEFAULT '[\"*\"]'", None)
-    _ensure_column(conn, cur, "api_keys", "expires_at", "REAL", "DOUBLE PRECISION")
+    # 2. Scoped service accounts & API key metadata (keep api_keys at 6 columns for legacy positional INSERT compatibility)
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS api_key_metadata (
+            key_id TEXT PRIMARY KEY,
+            scopes_json TEXT DEFAULT '["*"]',
+            expires_at {real_t}
+        )
+        """
+    )
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS service_accounts (
