@@ -2354,6 +2354,50 @@ class Phase291314GateTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_ai_templates_and_mcp_server_approval_gate(self):
+        from sdk.openmodal.mcp_server import handle_jsonrpc_message
+
+        init_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "openmodal-mcp")
+
+        tools_resp = handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
+        self.assertIn("openmodal_plan_deploy", tool_names)
+        self.assertIn("openmodal_execute_deploy", tool_names)
+
+        tpl_resp = handle_jsonrpc_message(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "openmodal_list_templates", "arguments": {}}}
+        )
+        import json as _json
+        tpls = _json.loads(tpl_resp["result"]["content"][0]["text"])["templates"]
+        for expected in ("ollama", "open-webui", "vllm", "qdrant", "postgres", "langfuse"):
+            self.assertIn(expected, tpls)
+
+        plan_resp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "openmodal_plan_deploy", "arguments": {"app_name": "rag-api", "template": "ollama"}},
+            }
+        )
+        plan = _json.loads(plan_resp["result"]["content"][0]["text"])
+        self.assertTrue(plan["dry_run"])
+        self.assertTrue(plan["requires_human_approval"])
+
+        denied_resp = handle_jsonrpc_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "openmodal_execute_deploy",
+                    "arguments": {"app_id": "app_1", "image_tag": "app:v1", "approved": False},
+                },
+            }
+        )
+        self.assertIn("explicit human approval", denied_resp["error"]["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
