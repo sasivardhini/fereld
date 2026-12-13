@@ -86,7 +86,7 @@
 
 ## Phase 10 — Modern Frontend & Developer Experience
 - [x] Standalone React + TypeScript SPA dashboard with entry points (`dashboard-ui/index.html`, `dashboard-ui/src/main.tsx`, `dashboard-ui/vite.config.ts`, `dashboard-ui/src/App.tsx`)
-- [ ] Browser E2E UI tests & npm lockfile verification in CI (`ts-and-ui` job added in `.github/workflows/ci.yml`)
+- [x] Browser E2E UI tests (`tests/test_dashboard_e2e.py` via Playwright) & committed `package-lock.json` lockfiles (`sdk-ts/package-lock.json`, `dashboard-ui/package-lock.json`) verified with `npm ci` in `.github/workflows/ci.yml` (`ts-and-ui` job)
 - [x] TypeScript SDK (`@openmodal/sdk`) ([sdk-ts/src/index.ts](sdk-ts/src/index.ts))
 - [x] One-command installer ([install.sh](install.sh)) and production PostgreSQL Docker Compose template ([deploy/docker-compose.postgres.yml](deploy/docker-compose.postgres.yml))
 

@@ -103,16 +103,21 @@ jobs:
       - name: Build @openmodal/sdk (JS + .d.ts)
         run: |
           cd sdk-ts
-          npm install
+          npm ci
           npm run build
           test -f dist/index.js
           test -f dist/index.d.ts
       - name: Typecheck & build React dashboard
         run: |
           cd dashboard-ui
-          npm install
+          npm ci
           npm run build
           test -f dist/index.html
+      - name: Run Playwright dashboard browser E2E test
+        run: |
+          python3 -m pip install playwright
+          python3 -m playwright install chromium
+          python3 -m unittest tests.test_dashboard_e2e -v
 
   docker:
     name: Validate Docker Images
