@@ -411,23 +411,14 @@ class TemporalWorkflowAdapter:
 
     @staticmethod
     async def _execute_step_real(step: Dict[str, Any]) -> Dict[str, Any]:
-        """Executes a workflow step via OpenModal's real task/DAG/http/command runner and raises on failure."""
-        import asyncio
-        import subprocess
+        """Executes a workflow step safely via OpenModal's isolated worker queue or DAG engine (never host shell)."""
         from .database import Database
 
         step_name = str(step.get("name") or step.get("id") or "step")
         if step.get("fail"):
             raise RuntimeError(f"Step '{step_name}' failed: {step.get('error') or 'explicit failure'}")
 
-        if step.get("command"):
-            cmd = step["command"] if isinstance(step["command"], list) else ["sh", "-c", str(step["command"])]
-            proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False, timeout=30)
-            if proc.returncode != 0:
-                raise RuntimeError(f"Step '{step_name}' command failed (rc={proc.returncode}): {proc.stderr.strip()}")
-            return {"step": step_name, "status": "COMPLETED", "stdout": proc.stdout.strip()}
-
-        if step.get("function_name") or step.get("app_name"):
+        if step.get("command") or step.get("function_name") or step.get("app_name"):
             tid = f"wf-task-{uuid.uuid4().hex[:10]}"
             Database.save_task({
                 "task_id": tid,

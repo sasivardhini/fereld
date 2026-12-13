@@ -939,6 +939,9 @@ def main():
     # openmodal status
     status_parser = subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
     status_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    subparsers.add_parser("init", help="Generate a starter openmodal.yaml universal manifest")
+    doctor_parser = subparsers.add_parser("doctor", help="Check local environment, Docker, GPU, and control plane")
+    doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
     # openmodal test [pattern]
     test_parser = subparsers.add_parser("test", help="Run OpenModal regression test suite across examples")
@@ -1244,6 +1247,23 @@ def main():
         elif args.secret_cmd == "delete":
             api_request(f"/v1/secrets/{args.name}", method="DELETE")
             print(f"\033[33m✔ Secret '{args.name}' deleted.\033[0m")
+
+    elif args.command == "init":
+        target = os.path.abspath("openmodal.yaml")
+        if os.path.exists(target):
+            print(f"openmodal.yaml already exists at {target}")
+        else:
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "version: '1'\nname: private-ai-app\nservices:\n  database:\n    template: postgres\n"
+                    "  backend:\n    port: 8000\n    depends_on: [database]\npolicies:\n  network: private\n  cloud_spending: disabled\n"
+                )
+            print(f"Created {target}")
+
+    elif args.command == "doctor":
+        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "doctor.py"))
+        cmd = [sys.executable, script_path] + (["--json"] if getattr(args, "json", False) else [])
+        subprocess.run(cmd, check=False)
 
     elif args.command == "status":
         res = api_request("/api/status")
