@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Dict
+import urllib.request
+from typing import Any, Dict, Optional
 
 from .db_backend import get_pool_stats
 from .ha_coordinator import HACoordinator
@@ -66,3 +67,73 @@ def export_diagnostic_bundle() -> Dict[str, Any]:
         "draining": HACoordinator.is_draining(),
     }
     return redact_secrets(bundle)
+
+
+def send_alertmanager_alert(
+    webhook_url: str,
+    alertname: str,
+    severity: str,
+    summary: str,
+    labels: Optional[Dict[str, Any]] = None,
+    timeout: float = 5.0,
+) -> Dict[str, Any]:
+    """Delivers an Alertmanager-compatible alert payload over HTTP POST."""
+    payload = [
+        {
+            "labels": {"alertname": alertname, "severity": severity, **redact_secrets(labels or {})},
+            "annotations": {"summary": summary},
+            "startsAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    ]
+    req = urllib.request.Request(
+        webhook_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return {"status_code": resp.status, "delivered": 200 <= resp.status < 300}
+
+
+def export_otlp_span(
+    endpoint_url: str,
+    trace_id: str,
+    span_name: str,
+    attributes: Optional[Dict[str, Any]] = None,
+    timeout: float = 5.0,
+) -> Dict[str, Any]:
+    """Exports an OTLP/HTTP JSON span payload to an OpenTelemetry collector endpoint."""
+    now_ns = int(time.time() * 1_000_000_000)
+    safe_attrs = [
+        {"key": str(k), "value": {"stringValue": str(v)}}
+        for k, v in redact_secrets(attributes or {}).items()
+    ]
+    payload = {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "openmodal-control-plane"}}]},
+                "scopeSpans": [
+                    {
+                        "spans": [
+                            {
+                                "traceId": trace_id,
+                                "spanId": trace_id[:16],
+                                "name": span_name,
+                                "startTimeUnixNano": str(now_ns),
+                                "endTimeUnixNano": str(now_ns + 1_000_000),
+                                "attributes": safe_attrs,
+                            }
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    req = urllib.request.Request(
+        endpoint_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return {"status_code": resp.status, "exported": 200 <= resp.status < 300}

@@ -17,6 +17,7 @@ from control_plane.build_runner import build_image_plan, run_build_if_available
 from control_plane.database import Database, init_db
 from control_plane.durable_scheduler import DurableScheduler, PersistentWorkflowEngine
 from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
+from control_plane.observability import export_otlp_span, send_alertmanager_alert
 
 
 class Phase291314GateTests(unittest.TestCase):
@@ -182,6 +183,71 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertTrue(status["compatible"])
         self.assertTrue(rollback_migration(9))
         self.assertEqual(run_migrations()["applied"], ["0009_workflow_dag_state"])
+
+    def test_alertmanager_and_otlp_collector_delivery(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        received: list[tuple[str, object]] = []
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                received.append((self.path, body))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), _Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        prev_no_proxy = os.environ.get("no_proxy")
+        prev_NO_PROXY = os.environ.get("NO_PROXY")
+        os.environ["no_proxy"] = "127.0.0.1,localhost"
+        os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+        try:
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            a_res = send_alertmanager_alert(
+                f"{base}/api/v2/alerts",
+                "HighQueueDepth",
+                "warning",
+                "Queue exceeded threshold",
+                labels={"api_key": "secret-should-redact", "org_id": "org-obs"},
+            )
+            self.assertTrue(a_res["delivered"])
+
+            o_res = export_otlp_span(
+                f"{base}/v1/traces",
+                "0123456789abcdef0123456789abcdef",
+                "scheduler.claim",
+                attributes={"token": "secret-token", "task_id": "t-1"},
+            )
+            self.assertTrue(o_res["exported"])
+        finally:
+            if prev_no_proxy is None:
+                os.environ.pop("no_proxy", None)
+            else:
+                os.environ["no_proxy"] = prev_no_proxy
+            if prev_NO_PROXY is None:
+                os.environ.pop("NO_PROXY", None)
+            else:
+                os.environ["NO_PROXY"] = prev_NO_PROXY
+            srv.shutdown()
+            srv.server_close()
+
+        self.assertEqual(len(received), 2)
+        self.assertEqual(received[0][0], "/api/v2/alerts")
+        self.assertEqual(received[0][1][0]["labels"]["api_key"], "[REDACTED]")
+        self.assertEqual(received[1][0], "/v1/traces")
+        span_attrs = {
+            a["key"]: a["value"]["stringValue"]
+            for a in received[1][1]["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]
+        }
+        self.assertEqual(span_attrs["token"], "[REDACTED]")
+        self.assertEqual(span_attrs["task_id"], "t-1")
 
 
 if __name__ == "__main__":
