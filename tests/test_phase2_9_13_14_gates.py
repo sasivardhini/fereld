@@ -1525,12 +1525,6 @@ class Phase291314GateTests(unittest.TestCase):
             if require_live:
                 self.fail("Docker daemon unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("Docker daemon unavailable")
-        smoke_image = "python:3.10-slim"
-        if subprocess.run(["docker", "image", "inspect", smoke_image], capture_output=True).returncode != 0:
-            if require_live:
-                self.fail(f"{smoke_image} missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
-            self.skipTest(f"{smoke_image} not cached locally")
-
         def _free_port() -> int:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 s.bind(("127.0.0.1", 0))
@@ -1560,6 +1554,16 @@ class Phase291314GateTests(unittest.TestCase):
                 if require_live:
                     self.fail("uvicorn/websockets/docker/openmodal unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
                 self.skipTest("uvicorn/websockets/docker/openmodal not installed in active Python or .venv")
+
+        # Cloudpickle payloads must be produced and executed with the same Python minor version.
+        smoke_image = subprocess.check_output(
+            [runtime_python, "-c", "import sys; print(f'python:{sys.version_info.major}.{sys.version_info.minor}-slim')"],
+            text=True,
+        ).strip()
+        if subprocess.run(["docker", "image", "inspect", smoke_image], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail(f"{smoke_image} missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest(f"{smoke_image} not cached locally")
 
         base_env = {
             **os.environ,

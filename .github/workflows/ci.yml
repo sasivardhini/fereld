@@ -41,11 +41,19 @@ jobs:
       - name: Run Ruff lint on core modules
         run: |
           ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py
+      - name: Prepare local Docker integration images
+        run: |
+          docker pull python:3.10-slim
+          docker pull "python:${{ matrix.python-version }}-slim"
+          docker pull caddy:2-alpine
+          docker pull redis:7-alpine
+          docker pull jaegertracing/jaeger:2.23.0
       - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
         env:
           OPENMODAL_TEST_POSTGRES_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
           OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
           OPENMODAL_REQUIRE_POSTGRES: "1"
+          OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
         run: |
           coverage run --source=control_plane -m unittest discover -s tests -v
           coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
