@@ -2722,16 +2722,23 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 launch_skypilot_cluster(provider="aws", gpu_type="A100")
 
-        # 2. Authorized mocked SkyPilot launch/status/terminate
+        # 2. Authorized mocked SkyPilot launch/status/terminate + tenant isolation
         with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
             "shutil.which", return_value="/usr/local/bin/sky"
         ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 0, stdout="UP", stderr="")):
-            launched = launch_skypilot_cluster(provider="aws", gpu_type="L4")
+            launched = launch_skypilot_cluster(org_id="org-sky-a", provider="aws", gpu_type="L4")
             self.assertEqual(launched["status"], "LAUNCHED")
-            st = get_skypilot_cluster_status(launched["cluster_name"])
+            with self.assertRaises(PermissionError):
+                get_skypilot_cluster_status(launched["cluster_name"], org_id="org-sky-b")
+            with self.assertRaises(PermissionError):
+                terminate_skypilot_cluster(launched["cluster_name"], org_id="org-sky-b")
+            st = get_skypilot_cluster_status(launched["cluster_name"], org_id="org-sky-a")
             self.assertEqual(st["raw_status"], "UP")
-            term = terminate_skypilot_cluster(launched["cluster_name"])
+            term = terminate_skypilot_cluster(launched["cluster_name"], org_id="org-sky-a")
             self.assertEqual(term["status"], "TERMINATED")
+            # Keep launched["cluster_name"] in kv_stores for error path test below as c1
+            from control_plane.database import Database
+            Database.kv_set("skypilot_clusters", "c1", {"org_id": "default-org"}, "default-org")
 
         # 3. Local inference server start / health / stop lifecycle
         import threading
@@ -2816,6 +2823,7 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(queued["status"], "QUEUED")
         dag_res = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "dag-step", "payload": {"k": 1}}))
         self.assertEqual(dag_res["status"], "COMPLETED")
+        Database.kv_set("temporal_workflows", "wf-1", {"org_id": "default-org"}, "default-org")
         with self.assertRaises(RuntimeError):
             asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address=""))
         with self.assertRaises(RuntimeError):
@@ -2871,9 +2879,15 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertEqual(w.task_queue, "q-test")
             act_res = asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
             self.assertEqual(act_res["stdout"], "ok")
-            st_res = asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address="127.0.0.1:7233"))
+            from control_plane.database import Database
+            Database.kv_set("temporal_workflows", "wf-1", {"org_id": "org-tmp-a"}, "org-tmp-a")
+            with self.assertRaises(PermissionError):
+                asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", org_id="org-tmp-b", address="127.0.0.1:7233"))
+            with self.assertRaises(PermissionError):
+                asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", org_id="org-tmp-b", address="127.0.0.1:7233"))
+            st_res = asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", org_id="org-tmp-a", address="127.0.0.1:7233"))
             self.assertIn("RUNNING", st_res["status"])
-            c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", address="127.0.0.1:7233"))
+            c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", org_id="org-tmp-a", address="127.0.0.1:7233"))
             self.assertEqual(c_res["status"], "CANCEL_REQUESTED")
 
 

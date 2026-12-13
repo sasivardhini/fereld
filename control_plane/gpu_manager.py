@@ -171,6 +171,7 @@ def build_skypilot_task_yaml(
 
 def launch_skypilot_cluster(
     *,
+    org_id: str = "default-org",
     provider: str,
     gpu_type: str,
     count: int = 1,
@@ -185,6 +186,7 @@ def launch_skypilot_cluster(
     import shutil
     import subprocess
     import tempfile
+    from .database import Database
 
     plan = build_skypilot_task_yaml(
         provider=provider,
@@ -208,36 +210,51 @@ def launch_skypilot_cluster(
         proc = subprocess.run([sky_bin, "launch", "-y", "-c", cluster_name, yaml_path], capture_output=True, text=True, check=False, timeout=600)
         if proc.returncode != 0:
             raise RuntimeError(f"SkyPilot launch failed: {proc.stderr.strip()}")
-        return {"job_id": plan["job_id"], "cluster_name": cluster_name, "status": "LAUNCHED"}
+        Database.kv_set(
+            "skypilot_clusters",
+            cluster_name,
+            {"org_id": org_id, "job_id": plan["job_id"], "cluster_name": cluster_name, "status": "LAUNCHED"},
+            org_id,
+        )
+        return {"job_id": plan["job_id"], "org_id": org_id, "cluster_name": cluster_name, "status": "LAUNCHED"}
     finally:
         if os.path.exists(yaml_path):
             os.unlink(yaml_path)
 
 
-def get_skypilot_cluster_status(cluster_name: str) -> Dict[str, Any]:
+def get_skypilot_cluster_status(cluster_name: str, *, org_id: str = "default-org") -> Dict[str, Any]:
     import shutil
     import subprocess
+    from .database import Database
 
+    if not Database.kv_get("skypilot_clusters", cluster_name, org_id):
+        raise PermissionError("SkyPilot cluster not found for organization")
     sky_bin = shutil.which("sky")
     if not sky_bin:
         raise RuntimeError("SkyPilot CLI ('sky') is not installed")
     proc = subprocess.run([sky_bin, "status", cluster_name], capture_output=True, text=True, check=False, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"SkyPilot status failed: {proc.stderr.strip()}")
-    return {"cluster_name": cluster_name, "raw_status": proc.stdout.strip()}
+    return {"cluster_name": cluster_name, "org_id": org_id, "raw_status": proc.stdout.strip()}
 
 
-def terminate_skypilot_cluster(cluster_name: str) -> Dict[str, Any]:
+def terminate_skypilot_cluster(cluster_name: str, *, org_id: str = "default-org") -> Dict[str, Any]:
     import os
     import shutil
     import subprocess
+    from .database import Database
 
     if os.getenv("OPENMODAL_ALLOW_CLOUD_PROVISION", "").strip() != "1":
         raise PermissionError("Cloud provisioning operations disabled: set OPENMODAL_ALLOW_CLOUD_PROVISION=1")
+    rec = Database.kv_get("skypilot_clusters", cluster_name, org_id)
+    if not rec:
+        raise PermissionError("SkyPilot cluster not found for organization")
     sky_bin = shutil.which("sky")
     if not sky_bin:
         raise RuntimeError("SkyPilot CLI ('sky') is not installed")
     proc = subprocess.run([sky_bin, "down", "-y", cluster_name], capture_output=True, text=True, check=False, timeout=120)
     if proc.returncode != 0:
         raise RuntimeError(f"SkyPilot termination failed: {proc.stderr.strip()}")
-    return {"cluster_name": cluster_name, "status": "TERMINATED"}
+    rec["status"] = "TERMINATED"
+    Database.kv_set("skypilot_clusters", cluster_name, rec, org_id)
+    return {"cluster_name": cluster_name, "org_id": org_id, "status": "TERMINATED"}

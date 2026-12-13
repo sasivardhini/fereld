@@ -329,6 +329,7 @@ class TemporalWorkflowAdapter:
         target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
         if cls.is_temporal_available() and target_addr:
             from temporalio.client import Client
+            from .database import Database
 
             wf_id = f"om-wf-{uuid.uuid4().hex[:12]}"
             client = await Client.connect(target_addr, namespace=namespace)
@@ -338,8 +339,15 @@ class TemporalWorkflowAdapter:
                 id=wf_id,
                 task_queue=task_queue,
             )
+            Database.kv_set(
+                "temporal_workflows",
+                handle.id,
+                {"org_id": org_id, "workflow_name": workflow_name, "namespace": namespace, "task_queue": task_queue},
+                org_id,
+            )
             return {
                 "backend": "temporal",
+                "org_id": org_id,
                 "workflow_id": handle.id,
                 "run_id": handle.result_run_id,
                 "namespace": namespace,
@@ -447,11 +455,15 @@ class TemporalWorkflowAdapter:
         cls,
         workflow_id: str,
         *,
+        org_id: str = "default-org",
         namespace: str = "default",
         address: Optional[str] = None,
     ) -> Dict[str, Any]:
         import os
+        from .database import Database
 
+        if not Database.kv_get("temporal_workflows", workflow_id, org_id):
+            raise PermissionError("Temporal workflow not found for organization")
         target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
         if not (cls.is_temporal_available() and target_addr):
             raise RuntimeError("Temporal server is not configured or temporalio is not installed")
@@ -460,18 +472,22 @@ class TemporalWorkflowAdapter:
         client = await Client.connect(target_addr, namespace=namespace)
         handle = client.get_workflow_handle(workflow_id)
         desc = await handle.describe()
-        return {"workflow_id": workflow_id, "status": str(desc.status)}
+        return {"workflow_id": workflow_id, "org_id": org_id, "status": str(desc.status)}
 
     @classmethod
     async def cancel_workflow(
         cls,
         workflow_id: str,
         *,
+        org_id: str = "default-org",
         namespace: str = "default",
         address: Optional[str] = None,
     ) -> Dict[str, Any]:
         import os
+        from .database import Database
 
+        if not Database.kv_get("temporal_workflows", workflow_id, org_id):
+            raise PermissionError("Temporal workflow not found for organization")
         target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
         if not (cls.is_temporal_available() and target_addr):
             raise RuntimeError("Temporal server is not configured or temporalio is not installed")
@@ -480,7 +496,7 @@ class TemporalWorkflowAdapter:
         client = await Client.connect(target_addr, namespace=namespace)
         handle = client.get_workflow_handle(workflow_id)
         await handle.cancel()
-        return {"workflow_id": workflow_id, "status": "CANCEL_REQUESTED"}
+        return {"workflow_id": workflow_id, "org_id": org_id, "status": "CANCEL_REQUESTED"}
 
 
 class InferenceEngineAdapter:
