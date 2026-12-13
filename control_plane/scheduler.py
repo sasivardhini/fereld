@@ -3,7 +3,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, Any, Optional, Set
+from typing import Dict, Optional, Set
 from .database import Database
 from .durable_scheduler import DurableScheduler
 from .ha_coordinator import HACoordinator
@@ -345,6 +345,7 @@ class CronScheduler:
                 await ws.send_json({
                     "type": "RUN_TASK",
                     "task_id": task_id,
+                    "org_id": task.org_id,
                     "app_name": app_name,
                     "function_name": fn_name,
                     "image": job["image"],

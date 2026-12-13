@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -8,9 +9,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
-from pathlib import Path
+from weakref import WeakValueDictionary
+from pathlib import Path, PurePosixPath
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
 import docker
@@ -19,6 +22,24 @@ try:
     from .s3_sync import sync_volume_down, sync_volume_up
 except ImportError:
     from s3_sync import sync_volume_down, sync_volume_up
+
+def _task_warm_key(task: dict) -> Optional[str]:
+    invocation = task.get("invocation")
+    if not task.get("keep_warm") or task.get("mounts") or (invocation and invocation.get("mode") == "asgi_ws"):
+        return None
+    fields = ("app_name", "function_name", "image", "image_recipe", "volumes", "gpu", "cpu", "memory", "ports", "sandbox")
+    settings = {field: task.get(field) for field in fields}
+    settings["org_id"] = task["org_id"]
+    settings["env"] = {key: value for key, value in (task.get("env") or {}).items() if key != "OPENMODAL_STORE_TOKEN"}
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _mount_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
+    name = PurePosixPath(member.name)
+    if name.is_absolute() or ".." in name.parts or not (member.isfile() or member.isdir()):
+        raise tarfile.FilterError("Local mounts require regular files and directories under the workspace")
+    return tarfile.data_filter(member, destination)
+
 
 RUNNER_SCRIPT = """# OpenModal Container Runner
 import sys
@@ -457,6 +478,7 @@ class OpenModalWorker:
         self.specs = detect_hardware()
         # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
         self.warm_pool: Dict[str, Dict[str, Any]] = {}
+        self._warm_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Interactive shell sessions
         self.active_shells: Dict[str, Dict[str, Any]] = {}
         # Active task containers: task_id -> container
@@ -708,8 +730,9 @@ class OpenModalWorker:
             await asyncio.sleep(2)
             now = time.time()
             for pool_key, item in list(self.warm_pool.items()):
+                lock = self._warm_locks.get(pool_key)
                 idle_seconds = now - item["last_used"]
-                if idle_seconds > item["keep_warm"]:
+                if idle_seconds > item["keep_warm"] and not (lock and lock.locked()):
                     print(f"💤 [Keep-Warm Expired] Container for \033[33m{pool_key}\033[0m idle {int(idle_seconds)}s > {item['keep_warm']}s. Releasing...")
                     try:
                         container = item["container"]
@@ -792,13 +815,12 @@ class OpenModalWorker:
     async def _prepare_task_container(self, ws, task_data: dict, loop, ctx: dict):
         """Builds custom images, syncs volumes, unpacks mounts, and obtains/boots the task container."""
         task_id = task_data["task_id"]
-        app_name = task_data.get("app_name", "default")
-        function_name = task_data.get("function_name", "default")
         image = task_data.get("image", "python:3.10-slim")
         image_recipe = task_data.get("image_recipe")
         volumes_cfg = task_data.get("volumes", {})
         use_gpu = task_data.get("gpu", False)
-        keep_warm = task_data.get("keep_warm", 0)
+        pool_key = ctx["warm_key"]
+        keep_warm = task_data["keep_warm"] if pool_key is not None else 0
         payload_b64 = task_data["payload_b64"]
 
         c_server_url = self._container_server_url()
@@ -904,9 +926,6 @@ fn(*args, **kwargs)
         # 3. Check for warm container reuse (disabled for bidirectional stdin WS sessions)
         invocation = task_data.get("invocation")
         is_asgi_ws = isinstance(invocation, dict) and invocation.get("mode") == "asgi_ws"
-        if is_asgi_ws:
-            keep_warm = 0
-        pool_key = f"{app_name}:{function_name}"
         is_warm_execution = False
         workdir = None
         container = None
@@ -963,18 +982,17 @@ fn(*args, **kwargs)
             tar_bytes = base64.b64decode(tar_b64)
             tar_io = io.BytesIO(tar_bytes)
 
-            if remote_path == "/workspace":
-                dest_dir = workdir
-            elif remote_path.startswith("/workspace/"):
-                rel = os.path.relpath(remote_path, "/workspace")
-                dest_dir = os.path.join(workdir, rel)
-            else:
-                dest_dir = os.path.join(workdir, remote_path.lstrip("/"))
-
-            os.makedirs(dest_dir, exist_ok=True)
-            import tarfile
+            target = PurePosixPath(remote_path)
+            if ".." in target.parts:
+                raise ValueError("Local mount target must stay under the workspace")
+            if target.is_relative_to("/workspace"):
+                target = target.relative_to("/workspace")
+            elif target.is_absolute():
+                target = target.relative_to("/")
+            dest_dir = Path(workdir).joinpath(*target.parts)
+            dest_dir.mkdir(parents=True, exist_ok=True)
             with tarfile.open(fileobj=tar_io, mode="r:gz") as tar:
-                tar.extractall(path=dest_dir)
+                tar.extractall(path=dest_dir, filter=_mount_member)
 
             await ws.send(json.dumps({
                 "type": "LOG",
@@ -1174,11 +1192,9 @@ fn(*args, **kwargs)
         app_name = task_data.get("app_name", "default")
         function_name = task_data.get("function_name", "default")
         volumes_cfg = task_data.get("volumes", {})
-        keep_warm = task_data.get("keep_warm", 0)
-        invocation = task_data.get("invocation")
-        if isinstance(invocation, dict) and invocation.get("mode") == "asgi_ws":
-            keep_warm = 0
-        pool_key = f"{app_name}:{function_name}"
+        pool_key = None
+        keep_warm = 0
+        acquired_warm_lock = None
 
         print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
 
@@ -1192,6 +1208,13 @@ fn(*args, **kwargs)
         self.active_tasks[task_id] = None
 
         try:
+            pool_key = _task_warm_key(task_data)
+            if pool_key is not None:
+                lock = self._warm_locks.setdefault(pool_key, asyncio.Lock())
+                await lock.acquire()
+                acquired_warm_lock = lock
+                keep_warm = task_data["keep_warm"]
+            ctx["warm_key"] = pool_key
             await self._prepare_task_container(ws, task_data, loop, ctx)
             container = ctx["container"]
             workdir = ctx["workdir"]
@@ -1394,39 +1417,44 @@ fn(*args, **kwargs)
             print(f"❌ [Task Error] {task_id[:8]}: {e}")
 
         finally:
-            self.active_tasks.pop(task_id, None)
-            if hasattr(self, "active_ws_inputs"):
-                ws_in = self.active_ws_inputs.pop(task_id, None)
-                if ws_in:
-                    try:
-                        if isinstance(ws_in, tuple):
-                            _, s_close = ws_in
-                            if s_close:
-                                s_close.close()
-                        elif hasattr(ws_in, "close"):
-                            ws_in.close()
-                    except Exception:
-                        pass
-            if hasattr(self, "_canceled_tasks"):
-                self._canceled_tasks.discard(task_id)
-            container = ctx.get("container") or container
-            workdir = ctx.get("workdir") or workdir
-            # Sync volumes up to S3
-            for container_path, vol_meta in volumes_cfg.items():
-                vol_name = vol_meta.get("name", "default")
-                host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
-                if os.path.exists(host_vol_dir):
-                    sync_volume_up(vol_meta, host_vol_dir)
+            try:
+                self.active_tasks.pop(task_id, None)
+                if hasattr(self, "active_ws_inputs"):
+                    ws_in = self.active_ws_inputs.pop(task_id, None)
+                    if ws_in:
+                        try:
+                            if isinstance(ws_in, tuple):
+                                _, s_close = ws_in
+                                if s_close:
+                                    s_close.close()
+                            elif hasattr(ws_in, "close"):
+                                ws_in.close()
+                        except Exception:
+                            pass
+                if hasattr(self, "_canceled_tasks"):
+                    self._canceled_tasks.discard(task_id)
+                container = ctx.get("container") or container
+                workdir = ctx.get("workdir") or workdir
+                # Sync volumes up to S3
+                for container_path, vol_meta in volumes_cfg.items():
+                    vol_name = vol_meta.get("name", "default")
+                    host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
+                    if os.path.exists(host_vol_dir):
+                        sync_volume_up(vol_meta, host_vol_dir)
 
-            # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
-            if keep_warm <= 0:
-                if container:
-                    try:
-                        await loop.run_in_executor(None, lambda: container.remove(force=True))
-                    except Exception:
-                        pass
-                if not held_for_debug and workdir and os.path.exists(workdir):
-                    shutil.rmtree(workdir, ignore_errors=True)
+                # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
+                if keep_warm <= 0:
+                    if container:
+                        try:
+                            await loop.run_in_executor(None, lambda: container.remove(force=True))
+                        except Exception:
+                            pass
+                    if not held_for_debug and workdir and os.path.exists(workdir):
+                        shutil.rmtree(workdir, ignore_errors=True)
+            finally:
+                if acquired_warm_lock is not None:
+                    acquired_warm_lock.release()
+
 
     async def _start_shell(self, ws, msg: dict):
         """Starts an interactive shell inside a container and pipes I/O directly to the control plane."""
@@ -1471,7 +1499,6 @@ fn(*args, **kwargs)
             return
 
         def _read_pty():
-            import threading
             while session_id in self.active_shells:
                 try:
                     raw_data = sock._sock.recv(1024)
