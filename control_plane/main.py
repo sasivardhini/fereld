@@ -44,9 +44,8 @@ async def lifespan(app: FastAPI):
     finally:
         from .ha_coordinator import HACoordinator
         HACoordinator.set_draining(True)
-        HACoordinator.release_lease("scheduler_leader")
         autoscaler.stop()
-        scheduler.stop()
+        await scheduler.drain(timeout=10.0)
 
 app = FastAPI(
     title="OpenModal Control Plane",

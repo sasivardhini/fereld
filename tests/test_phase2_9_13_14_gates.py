@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -378,7 +379,7 @@ class Phase291314GateTests(unittest.TestCase):
             )
             self.assertEqual(svc_docker["status"], "RUNNING")
 
-        # Gateway reload failure MUST restore previous Caddyfile and raise RuntimeError
+        # Gateway reload failure AND reload timeout MUST restore previous Caddyfile and raise RuntimeError
         prev_gw = gw_cfg_path.read_text()
         with (
             patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="caddy reload failed")),
@@ -387,6 +388,27 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49999)
         self.assertEqual(gw_cfg_path.read_text(), prev_gw)
+
+        with (
+            patch("control_plane.hosting.subprocess.run", side_effect=subprocess.TimeoutExpired("caddy", 15)),
+            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": "caddy reload"}),
+        ):
+            with self.assertRaises(RuntimeError):
+                HostingPlatform._switch_gateway_traffic(app, "cand", 49998)
+        self.assertEqual(gw_cfg_path.read_text(), prev_gw)
+
+        # Concurrent gateway updates from two different apps preserve both routes under distributed lock
+        import concurrent.futures
+        app2 = HostingPlatform.create_app("org-audit", prj["project_id"], prj["default_env_id"], "web-api-2")
+        with patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": ""}):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                f1 = ex.submit(HostingPlatform._switch_gateway_traffic, app, "cand-1", 49101)
+                f2 = ex.submit(HostingPlatform._switch_gateway_traffic, app2, "cand-2", 49102)
+                f1.result()
+                f2.result()
+        merged_gw = gw_cfg_path.read_text()
+        self.assertIn("127.0.0.1:49101", merged_gw)
+        self.assertIn("127.0.0.1:49102", merged_gw)
 
         # Directly verify _verify_container_health (HTTP + TCP) & _retire_other_app_containers
         import threading
@@ -437,7 +459,6 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertEqual(svc_t["status"], "RUNNING")
 
         # Execute webhook deployment task through durable executor against a real local git repo (exact commit SHA!)
-        import subprocess
         repo_dir = Path(self._tmp.name) / "git_src"
         repo_dir.mkdir()
         subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
@@ -559,7 +580,6 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(l2["fencing_token"], 2)
 
         # Real multi-process leadership fencing verification (two OS processes)
-        import subprocess
         proc_code = (
             "import sys, json; "
             "from pathlib import Path; "
@@ -726,6 +746,20 @@ class Phase291314GateTests(unittest.TestCase):
 
         mock_ws.send_json.assert_awaited_once_with({"type": "PING"})
         self.assertEqual(HACoordinator.fetch_pending_replica_messages(HACoordinator.get_node_id()), [])
+
+        # FastAPI lifespan shutdown must await scheduler.drain()
+        from control_plane.main import app as fastapi_app, lifespan
+        with (
+            patch("control_plane.main.scheduler.start"),
+            patch("control_plane.main.autoscaler.start"),
+            patch("control_plane.main.autoscaler.stop"),
+            patch("control_plane.main.scheduler.drain", new_callable=AsyncMock) as drain_mock,
+        ):
+            async def _enter_exit():
+                async with lifespan(fastapi_app):
+                    pass
+            asyncio.run(_enter_exit())
+            drain_mock.assert_awaited_once()
 
 
 if __name__ == "__main__":

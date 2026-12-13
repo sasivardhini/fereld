@@ -45,6 +45,7 @@ class HostingPlatform:
 
     _app_locks_guard = threading.Lock()
     _app_locks: Dict[str, threading.Lock] = {}
+    _gateway_lock = threading.Lock()
 
     @classmethod
     def _get_app_lock(cls, app_id: str) -> threading.Lock:
@@ -301,49 +302,73 @@ class HostingPlatform:
     @classmethod
     def _switch_gateway_traffic(cls, app: Dict[str, Any], candidate_name: str, host_port: Optional[int]) -> None:
         """
-        Atomically updates complete multi-app gateway routes, reloads gateway, and rolls back
-        config if reload fails — never overwriting routes of other applications.
+        Atomically updates complete multi-app gateway routes under a distributed + local lock,
+        reloads gateway, and rolls back config on reload failure or timeout.
         """
         if not host_port:
             return
         from pathlib import Path
+        from .ha_coordinator import HACoordinator
         from .networking import generate_caddyfile
 
         domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.openmodal.local"
         cfg_path_str = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
-        if cfg_path_str:
-            cfg_path = Path(cfg_path_str)
-            routes_path = Path(f"{cfg_path_str}.routes.json")
-            prev_cfg = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else None
-            prev_routes = routes_path.read_text(encoding="utf-8") if routes_path.exists() else None
-            routes_map: Dict[str, Dict[str, Any]] = {}
-            if prev_routes:
-                try:
-                    routes_map = json.loads(prev_routes)
-                except Exception:
-                    routes_map = {}
-            routes_map[domain] = {
-                "domain": domain,
-                "upstream": f"127.0.0.1:{host_port}",
-                "health_uri": app.get("healthcheck_path") or "/health",
-            }
-            caddy_cfg = generate_caddyfile(list(routes_map.values()))
-            cls._atomic_write_text(routes_path, json.dumps(routes_map, indent=2, sort_keys=True))
-            cls._atomic_write_text(cfg_path, caddy_cfg)
+        if not cfg_path_str:
+            return
 
-            reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
-            if reload_cmd:
-                proc = subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
-                if proc.returncode != 0:
-                    if prev_cfg is not None:
-                        cls._atomic_write_text(cfg_path, prev_cfg)
-                    elif cfg_path.exists():
-                        cfg_path.unlink(missing_ok=True)
-                    if prev_routes is not None:
-                        cls._atomic_write_text(routes_path, prev_routes)
-                    elif routes_path.exists():
-                        routes_path.unlink(missing_ok=True)
-                    raise RuntimeError(f"Gateway reload failed (rc={proc.returncode}): {proc.stderr.strip()}")
+        gw_holder = f"gw:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
+        with cls._gateway_lock:
+            gw_lease = HACoordinator.try_acquire_or_renew_lease("gateway_config_lock", holder_id=gw_holder, ttl_seconds=30.0)
+            for _ in range(10):
+                if gw_lease["is_leader"]:
+                    break
+                time.sleep(0.05)
+                gw_lease = HACoordinator.try_acquire_or_renew_lease("gateway_config_lock", holder_id=gw_holder, ttl_seconds=30.0)
+            if not gw_lease["is_leader"]:
+                raise RuntimeError(f"Could not acquire distributed gateway_config_lock (held by {gw_lease.get('holder_id')})")
+            try:
+                cfg_path = Path(cfg_path_str)
+                routes_path = Path(f"{cfg_path_str}.routes.json")
+                prev_cfg = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else None
+                prev_routes = routes_path.read_text(encoding="utf-8") if routes_path.exists() else None
+                routes_map: Dict[str, Dict[str, Any]] = {}
+                if prev_routes:
+                    try:
+                        routes_map = json.loads(prev_routes)
+                    except Exception:
+                        routes_map = {}
+                routes_map[domain] = {
+                    "domain": domain,
+                    "upstream": f"127.0.0.1:{host_port}",
+                    "health_uri": app.get("healthcheck_path") or "/health",
+                }
+                caddy_cfg = generate_caddyfile(list(routes_map.values()))
+                if not caddy_cfg.strip():
+                    raise RuntimeError("Generated empty gateway configuration")
+                cls._atomic_write_text(routes_path, json.dumps(routes_map, indent=2, sort_keys=True))
+                cls._atomic_write_text(cfg_path, caddy_cfg)
+
+                reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
+                if reload_cmd:
+                    try:
+                        proc = subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
+                        rc = proc.returncode
+                        err = proc.stderr.strip()
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        rc = -1
+                        err = str(exc)
+                    if rc != 0:
+                        if prev_cfg is not None:
+                            cls._atomic_write_text(cfg_path, prev_cfg)
+                        elif cfg_path.exists():
+                            cfg_path.unlink(missing_ok=True)
+                        if prev_routes is not None:
+                            cls._atomic_write_text(routes_path, prev_routes)
+                        elif routes_path.exists():
+                            routes_path.unlink(missing_ok=True)
+                        raise RuntimeError(f"Gateway reload failed (rc={rc}): {err}")
+            finally:
+                HACoordinator.release_lease("gateway_config_lock", holder_id=gw_holder)
 
     @classmethod
     def deploy_app(
@@ -359,6 +384,7 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         fence_check: Optional[Callable[[], None]] = None,
+        extra_fence_check: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Any]:
         from .ha_coordinator import HACoordinator
 
@@ -371,11 +397,14 @@ class HostingPlatform:
                     f"Deployment already in progress for app '{app_id}' (held by {lease.get('holder_id')})"
                 )
             try:
-                return cls._execute_with_lease_renewal(
-                    lock_name,
-                    holder,
-                    int(lease["fencing_token"]),
-                    lambda fc: cls._deploy_app_locked(
+                def _combined_fence(fc: Callable[[], None]) -> Dict[str, Any]:
+                    def _both() -> None:
+                        fc()
+                        if fence_check:
+                            fence_check()
+                        if extra_fence_check:
+                            extra_fence_check()
+                    return cls._deploy_app_locked(
                         app_id=app_id,
                         org_id=org_id,
                         commit_sha=commit_sha,
@@ -386,8 +415,14 @@ class HostingPlatform:
                         pr_number=pr_number,
                         healthcheck_fn=healthcheck_fn,
                         deploy_runner=deploy_runner,
-                        fence_check=fc,
-                    ),
+                        fence_check=_both,
+                    )
+
+                return cls._execute_with_lease_renewal(
+                    lock_name,
+                    holder,
+                    int(lease["fencing_token"]),
+                    _combined_fence,
                 )
             finally:
                 HACoordinator.release_lease(lock_name, holder_id=holder)
@@ -800,7 +835,13 @@ class HostingPlatform:
         }
 
     @classmethod
-    def execute_webhook_deploy_task(cls, payload: Dict[str, Any], org_id: str, deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None) -> Dict[str, Any]:
+    def execute_webhook_deploy_task(
+        cls,
+        payload: Dict[str, Any],
+        org_id: str,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        extra_fence_check: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, Any]:
         """Executes a durable webhook deployment job by cloning, building, and deploying the app."""
         from .build_runner import run_build_if_available
 
@@ -889,7 +930,30 @@ class HostingPlatform:
             is_preview=bool(payload.get("pr_number")),
             pr_number=payload.get("pr_number"),
             deploy_runner=deploy_runner,
+            extra_fence_check=extra_fence_check,
         )
+
+    @staticmethod
+    def _assert_webhook_task_lease(task_id: str, lease_owner: str, fencing_token: int) -> None:
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT status, lease_owner, fencing_token, lease_expires_at FROM tasks WHERE task_id = ?",
+                (task_id,),
+            )
+            row = cur.fetchone()
+            if (
+                not row
+                or row["status"] != "RUNNING"
+                or row["lease_owner"] != lease_owner
+                or int(row["fencing_token"] or 0) != int(fencing_token)
+                or (row["lease_expires_at"] is not None and float(row["lease_expires_at"]) <= time.time())
+            ):
+                raise RuntimeError(f"Webhook task lease/fencing lost for '{task_id}' (fence={fencing_token})")
+        finally:
+            cur.close()
+            conn.close()
 
     @classmethod
     def process_pending_webhook_deployments(
@@ -898,18 +962,17 @@ class HostingPlatform:
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> int:
         """
-        Reclaims expired `hosting.deploy` leases (bounded retries), then atomically claims and
-        executes queued webhook deployment jobs with fencing tokens and execution leases.
+        Reclaims expired `hosting.deploy` leases once, then claims and executes queued webhook
+        deployment jobs ONE at a time so leases are immediately renewed and fenced throughout.
         """
         from .ha_coordinator import HACoordinator
 
         now = time.time()
         lease_owner = f"deployer:{HACoordinator.get_node_id()}"
         processed = 0
-        claimed_rows: List[Dict[str, Any]] = []
 
+        # 1. Crash recovery: reclaim expired RUNNING hosting.deploy leases
         with db_transaction(immediate=True) as (conn, cur):
-            # 1. Crash recovery: reclaim expired RUNNING hosting.deploy leases
             cur.execute(
                 """
                 SELECT task_id, worker_recovery_count, max_worker_recoveries
@@ -945,41 +1008,46 @@ class HostingPlatform:
                         (now, exp["task_id"]),
                     )
 
-            # 2. Claim QUEUED hosting.deploy jobs with execution lease & fencing token
-            cur.execute(
-                """
-                SELECT task_id, org_id, invocation_json, COALESCE(fencing_token, 0) AS fencing_token
-                FROM tasks
-                WHERE status = 'QUEUED' AND app_name = 'hosting.deploy' AND function_name = 'deploy_from_webhook'
-                ORDER BY created_at ASC
-                LIMIT ?
-                """,
-                (limit,),
-            )
-            for r in cur.fetchall():
-                new_fence = int(r["fencing_token"] or 0) + 1
-                att_id = f"att_{uuid.uuid4().hex[:12]}"
+        # 2. Claim and execute one job at a time (no batch claiming without active lease renewal)
+        for _ in range(limit):
+            claimed: Optional[Dict[str, Any]] = None
+            claim_now = time.time()
+            with db_transaction(immediate=True) as (conn, cur):
                 cur.execute(
                     """
-                    UPDATE tasks
-                    SET status = 'RUNNING',
-                        started_at = ?,
-                        lease_owner = ?,
-                        lease_expires_at = ?,
-                        attempt_id = ?,
-                        fencing_token = ?
-                    WHERE task_id = ? AND status = 'QUEUED' AND COALESCE(fencing_token, 0) = ?
-                    """,
-                    (now, lease_owner, now + 120.0, att_id, new_fence, r["task_id"], int(r["fencing_token"] or 0)),
+                    SELECT task_id, org_id, invocation_json, COALESCE(fencing_token, 0) AS fencing_token
+                    FROM tasks
+                    WHERE status = 'QUEUED' AND app_name = 'hosting.deploy' AND function_name = 'deploy_from_webhook'
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    """
                 )
-                if cur.rowcount == 1:
-                    d = dict(r)
-                    d["fencing_token"] = new_fence
-                    claimed_rows.append(d)
+                r = cur.fetchone()
+                if r:
+                    new_fence = int(r["fencing_token"] or 0) + 1
+                    att_id = f"att_{uuid.uuid4().hex[:12]}"
+                    cur.execute(
+                        """
+                        UPDATE tasks
+                        SET status = 'RUNNING',
+                            started_at = ?,
+                            lease_owner = ?,
+                            lease_expires_at = ?,
+                            attempt_id = ?,
+                            fencing_token = ?
+                        WHERE task_id = ? AND status = 'QUEUED' AND COALESCE(fencing_token, 0) = ?
+                        """,
+                        (claim_now, lease_owner, claim_now + 120.0, att_id, new_fence, r["task_id"], int(r["fencing_token"] or 0)),
+                    )
+                    if cur.rowcount == 1:
+                        claimed = dict(r)
+                        claimed["fencing_token"] = new_fence
 
-        for row in claimed_rows:
-            tid = row["task_id"]
-            fence = row["fencing_token"]
+            if not claimed:
+                break
+
+            tid = claimed["task_id"]
+            fence = claimed["fencing_token"]
             stop_renew = threading.Event()
 
             def _renew_job_lease(_tid: str = tid, _fence: int = fence, _ev: threading.Event = stop_renew) -> None:
@@ -993,8 +1061,13 @@ class HostingPlatform:
             rt = threading.Thread(target=_renew_job_lease, daemon=True)
             rt.start()
             try:
-                payload = json.loads(row.get("invocation_json") or "{}")
-                dep = cls.execute_webhook_deploy_task(payload, row["org_id"], deploy_runner=deploy_runner)
+                payload = json.loads(claimed.get("invocation_json") or "{}")
+                dep = cls.execute_webhook_deploy_task(
+                    payload,
+                    claimed["org_id"],
+                    deploy_runner=deploy_runner,
+                    extra_fence_check=lambda _t=tid, _o=lease_owner, _f=fence: cls._assert_webhook_task_lease(_t, _o, _f),
+                )
                 status_final = "COMPLETED" if dep.get("status") == "ACTIVE" else "FAILED"
                 err_msg = None if status_final == "COMPLETED" else dep.get("build_logs")
                 with db_transaction(immediate=True) as (conn, cur):
