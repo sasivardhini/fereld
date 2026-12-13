@@ -1049,6 +1049,25 @@ def _migration_0010_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP TABLE IF EXISTS payment_bindings")
 
 
+def _migration_0011_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    if conn.is_postgres:
+        cur.execute("ALTER TABLE payment_bindings ADD COLUMN IF NOT EXISTS payment_intent_id TEXT")
+        cur.execute("ALTER TABLE payment_bindings ADD COLUMN IF NOT EXISTS charge_id TEXT")
+    else:
+        cur.execute("PRAGMA table_info(payment_bindings)")
+        cols = {r["name"] for r in cur.fetchall()}
+        for col in ("payment_intent_id", "charge_id"):
+            if col not in cols:
+                cur.execute(f"ALTER TABLE payment_bindings ADD COLUMN {col} TEXT")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_bindings_pi ON payment_bindings (payment_intent_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_payment_bindings_ch ON payment_bindings (charge_id)")
+
+
+def _migration_0011_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP INDEX IF EXISTS idx_payment_bindings_ch")
+    cur.execute("DROP INDEX IF EXISTS idx_payment_bindings_pi")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1060,6 +1079,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=8, name="0008_budgets_and_cost_allocation", up=_migration_0008_up, down=_migration_0008_down),
     Migration(version=9, name="0009_workflow_dag_state", up=_migration_0009_up, down=_migration_0009_down),
     Migration(version=10, name="0010_payment_bindings", up=_migration_0010_up, down=_migration_0010_down),
+    Migration(version=11, name="0011_payment_intent_mapping", up=_migration_0011_up, down=_migration_0011_down),
 ]
 
 

@@ -202,6 +202,34 @@ class HACoordinator:
             return cur.rowcount
 
     @staticmethod
+    def reroute_dead_replica_messages() -> int:
+        """
+        Reroutes PENDING/IN_FLIGHT replica messages addressed to a crashed/old replica
+        whenever the target worker has reconnected to a live `control_plane_node_id`.
+        """
+        rerouted = 0
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                SELECT m.id, m.target_node_id, w.control_plane_node_id AS current_node_id
+                FROM replica_messages m
+                JOIN workers_state w ON m.worker_id = w.worker_id
+                WHERE m.status IN ('PENDING', 'IN_FLIGHT')
+                  AND w.status = 'ONLINE'
+                  AND w.control_plane_node_id IS NOT NULL
+                  AND w.control_plane_node_id != ''
+                  AND m.target_node_id != w.control_plane_node_id
+                """
+            )
+            for row in cur.fetchall():
+                cur.execute(
+                    "UPDATE replica_messages SET target_node_id = ?, status = 'PENDING', delivered_at = NULL WHERE id = ?",
+                    (row["current_node_id"], row["id"]),
+                )
+                rerouted += cur.rowcount
+        return rerouted
+
+    @staticmethod
     def ack_replica_message(message_id: int) -> None:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):

@@ -1998,15 +1998,26 @@ class Database:
         amount_cents: int,
         currency: str,
         refunded_total_cents: int = 0,
+        payment_intent_id: Optional[str] = None,
+        charge_id: Optional[str] = None,
     ) -> dict:
         import uuid
         now = time.time()
         idem_key = f"stripe:{event_id}"
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("SELECT * FROM payment_bindings WHERE binding_id = ?", (binding_id,))
-            binding = cur.fetchone()
+            binding = None
+            if binding_id:
+                cur.execute("SELECT * FROM payment_bindings WHERE binding_id = ?", (binding_id,))
+                binding = cur.fetchone()
+            if not binding and payment_intent_id:
+                cur.execute("SELECT * FROM payment_bindings WHERE payment_intent_id = ?", (payment_intent_id,))
+                binding = cur.fetchone()
+            if not binding and charge_id:
+                cur.execute("SELECT * FROM payment_bindings WHERE charge_id = ?", (charge_id,))
+                binding = cur.fetchone()
             if not binding:
-                raise KeyError(f"Server-created payment binding '{binding_id}' not found")
+                raise KeyError(f"Server-created payment binding not found (binding={binding_id}, pi={payment_intent_id}, ch={charge_id})")
+            resolved_binding_id = binding["binding_id"]
             org_id = binding["org_id"]
             if str(binding["currency"]).lower() != currency.lower():
                 raise ValueError("Currency mismatch against server-created payment binding")
@@ -2024,8 +2035,15 @@ class Database:
 
                 # Payment-level atomic deduplication: only PENDING -> SETTLED transitions may credit!
                 cur.execute(
-                    "UPDATE payment_bindings SET status = 'SETTLED', settled_at = ? WHERE binding_id = ? AND status = 'PENDING'",
-                    (now, binding_id),
+                    """
+                    UPDATE payment_bindings
+                    SET status = 'SETTLED',
+                        settled_at = ?,
+                        payment_intent_id = COALESCE(?, payment_intent_id),
+                        charge_id = COALESCE(?, charge_id)
+                    WHERE binding_id = ? AND status = 'PENDING'
+                    """,
+                    (now, payment_intent_id, charge_id, resolved_binding_id),
                 )
                 if cur.rowcount == 1:
                     Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
@@ -2064,7 +2082,7 @@ class Database:
                 if delta_cents > 0 and not cur.fetchone():
                     cur.execute(
                         "UPDATE payment_bindings SET refunded_cents = ?, status = 'REFUNDED' WHERE binding_id = ?",
-                        (already_refunded + delta_cents, binding_id),
+                        (already_refunded + delta_cents, resolved_binding_id),
                     )
                     cur.execute(
                         """

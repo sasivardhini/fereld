@@ -198,7 +198,8 @@ class CronScheduler:
                     await asyncio.sleep(2)
                     continue
 
-                # 2b. Reclaim expired durable task leases and enforce execution deadlines
+                # 2b. Reclaim expired durable task leases, reroute dead-replica messages, & enforce deadlines
+                HACoordinator.reroute_dead_replica_messages()
                 reclaimed = DurableScheduler.reclaim_expired_leases(now=now)
                 for rt in reclaimed.get("requeued", []):
                     tid = rt["task_id"]
@@ -231,6 +232,11 @@ class CronScheduler:
 
                 # 3. Enforce HA control-plane lease expirations & auto-failover
                 Database.expire_stale_ha_nodes(ttl_seconds=15.0)
+
+                # 3b. Execute queued GitHub webhook deployment jobs on leader when hosting runtime is enabled
+                if os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower() == "docker":
+                    from .hosting import HostingPlatform
+                    HostingPlatform.process_pending_webhook_deployments(limit=3)
 
                 # 4. Check and trigger scheduled cron jobs
                 jobs = Database.load_cron_jobs()

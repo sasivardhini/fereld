@@ -9,7 +9,7 @@
 
 ## Phase 1 — Production Database & Persistence
 - [x] PostgreSQL connection pooling using `psycopg_pool` ([control_plane/db_backend.py](control_plane/db_backend.py), [control_plane/requirements.txt](control_plane/requirements.txt))
-- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v10) ([control_plane/migrations.py](control_plane/migrations.py))
+- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v11) ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Schema compatibility, checksum validation, and rollback verification ([control_plane/migrations.py](control_plane/migrations.py), [tests/test_postgres_durable_scheduler.py](tests/test_postgres_durable_scheduler.py))
 - [x] Scheduler, lease, outbox, and tenant-scoped database indexes ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Transactional idempotency constraints (`idx_tasks_org_idempotency`, `idx_billing_tx_idempotency`)
@@ -39,7 +39,7 @@
 - [x] Real scheduler leadership lease (`scheduler_leases` table, atomic compare-and-swap) ([control_plane/ha_coordinator.py](control_plane/ha_coordinator.py))
 - [x] Prevent split-brain scheduling (only active lease holder runs global scheduling, lease reclamation & cron) ([control_plane/scheduler.py](control_plane/scheduler.py))
 - [x] Support multiple control-plane API replicas & separate worker connections from scheduling authority
-- [x] Cross-replica worker message routing (`replica_messages` table, `HACoordinator.enqueue_replica_message` / `drain_replica_messages`, `state.send_to_worker`)
+- [x] Cross-replica worker message routing (`replica_messages` table, delivery ack/nack, stale `IN_FLIGHT` reclamation, and dead-replica rerouting via `HACoordinator.reroute_dead_replica_messages`) ([control_plane/ha_coordinator.py](control_plane/ha_coordinator.py), [control_plane/scheduler.py](control_plane/scheduler.py))
 - [x] Graceful shutdown and workload draining (`POST /v1/cluster/ha/drain`, `lifespan` lease release) ([control_plane/routes/cluster_ha.py](control_plane/routes/cluster_ha.py), [control_plane/main.py](control_plane/main.py))
 - [x] Automatic leader failover on crash or graceful release ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
 - [x] Disaster recovery runbook ([docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md))
@@ -58,7 +58,8 @@
 ## Phase 5 — Coolify-Class Application Hosting
 - [x] Persistent deployment control plane (`projects`, `environments`, `hosted_apps`, `app_deployments`, `app_volumes`, `managed_services`, `webhook_deliveries`) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/hosting.py](control_plane/hosting.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
 - [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication) triggering durable deployment tasks with exact commit SHA checkout & build-failure abort (`trigger_webhook_deployments`, `execute_webhook_deploy_task`)
-- [x] Immutable OCI image-digest deployments (distinguishing local Docker IDs vs registry manifest digests, per-app deployment locks, blue-green healthcheck gating) & exact image-digest rollback redeployment
+- [x] Immutable OCI image-digest deployments (distinguishing local Docker IDs vs registry manifest digests, distributed per-app `HACoordinator` deployment locks, blue-green healthcheck gating) & exact image-digest rollback redeployment
+- [x] Webhook deployment executor wired into `scheduler.py` (`HostingPlatform.process_pending_webhook_deployments`)
 - [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with `PENDING_PROVISION` until container launch succeeds (`RUNNING`)
 - [x] BuildKit / Docker Compose / Buildpacks build runner (`control_plane/build_runner.py`) ([control_plane/build_runner.py](control_plane/build_runner.py))
 - [ ] Live Docker/BuildKit + OCI registry end-to-end hosting test on Linux host
@@ -95,7 +96,7 @@
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
-- [x] Stripe Checkout session API (`POST /v1/billing/checkout-binding` fail-closed without `OPENMODAL_STRIPE_API_KEY`) & webhook reconciliation against `payment_bindings` with payment-level deduplication (`PENDING -> SETTLED`), cumulative refund delta tracking, and atomic idempotency ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
+- [x] Stripe Checkout session API (`POST /v1/billing/checkout-binding` fail-closed without `OPENMODAL_STRIPE_API_KEY`) & webhook reconciliation against `payment_bindings` with `payment_intent_id`/`charge_id` mapping, payment-level deduplication (`PENDING -> SETTLED`), cumulative refund delta tracking, and atomic idempotency ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 - [x] Per-organization monthly budgets (`POST/GET /v1/billing/budget`) and per-project cost allocation (`GET /v1/billing/cost-allocation`) ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence

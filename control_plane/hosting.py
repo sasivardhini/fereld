@@ -256,19 +256,31 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
+        from .ha_coordinator import HACoordinator
+
+        lock_name = f"app_deploy:{app_id}"
+        holder = f"{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
         with cls._get_app_lock(app_id):
-            return cls._deploy_app_locked(
-                app_id=app_id,
-                org_id=org_id,
-                commit_sha=commit_sha,
-                image_tag=image_tag,
-                image_digest=image_digest,
-                branch=branch,
-                is_preview=is_preview,
-                pr_number=pr_number,
-                healthcheck_fn=healthcheck_fn,
-                deploy_runner=deploy_runner,
-            )
+            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=120.0)
+            if not lease["is_leader"]:
+                raise RuntimeError(
+                    f"Deployment already in progress for app '{app_id}' (held by {lease.get('holder_id')})"
+                )
+            try:
+                return cls._deploy_app_locked(
+                    app_id=app_id,
+                    org_id=org_id,
+                    commit_sha=commit_sha,
+                    image_tag=image_tag,
+                    image_digest=image_digest,
+                    branch=branch,
+                    is_preview=is_preview,
+                    pr_number=pr_number,
+                    healthcheck_fn=healthcheck_fn,
+                    deploy_runner=deploy_runner,
+                )
+            finally:
+                HACoordinator.release_lease(lock_name, holder_id=holder)
 
     @classmethod
     def _deploy_app_locked(
@@ -379,14 +391,26 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
+        from .ha_coordinator import HACoordinator
+
+        lock_name = f"app_deploy:{app_id}"
+        holder = f"{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
         with cls._get_app_lock(app_id):
-            return cls._rollback_app_locked(
-                app_id=app_id,
-                org_id=org_id,
-                target_deployment_id=target_deployment_id,
-                healthcheck_fn=healthcheck_fn,
-                deploy_runner=deploy_runner,
-            )
+            lease = HACoordinator.try_acquire_or_renew_lease(lock_name, holder_id=holder, ttl_seconds=120.0)
+            if not lease["is_leader"]:
+                raise RuntimeError(
+                    f"Rollback/deployment already in progress for app '{app_id}' (held by {lease.get('holder_id')})"
+                )
+            try:
+                return cls._rollback_app_locked(
+                    app_id=app_id,
+                    org_id=org_id,
+                    target_deployment_id=target_deployment_id,
+                    healthcheck_fn=healthcheck_fn,
+                    deploy_runner=deploy_runner,
+                )
+            finally:
+                HACoordinator.release_lease(lock_name, holder_id=holder)
 
     @classmethod
     def _rollback_app_locked(
@@ -540,13 +564,13 @@ class HostingPlatform:
                 "app_name": "hosting.deploy",
                 "function_name": "deploy_from_webhook",
                 "payload_b64": "",
-                "payload_json": json.dumps({
+                "invocation": {
                     "app_id": app["app_id"],
                     "commit_sha": commit_sha,
                     "branch": branch or app.get("git_branch", "main"),
                     "event_type": event_type,
                     "pr_number": (payload.get("pull_request") or {}).get("number"),
-                }),
+                },
             })
             triggered.append({"task_id": tid, "app_id": app["app_id"], "org_id": app["org_id"], "branch": branch})
         return triggered
@@ -721,6 +745,56 @@ class HostingPlatform:
             pr_number=payload.get("pr_number"),
             deploy_runner=deploy_runner,
         )
+
+    @classmethod
+    def process_pending_webhook_deployments(
+        cls,
+        limit: int = 5,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> int:
+        """Claims and executes queued `hosting.deploy` webhook jobs from the durable task queue."""
+        now = time.time()
+        processed = 0
+        claimed_rows: List[Dict[str, Any]] = []
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                """
+                SELECT task_id, org_id, invocation_json
+                FROM tasks
+                WHERE status = 'QUEUED' AND app_name = 'hosting.deploy' AND function_name = 'deploy_from_webhook'
+                ORDER BY created_at ASC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+            for r in cur.fetchall():
+                cur.execute(
+                    "UPDATE tasks SET status = 'RUNNING', started_at = ? WHERE task_id = ? AND status = 'QUEUED'",
+                    (now, r["task_id"]),
+                )
+                if cur.rowcount == 1:
+                    claimed_rows.append(dict(r))
+
+        for row in claimed_rows:
+            tid = row["task_id"]
+            try:
+                payload = json.loads(row.get("invocation_json") or "{}")
+                dep = cls.execute_webhook_deploy_task(payload, row["org_id"], deploy_runner=deploy_runner)
+                status_final = "COMPLETED" if dep.get("status") == "ACTIVE" else "FAILED"
+                err_msg = None if status_final == "COMPLETED" else dep.get("build_logs")
+                with db_transaction(immediate=True) as (conn, cur):
+                    cur.execute(
+                        "UPDATE tasks SET status = ?, completed_at = ?, error = ? WHERE task_id = ?",
+                        (status_final, time.time(), err_msg, tid),
+                    )
+            except Exception as exc:
+                with db_transaction(immediate=True) as (conn, cur):
+                    cur.execute(
+                        "UPDATE tasks SET status = 'FAILED', completed_at = ?, error = ? WHERE task_id = ?",
+                        (time.time(), str(exc)[:500], tid),
+                    )
+            processed += 1
+        return processed
 
     @staticmethod
     def attach_volume(app_id: str, org_id: str, name: str, mount_path: str, size_mb: int = 1024) -> Dict[str, Any]:
