@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
-from .migrations import get_schema_status, run_migrations
+from .migrations import run_migrations
 from .security import decrypt_secret_payload, encrypt_secret_payload
 
 def _api_key_digest(token: str) -> str:
@@ -23,10 +23,6 @@ def _begin_serialized_write(conn, key: int):
         conn.execute("SELECT pg_advisory_xact_lock(?)", (key,))
     else:
         conn.execute("BEGIN IMMEDIATE")
-
-
-def _initialize_schema(conn=None):
-    run_migrations()
 
 
 def init_db():

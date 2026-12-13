@@ -11,7 +11,7 @@ import sqlite3
 from psycopg import sql
 
 from control_plane import config
-from control_plane.database import get_db, _initialize_schema, _begin_serialized_write
+from control_plane.migrations import apply_migrations, schema_transaction
 
 
 # Fixed allowlist ordered by declared foreign keys. Unknown tables are
@@ -80,13 +80,11 @@ def migrate(source_path: Path) -> dict:
         if not set(TABLES).issubset(source_tables) or not source_tables.issubset(allowed_tables):
             raise ValueError("Source tables do not match the current OpenModal schema; upgrade a backup first")
         ordered_tables = list(TABLES) + [t for t in V2_SCHEMA_TABLES if t in source_tables]
-        with closing(get_db()) as target, target:
-            # Uses the same transaction lock as schema initialization.
-            _begin_serialized_write(target, 761001)
+        with schema_transaction() as (target, target_cursor):
             existing = target.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()
             if existing:
                 raise ValueError("Target schema is not empty; refusing to overwrite data")
-            _initialize_schema(target)
+            apply_migrations(target, target_cursor)
             # Replace only the seed/bootstrap records in the transaction we just created.
             for table in ("billing_wallets", "api_keys", "organizations"):
                 target.execute(sql.SQL("DELETE FROM {}").format(sql.Identifier(table)))

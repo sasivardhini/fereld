@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import Callable, Iterator, List, Optional
 
 from .db_backend import UnifiedConnection, UnifiedCursor, db_transaction, get_db
 
@@ -1115,50 +1116,54 @@ def _ensure_migrations_table(conn: UnifiedConnection, cur: UnifiedCursor) -> Non
     )
 
 
-def run_migrations(target_version: Optional[int] = None) -> dict:
-    """
-    Applies all pending schema migrations transactionally.
-    Validates checksums of already-applied migrations to detect drift.
-    """
-    applied_now: List[str] = []
+@contextmanager
+def schema_transaction() -> Iterator[tuple[UnifiedConnection, UnifiedCursor]]:
+    """Serialize schema writers across both processes and migration commands."""
     with db_transaction(immediate=True) as (conn, cur):
-        _ensure_migrations_table(conn, cur)
-        cur.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC")
-        existing = {row["version"]: dict(row) for row in cur.fetchall()}
+        if conn.is_postgres:
+            cur.execute("SELECT pg_advisory_xact_lock(?)", (761001,))
+        yield conn, cur
 
+
+def apply_migrations(conn: UnifiedConnection, cur: UnifiedCursor, target_version: Optional[int] = None) -> dict:
+    """Apply the requested migrations inside a schema transaction."""
+    _ensure_migrations_table(conn, cur)
+    cur.execute("SELECT version, checksum FROM schema_migrations")
+    existing = {row["version"]: row["checksum"] for row in cur.fetchall()}
+    applied_now: List[str] = []
+    current_version = max(existing, default=0)
     for mig in MIGRATIONS:
         if target_version is not None and mig.version > target_version:
             continue
         if mig.version in existing:
-            if existing[mig.version]["checksum"] != mig.checksum:
+            if existing[mig.version] != mig.checksum:
                 raise RuntimeError(
                     f"Schema migration checksum mismatch for v{mig.version} ({mig.name}): "
-                    f"expected {mig.checksum}, found {existing[mig.version]['checksum']}"
+                    f"expected {mig.checksum}, found {existing[mig.version]}"
                 )
             continue
 
-        with db_transaction(immediate=True) as (conn, cur):
-            _ensure_migrations_table(conn, cur)
-            mig.up(conn, cur)
-            cur.execute(
-                """
-                INSERT INTO schema_migrations (version, name, checksum, applied_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (version) DO NOTHING
-                """,
-                (mig.version, mig.name, mig.checksum, time.time()),
-            )
-            applied_now.append(mig.name)
+        mig.up(conn, cur)
+        cur.execute(
+            "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+            (mig.version, mig.name, mig.checksum, time.time()),
+        )
+        applied_now.append(mig.name)
+        current_version = max(current_version, mig.version)
 
-    return {"applied": applied_now, "current_version": get_schema_version()}
+    return {"applied": applied_now, "current_version": current_version}
+
+
+def run_migrations(target_version: Optional[int] = None) -> dict:
+    with schema_transaction() as (conn, cur):
+        return apply_migrations(conn, cur, target_version)
 
 
 def rollback_migration(version: int) -> bool:
-    """Rolls back a specific migration version if it defines a `down` handler."""
     mig = next((m for m in MIGRATIONS if m.version == version), None)
     if not mig or not mig.down:
         return False
-    with db_transaction(immediate=True) as (conn, cur):
+    with schema_transaction() as (conn, cur):
         _ensure_migrations_table(conn, cur)
         mig.down(conn, cur)
         cur.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
@@ -1183,8 +1188,6 @@ def get_schema_status() -> dict:
     conn = get_db()
     cur = conn.cursor()
     try:
-        _ensure_migrations_table(conn, cur)
-        conn.commit()
         cur.execute("SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version ASC")
         applied = [dict(r) for r in cur.fetchall()]
         applied_versions = {r["version"] for r in applied}
