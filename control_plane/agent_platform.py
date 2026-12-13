@@ -516,11 +516,24 @@ class BrowserSandboxRunner:
             egress_net = os.getenv("OPENMODAL_BROWSER_EGRESS_NETWORK", "").strip()
             egress_proxy = os.getenv("OPENMODAL_BROWSER_EGRESS_PROXY", "").strip()
             allow_unfiltered = os.getenv("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", "").strip() == "1"
-            if not egress_net and not egress_proxy and not allow_unfiltered:
-                raise RuntimeError(
-                    "Isolation policy fail-closed: network-level egress policy required "
-                    "(configure OPENMODAL_BROWSER_EGRESS_NETWORK, OPENMODAL_BROWSER_EGRESS_PROXY, or network_mode='none')"
+            if not allow_unfiltered:
+                if not egress_net or not egress_proxy:
+                    raise RuntimeError(
+                        "Isolation policy fail-closed: genuine network-level egress policy required "
+                        "(configure --internal OPENMODAL_BROWSER_EGRESS_NETWORK + OPENMODAL_BROWSER_EGRESS_PROXY, or network_mode='none')"
+                    )
+                net_chk = subprocess.run(
+                    [docker_bin, "network", "inspect", egress_net, "--format", "{{.Internal}}"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
                 )
+                if net_chk.returncode != 0 or (net_chk.stdout or "").strip().lower() != "true":
+                    raise RuntimeError(
+                        f"Isolation policy fail-closed: Docker network '{egress_net}' must be created with --internal "
+                        "so the browser sandbox has zero direct kernel/bridge egress"
+                    )
             if egress_net:
                 net_flags.append(f"--network={egress_net}")
             if egress_proxy:
