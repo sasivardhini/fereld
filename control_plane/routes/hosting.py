@@ -164,6 +164,43 @@ async def github_webhook(
     }
 
 
+@router.post("/webhooks/gitlab")
+async def gitlab_webhook(
+    request: Request,
+    x_gitlab_token: str = Header(default="", alias="X-Gitlab-Token"),
+    x_gitlab_event: str = Header(default="Push Hook", alias="X-Gitlab-Event"),
+    x_gitlab_event_uuid: str = Header(default="", alias="X-Gitlab-Event-UUID"),
+):
+    import hmac
+
+    secret = os.getenv("OPENMODAL_GITLAB_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="GitLab webhook secret not configured")
+    if not x_gitlab_token or not hmac.compare_digest(x_gitlab_token, secret):
+        raise HTTPException(status_code=401, detail="Invalid GitLab webhook token")
+    raw = await request.body()
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except Exception:
+        payload = {}
+    repo_url = (payload.get("project") or {}).get("git_http_url") or (payload.get("repository") or {}).get("url") or ""
+    ref = payload.get("ref") or (payload.get("object_attributes") or {}).get("source_branch") or "main"
+    commit_sha = payload.get("checkout_sha") or (payload.get("object_attributes") or {}).get("last_commit", {}).get("id") or ""
+    normalized = {
+        "repository": {"clone_url": repo_url},
+        "ref": ref if str(ref).startswith("refs/") else f"refs/heads/{ref}",
+        "after": commit_sha,
+    }
+    event_name = "pull_request" if "Merge Request" in x_gitlab_event else "push"
+    triggered = HostingPlatform.trigger_webhook_deployments(event_name, normalized)
+    return {
+        "status": "ACCEPTED",
+        "delivery_id": x_gitlab_event_uuid,
+        "event": x_gitlab_event,
+        "triggered_deployments": triggered,
+    }
+
+
 @router.get("/networking/gateway-config")
 async def get_gateway_config(domain: str, upstream: str = "127.0.0.1:8080", auth: dict = Depends(require_role("read_only"))):
     routes = [{"domain": domain, "upstream": upstream, "health_uri": "/health"}]
