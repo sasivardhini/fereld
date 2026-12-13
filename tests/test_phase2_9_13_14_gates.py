@@ -1141,6 +1141,61 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("[REDACTED]", str(ctx.exception))
         self.assertTrue(any("Authorization: Bearer glpat_super_secret_tok" in str(arg) for arg in seen_cmds[0]))
 
+    def test_gateway_traffic_probe_failure_rolls_back_and_preserves_old_container(self):
+        import tempfile
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from control_plane.hosting import HostingPlatform
+
+        class _BadGateway(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(502)
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _BadGateway)
+        gw_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cfg_path = os.path.join(tmpdir, "Caddyfile")
+                with open(cfg_path, "w") as f:
+                    f.write("# previous-caddyfile\n")
+                proj = HostingPlatform.create_project("org-gw-probe", "p-gw")
+                env = HostingPlatform.create_environment("org-gw-probe", proj["project_id"], "prod")
+                app = HostingPlatform.create_app("org-gw-probe", proj["project_id"], env["env_id"], "gw-app", custom_domain="probe.openmodal.local")
+
+                with patch.dict(
+                    os.environ,
+                    {
+                        "OPENMODAL_HOSTING_RUNTIME": "docker",
+                        "OPENMODAL_GATEWAY_CONFIG_PATH": cfg_path,
+                        "OPENMODAL_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
+                    },
+                ), patch.object(
+                    HostingPlatform, "_run_docker_container", return_value={"ok": True, "host_port": 18080}
+                ), patch.object(
+                    HostingPlatform, "_verify_container_health", return_value=True
+                ), patch.object(HostingPlatform, "_retire_other_app_containers") as m_retire:
+                    with self.assertRaises(RuntimeError) as ctx:
+                        HostingPlatform.deploy_app(
+                            app["app_id"],
+                            "org-gw-probe",
+                            "sha-bad-gw",
+                            "app:v2",
+                            image_digest="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                        )
+                    self.assertIn("Gateway traffic probe failed", str(ctx.exception))
+                    m_retire.assert_not_called()
+                    with open(cfg_path) as f:
+                        self.assertEqual(f.read(), "# previous-caddyfile\n")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_browser_sandbox_enforces_dns_redirect_and_isolated_runtime(self):
         import json
         import socket

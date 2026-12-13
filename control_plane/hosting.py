@@ -353,6 +353,16 @@ class HostingPlatform:
                 cls._atomic_write_text(routes_path, json.dumps(routes_map, indent=2, sort_keys=True))
                 cls._atomic_write_text(cfg_path, caddy_cfg)
 
+                def _restore_prev_cfg() -> None:
+                    if prev_cfg is not None:
+                        cls._atomic_write_text(cfg_path, prev_cfg)
+                    elif cfg_path.exists():
+                        cfg_path.unlink(missing_ok=True)
+                    if prev_routes is not None:
+                        cls._atomic_write_text(routes_path, prev_routes)
+                    elif routes_path.exists():
+                        routes_path.unlink(missing_ok=True)
+
                 caddy_bin = shutil.which("caddy")
                 if caddy_bin:
                     val = subprocess.run(
@@ -363,14 +373,7 @@ class HostingPlatform:
                         timeout=15,
                     )
                     if val.returncode != 0:
-                        if prev_cfg is not None:
-                            cls._atomic_write_text(cfg_path, prev_cfg)
-                        elif cfg_path.exists():
-                            cfg_path.unlink(missing_ok=True)
-                        if prev_routes is not None:
-                            cls._atomic_write_text(routes_path, prev_routes)
-                        elif routes_path.exists():
-                            routes_path.unlink(missing_ok=True)
+                        _restore_prev_cfg()
                         raise RuntimeError(f"Caddy validation failed: {val.stderr.strip()}")
 
                 reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
@@ -383,15 +386,33 @@ class HostingPlatform:
                         rc = -1
                         err = str(exc)
                     if rc != 0:
-                        if prev_cfg is not None:
-                            cls._atomic_write_text(cfg_path, prev_cfg)
-                        elif cfg_path.exists():
-                            cfg_path.unlink(missing_ok=True)
-                        if prev_routes is not None:
-                            cls._atomic_write_text(routes_path, prev_routes)
-                        elif routes_path.exists():
-                            routes_path.unlink(missing_ok=True)
+                        _restore_prev_cfg()
                         raise RuntimeError(f"Gateway reload failed (rc={rc}): {err}")
+
+                probe_base = os.getenv("OPENMODAL_GATEWAY_PROBE_URL", "").strip().rstrip("/")
+                if probe_base:
+                    hc_path = app.get("healthcheck_path") or "/"
+                    if not hc_path.startswith("/"):
+                        hc_path = f"/{hc_path}"
+                    domain_hdr = str(domain or "localhost")
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    probe_ok = False
+                    last_err = ""
+                    for _ in range(10):
+                        try:
+                            req = urllib.request.Request(f"{probe_base}{hc_path}", headers={"Host": domain_hdr})
+                            with opener.open(req, timeout=2.5) as r:
+                                if 200 <= r.status < 500:
+                                    probe_ok = True
+                                    break
+                        except Exception as exc:
+                            last_err = str(exc)
+                            time.sleep(0.2)
+                    if not probe_ok:
+                        _restore_prev_cfg()
+                        if reload_cmd:
+                            subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
+                        raise RuntimeError(f"Gateway traffic probe failed for Host '{domain_hdr}' at {probe_base}{hc_path}: {last_err}")
             finally:
                 HACoordinator.release_lease("gateway_config_lock", holder_id=gw_holder)
 

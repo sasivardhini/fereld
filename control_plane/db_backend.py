@@ -116,7 +116,7 @@ class UnifiedCursor:
         self._pg = pg
 
     def execute(self, sql: str, params: Optional[Sequence[Any]] = None) -> "UnifiedCursor":
-        query = _translate_qmarks_to_pg(sql) if self._pg else sql
+        query = _translate_qmarks_to_pg(sql) if (self._pg and isinstance(sql, str)) else sql
         if params is None:
             self._cur.execute(query)
         else:
@@ -124,7 +124,7 @@ class UnifiedCursor:
         return self
 
     def executemany(self, sql: str, seq_of_params: Sequence[Sequence[Any]]) -> "UnifiedCursor":
-        query = _translate_qmarks_to_pg(sql) if self._pg else sql
+        query = _translate_qmarks_to_pg(sql) if (self._pg and isinstance(sql, str)) else sql
         self._cur.executemany(query, seq_of_params)
         return self
 
@@ -141,6 +141,15 @@ class UnifiedCursor:
     @property
     def lastrowid(self) -> Optional[int]:
         return getattr(self._cur, "lastrowid", None)
+
+    def __iter__(self):
+        return iter(self._cur)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
 
     def close(self) -> None:
         try:
