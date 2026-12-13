@@ -2402,7 +2402,7 @@ class Phase291314GateTests(unittest.TestCase):
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "openmodal_list_templates", "arguments": {}}}
             )
             tpls = _json.loads(tpl_resp["result"]["content"][0]["text"])["templates"]
-            for expected in ("ollama", "open-webui", "vllm", "qdrant", "postgres", "langfuse"):
+            for expected in ("ollama", "open-webui", "vllm", "sglang", "pgvector", "valkey", "mariadb", "fastapi", "nextjs", "qdrant", "postgres", "langfuse"):
                 self.assertIn(expected, tpls)
 
             # 2. Dry-run plan creates server-side action-bound gate_id

@@ -45,6 +45,12 @@ SERVICE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "dify": {"image": "langgenius/dify-web:0.15.3", "port": 3000, "scheme": "http", "category": "agent-builder", "description": "LLM application and RAG workflow builder"},
     "flowise": {"image": "flowiseai/flowise:2.2.3", "port": 3000, "scheme": "http", "category": "agent-builder", "description": "Visual AI agent flow builder"},
     "langfuse": {"image": "langfuse/langfuse:2.95.2", "port": 3000, "scheme": "http", "category": "observability", "description": "LLM tracing, evaluation, and prompt analytics"},
+    "pgvector": {"image": "pgvector/pgvector:pg17", "port": 5432, "scheme": "postgresql", "category": "vector-db", "description": "PostgreSQL 17 with pgvector extension"},
+    "sglang": {"image": "lmsysorg/sglang:v0.4.3.post2-cu124", "port": 30000, "scheme": "http", "category": "inference", "description": "High-throughput SGLang inference server"},
+    "mariadb": {"image": "mariadb:11.4", "port": 3306, "scheme": "mysql", "category": "database", "description": "Managed MariaDB 11.4 relational database"},
+    "valkey": {"image": "valkey/valkey:8.0-alpine", "port": 6379, "scheme": "redis", "category": "database", "description": "Managed Valkey 8 in-memory store"},
+    "fastapi": {"image": "tiangolo/uvicorn-gunicorn-fastapi:python3.11", "port": 80, "scheme": "http", "category": "app", "description": "Python FastAPI web backend starter"},
+    "nextjs": {"image": "node:22-alpine", "port": 3000, "scheme": "http", "category": "app", "description": "Next.js full-stack AI frontend starter"},
 }
 
 
