@@ -23,6 +23,17 @@ TABLES = (
     "artifact_blobs", "ha_cluster_nodes", "registered_llms", "sandboxes",
     "lora_adapters", "custom_domains", "acme_challenges", "volumes",
 )
+V2_SCHEMA_TABLES = frozenset({
+    "schema_migrations", "agent_workspaces", "api_key_metadata", "app_deployments",
+    "app_volumes", "approval_gates", "audit_logs", "backup_history",
+    "cloud_provision_jobs", "dag_workflow_runs", "dag_workflow_steps",
+    "dead_letter_tasks", "environments", "gpu_devices", "hosted_apps",
+    "managed_services", "org_budgets", "org_quotas", "payment_bindings",
+    "project_cost_allocation", "projects", "replica_messages", "scheduler_leases",
+    "service_accounts", "task_attempts", "task_outbox", "token_usage_logs",
+    "webhook_deliveries", "worker_enrollment_tokens", "worker_identities",
+    "workers_state",
+})
 IDENTITY_TABLES = ("queues", "compute_telemetry", "workflow_steps", "billing_transactions")
 
 
@@ -42,7 +53,8 @@ def migrate(source_path: Path) -> dict:
         source_tables = {
             row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         }
-        if source_tables != set(TABLES):
+        allowed_tables = set(TABLES) | set(V2_SCHEMA_TABLES)
+        if not set(TABLES).issubset(source_tables) or not source_tables.issubset(allowed_tables):
             raise ValueError("Source tables do not match the current OpenModal schema; upgrade a backup first")
         with closing(get_db()) as target, target:
             # Uses the same transaction lock as schema initialization.
