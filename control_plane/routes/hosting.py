@@ -47,6 +47,8 @@ class DeployReq(BaseModel):
 
 class RollbackReq(BaseModel):
     target_deployment_id: str
+    approval_gate_id: Optional[str] = None
+    approval_token: Optional[str] = None
 
 
 class ServiceProvisionReq(BaseModel):
@@ -117,10 +119,26 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_r
 
 @router.post("/apps/{app_id}/rollback")
 async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member"))):
+    import os
+    from ..agent_platform import AgentPlatform
+
+    org_id = auth.get("org_id", "default-org")
+    require_approval = os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    if require_approval or req.approval_gate_id or req.approval_token:
+        try:
+            AgentPlatform.consume_approval(
+                gate_id=req.approval_gate_id or "",
+                org_id=org_id,
+                action_name="hosting.rollback",
+                payload={"app_id": app_id, "target_deployment_id": req.target_deployment_id},
+                approval_token=req.approval_token or "",
+            )
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e))
     try:
         return HostingPlatform.rollback_app(
             app_id=app_id,
-            org_id=auth.get("org_id", "default-org"),
+            org_id=org_id,
             target_deployment_id=req.target_deployment_id,
         )
     except ValueError as e:

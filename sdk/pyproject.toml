@@ -28,3 +28,4 @@ dependencies = [
 
 [project.scripts]
 openmodal = "openmodal.cli:main"
+openmodal-mcp = "openmodal.mcp_server:main"

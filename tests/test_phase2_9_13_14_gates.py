@@ -2389,6 +2389,9 @@ class Phase291314GateTests(unittest.TestCase):
                     return asyncio.run(request_approval(ApprovalCreateReq(**body), auth=auth))
                 if method == "POST" and path == f"/v1/hosting/apps/{app_rec['app_id']}/deploy":
                     return asyncio.run(deploy_app(app_rec["app_id"], DeployReq(**body), auth=auth))
+                if method == "POST" and path == f"/v1/hosting/apps/{app_rec['app_id']}/rollback":
+                    from control_plane.routes.hosting import RollbackReq, rollback_app
+                    return asyncio.run(rollback_app(app_rec["app_id"], RollbackReq(**body), auth=auth))
                 raise AssertionError(f"Unexpected MCP call: {method} {path}")
             except HTTPException as exc:
                 raise RuntimeError(f"OpenModal API HTTP {exc.status_code}: {exc.detail}") from exc
@@ -2508,6 +2511,51 @@ class Phase291314GateTests(unittest.TestCase):
                 }
             )
             self.assertIn("CONSUMED", replay_resp["error"]["message"])
+
+            # 6. Rollback plan + server-side action-bound approval
+            rb_plan_resp = mcp_server.handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 9,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "openmodal_plan_rollback",
+                        "arguments": {"app_id": app_rec["app_id"], "target_deployment_id": "dep_prev"},
+                    },
+                }
+            )
+            rb_gate_id = _json.loads(rb_plan_resp["result"]["content"][0]["text"])["approval_gate_id"]
+            rb_tok = asyncio.run(resolve_approval(rb_gate_id, ApprovalResolveReq(approved=True), auth=admin_auth))["approval_token"]
+            with patch.object(
+                HostingPlatform,
+                "rollback_app",
+                return_value={"deployment_id": "dep_rb", "status": "ACTIVE"},
+            ):
+                rb_ok = mcp_server.handle_jsonrpc_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "openmodal_execute_rollback",
+                            "arguments": {
+                                "app_id": app_rec["app_id"],
+                                "target_deployment_id": "dep_prev",
+                                "approval_gate_id": rb_gate_id,
+                                "approval_token": rb_tok,
+                            },
+                        },
+                    }
+                )
+                self.assertEqual(_json.loads(rb_ok["result"]["content"][0]["text"])["deployment_id"], "dep_rb")
+
+    def test_doctor_diagnostics_collects_runtime_fields(self):
+        from scripts.doctor import collect_diagnostics
+
+        diag = collect_diagnostics("http://127.0.0.1:9")
+        self.assertIn(diag["arch"], ("amd64", "arm64"))
+        self.assertTrue(diag["python_ok"])
+        self.assertFalse(diag["control_plane_healthy"])
 
 
 if __name__ == "__main__":
