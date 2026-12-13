@@ -141,15 +141,32 @@ class AgentPlatform:
             return res
 
     @staticmethod
+    @staticmethod
+    def _canonical_action_hash(action_name: str, payload: Optional[Dict[str, Any]] = None) -> str:
+        import hashlib
+
+        body = {"action_name": str(action_name), "payload": payload or {}}
+        canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @classmethod
     def request_approval(
+        cls,
         org_id: str,
         action_name: str,
         payload: Optional[Dict[str, Any]] = None,
         workspace_id: Optional[str] = None,
         task_id: Optional[str] = None,
+        ttl_seconds: float = 600.0,
     ) -> Dict[str, Any]:
         gid = f"gate_{uuid.uuid4().hex[:12]}"
         now = time.time()
+        expires_at = now + max(1.0, float(ttl_seconds))
+        action_hash = cls._canonical_action_hash(action_name, payload)
+        stored_payload = {
+            "action_payload": payload or {},
+            "_meta": {"action_hash": action_hash, "expires_at": expires_at},
+        }
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
@@ -158,26 +175,109 @@ class AgentPlatform:
                 )
                 VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)
                 """,
-                (gid, org_id or "default-org", workspace_id, task_id, action_name, json.dumps(payload or {}), now),
+                (gid, org_id or "default-org", workspace_id, task_id, action_name, json.dumps(stored_payload), now),
             )
             cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gid,))
-            return dict(cur.fetchone())
+            out = dict(cur.fetchone())
+            out["action_hash"] = action_hash
+            out["expires_at"] = expires_at
+            return out
 
-    @staticmethod
-    def resolve_approval(gate_id: str, org_id: str, approved: bool, actor_id: str = "admin") -> Dict[str, Any]:
+    @classmethod
+    def resolve_approval(
+        cls,
+        gate_id: str,
+        org_id: str,
+        approved: bool,
+        actor_id: str = "admin",
+        ttl_seconds: float = 600.0,
+    ) -> Dict[str, Any]:
+        import hashlib
+        import secrets
+
         now = time.time()
         new_status = "APPROVED" if approved else "REJECTED"
+        plain_token: Optional[str] = None
         with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ? AND status = 'PENDING'",
+                (gate_id, org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Pending approval gate not found")
+            stored = json.loads(row["payload_json"] or "{}")
+            meta = stored.setdefault("_meta", {})
+            if approved:
+                plain_token = f"omappr_{secrets.token_urlsafe(24)}"
+                meta["token_hash"] = hashlib.sha256(plain_token.encode("utf-8")).hexdigest()
+                meta["expires_at"] = now + max(1.0, float(ttl_seconds))
             cur.execute(
                 """
                 UPDATE approval_gates
-                SET status = ?, approved_by = ?, resolved_at = ?
+                SET status = ?, approved_by = ?, resolved_at = ?, payload_json = ?
                 WHERE gate_id = ? AND org_id = ? AND status = 'PENDING'
                 """,
-                (new_status, actor_id, now, gate_id, org_id),
+                (new_status, actor_id, now, json.dumps(stored), gate_id, org_id),
             )
             if cur.rowcount == 0:
                 raise ValueError("Pending approval gate not found")
+            cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gate_id,))
+            out = dict(cur.fetchone())
+            out["action_hash"] = meta.get("action_hash")
+            out["expires_at"] = meta.get("expires_at")
+            if plain_token:
+                out["approval_token"] = plain_token
+            return out
+
+    @classmethod
+    def consume_approval(
+        cls,
+        gate_id: str,
+        org_id: str,
+        action_name: str,
+        payload: Optional[Dict[str, Any]],
+        approval_token: str,
+    ) -> Dict[str, Any]:
+        """Atomically verifies an action-bound, non-expired, single-use admin approval token and marks it CONSUMED."""
+        import hashlib
+        import hmac
+
+        if not gate_id or not approval_token:
+            raise PermissionError("Missing approval gate_id or approval_token")
+        now = time.time()
+        expected_hash = cls._canonical_action_hash(action_name, payload)
+        presented_tok_hash = hashlib.sha256(str(approval_token).encode("utf-8")).hexdigest()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ?",
+                (gate_id, org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise PermissionError("Approval gate not found for organization")
+            if row["status"] != "APPROVED":
+                raise PermissionError(f"Approval gate is not usable (status={row['status']})")
+            if row["action_name"] != action_name:
+                raise PermissionError("Approval gate action mismatch")
+            stored = json.loads(row["payload_json"] or "{}")
+            meta = stored.get("_meta") or {}
+            if float(meta.get("expires_at") or 0) < now:
+                raise PermissionError("Approval gate has expired")
+            if not hmac.compare_digest(str(meta.get("action_hash") or ""), expected_hash):
+                raise PermissionError("Approval gate action/arguments hash mismatch")
+            if not hmac.compare_digest(str(meta.get("token_hash") or ""), presented_tok_hash):
+                raise PermissionError("Invalid approval token")
+            cur.execute(
+                """
+                UPDATE approval_gates
+                SET status = 'CONSUMED', resolved_at = ?
+                WHERE gate_id = ? AND org_id = ? AND status = 'APPROVED'
+                """,
+                (now, gate_id, org_id),
+            )
+            if cur.rowcount != 1:
+                raise PermissionError("Approval gate already consumed")
             cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gate_id,))
             return dict(cur.fetchone())
 

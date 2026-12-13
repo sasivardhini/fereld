@@ -162,6 +162,26 @@ async def resolve_approval(gate_id: str, req: ApprovalResolveReq, auth: dict = D
         raise HTTPException(status_code=404, detail=str(e))
 
 
+class ApprovalConsumeReq(BaseModel):
+    action_name: str
+    payload: dict = {}
+    approval_token: str
+
+
+@router.post("/v1/agents/approvals/{gate_id}/consume")
+async def consume_approval(gate_id: str, req: ApprovalConsumeReq, auth: dict = Depends(require_role("member"))):
+    try:
+        return AgentPlatform.consume_approval(
+            gate_id=gate_id,
+            org_id=auth.get("org_id", "default-org"),
+            action_name=req.action_name,
+            payload=req.payload,
+            approval_token=req.approval_token,
+        )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
 @router.get("/v1/ops/diagnostics")
 async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
     return export_diagnostic_bundle()
