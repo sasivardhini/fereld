@@ -116,9 +116,13 @@ class Phase291314GateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="unknown")
 
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = 0
+        fake_proc.returncode = 0
+        fake_proc.communicate.return_value = ("built ok", "")
         with patch("control_plane.build_runner.shutil.which", return_value="/usr/bin/docker"), patch(
-            "control_plane.build_runner.subprocess.run",
-            return_value=MagicMock(returncode=0, stdout="built ok", stderr=""),
+            "control_plane.build_runner.subprocess.Popen",
+            return_value=fake_proc,
         ):
             res = run_build_if_available(repo_dir="/tmp/app", image_tag="app:v1", build_type="dockerfile")
             self.assertEqual(res["status"], "SUCCEEDED")
@@ -1004,106 +1008,167 @@ class Phase291314GateTests(unittest.TestCase):
                 subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
                 subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
 
-    def test_live_browser_sandbox_execution(self):
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        import threading
+    def test_browser_sandbox_enforces_dns_redirect_and_isolated_runtime(self):
+        import json
+        import socket
+        import subprocess
 
-        try:
-            import playwright  # noqa: F401
-        except ImportError:
-            self.skipTest("Playwright package not installed")
-        if not BrowserSandboxRunner._find_browser_executable():
-            # Also check if playwright bundled chromium exists
-            pass
-
-        class _Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                body = (
-                    b"<!doctype html><html><head><title>OpenModal Browser E2E</title></head>"
-                    b"<body><div id='status'>browser-verified</div></body></html>"
-                )
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, fmt, *args):
-                return
-
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        try:
-            url = f"http://127.0.0.1:{port}/"
+        # 1. DNS resolution returning private/metadata IP must be blocked
+        with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 443))]):
             with self.assertRaises(ValueError):
-                BrowserSandboxRunner.execute_session("org-brw", "ws-brw", url)
-            try:
-                res = BrowserSandboxRunner.execute_session(
-                    "org-brw",
-                    "ws-brw",
-                    url,
-                    runtime="gvisor",
-                    timeout_seconds=20,
-                    selector="#status",
-                    allow_loopback=True,
-                )
-            except Exception as exc:
-                if "Executable doesn't exist" in str(exc):
-                    self.skipTest(f"No browser binary available: {exc}")
-                raise
-            self.assertEqual(res["status"], "COMPLETED")
-            self.assertEqual(res["http_status"], 200)
-            self.assertEqual(res["title"], "OpenModal Browser E2E")
-            self.assertEqual(res["content_excerpt"], "browser-verified")
-        finally:
-            srv.shutdown()
-            srv.server_close()
+                BrowserSandboxRunner.validate_target_url("https://rebind.example/meta", strict_dns=True)
 
-    def test_browser_sandbox_execute_session_and_fail_closed_without_playwright(self):
+        # 2. Must fail closed when requested gVisor/Kata runtime is unavailable on host
+        with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]):
+            with patch(
+                "subprocess.run",
+                return_value=subprocess.CompletedProcess(["docker", "info"], 0, stdout='{"runc":{}}', stderr=""),
+            ):
+                with self.assertRaises(RuntimeError):
+                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
+                with self.assertRaises(RuntimeError):
+                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="kata")
+
+        # 3. Verify execution runs strictly in isolated container with hardened flags (not in control plane)
+        captured_cmds = []
+
+        def _fake_run(cmd, **kwargs):
+            captured_cmds.append(cmd)
+            if cmd[1:3] == ["info", "--format"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout='{"runc":{},"runsc":{"path":"/usr/bin/runsc"}}', stderr="")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({"http_status": 200, "title": "Example", "content_excerpt": "Isolated OK"}) + "\n",
+                stderr="",
+            )
+
+        with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
+            "shutil.which", return_value="/usr/bin/docker"
+        ), patch("subprocess.run", side_effect=_fake_run):
+            res = BrowserSandboxRunner.execute_session(
+                "org-b",
+                "ws-1",
+                "https://example.com",
+                runtime="gvisor",
+                selector="body",
+                allowed_domains=["example.com"],
+            )
+        self.assertEqual(res["status"], "COMPLETED")
+        self.assertEqual(res["isolated_runtime"], "runsc")
+        self.assertEqual(res["title"], "Example")
+        run_cmd = captured_cmds[-1]
+        self.assertIn("--runtime=runsc", run_cmd)
+        self.assertIn("--cap-drop=ALL", run_cmd)
+        self.assertIn("--security-opt=no-new-privileges:true", run_cmd)
+        self.assertIn("--read-only", run_cmd)
+        self.assertIn("--user=65534:65534", run_cmd)
+
+        # 4. Verify generated sandbox script enforces redirect & egress domain restrictions
+        script = BrowserSandboxRunner._build_sandbox_browser_script("https://example.com", "body", 5000, ["example.com"])
+        self.assertIn("max_redirects=0", script)
+        self.assertIn("Blocked by egress allowlist", script)
+        self.assertIn("Blocked non-public DNS IP", script)
+
+    def test_graceful_shutdown_terminates_active_build_and_fences_deployment(self):
         import sys
-        import types
-        from unittest.mock import MagicMock
+        import threading
+        from control_plane.build_runner import run_build_if_available
 
-        # 1. Fail closed when playwright is missing
-        with patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
-            with self.assertRaises(RuntimeError):
-                BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com")
+        cancel_evt = threading.Event()
+        timer = threading.Timer(0.25, cancel_evt.set)
+        timer.start()
+        t0 = time.monotonic()
+        try:
+            with patch(
+                "control_plane.build_runner.build_image_plan",
+                return_value=[sys.executable, "-c", "import time; time.sleep(30)"],
+            ):
+                res = run_build_if_available(
+                    repo_dir=".",
+                    image_tag="test:shutdown",
+                    cancel_event=cancel_evt,
+                    timeout_seconds=30.0,
+                )
+        finally:
+            timer.cancel()
+        elapsed = time.monotonic() - t0
+        self.assertEqual(res["status"], "CANCELLED")
+        self.assertLess(elapsed, 3.0)
 
-        # 2. Successful execution + fallback executable_path path
-        fake_page = MagicMock()
-        fake_page.goto.return_value = MagicMock(status=200)
-        fake_page.title.return_value = "Example Domain"
-        fake_page.text_content.return_value = "Example Domain Content"
-        fake_ctx = MagicMock()
-        fake_ctx.new_page.return_value = fake_page
-        fake_browser = MagicMock()
-        fake_browser.new_context.return_value = fake_ctx
-        fake_p = MagicMock()
-        fake_p.chromium.launch.side_effect = [RuntimeError("no bundled browser"), fake_browser]
+        calls = {"n": 0}
 
-        class _FakeSyncPlaywright:
-            def __enter__(self):
-                return fake_p
+        def _lose_fence():
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise RuntimeError("Deployment lease/fencing lost mid-build")
 
-            def __exit__(self, *args):
-                return False
-
-        fake_sync_api = types.ModuleType("playwright.sync_api")
-        fake_sync_api.sync_playwright = lambda: _FakeSyncPlaywright()
-        fake_pw = types.ModuleType("playwright")
-        fake_pw.sync_api = fake_sync_api
-
-        with patch.dict(sys.modules, {"playwright": fake_pw, "playwright.sync_api": fake_sync_api}), patch.object(
-            BrowserSandboxRunner, "_find_browser_executable", return_value="/usr/bin/chromium"
+        t1 = time.monotonic()
+        with patch(
+            "control_plane.build_runner.build_image_plan",
+            return_value=[sys.executable, "-c", "import time; time.sleep(30)"],
         ):
-            res = BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", selector="h1")
-            self.assertEqual(res["status"], "COMPLETED")
-            self.assertEqual(res["http_status"], 200)
-            self.assertEqual(res["title"], "Example Domain")
-            self.assertEqual(res["content_excerpt"], "Example Domain Content")
-            fake_browser.close.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, "fencing lost"):
+                run_build_if_available(
+                    repo_dir=".",
+                    image_tag="test:fenced",
+                    fencing_check=_lose_fence,
+                    timeout_seconds=30.0,
+                )
+        self.assertLess(time.monotonic() - t1, 3.0)
+
+        with patch(
+            "control_plane.build_runner.build_image_plan",
+            return_value=[sys.executable, "-c", "import time; time.sleep(30)"],
+        ):
+            res_to = run_build_if_available(
+                repo_dir=".",
+                image_tag="test:timeout",
+                timeout_seconds=0.2,
+            )
+        self.assertEqual(res_to["status"], "FAILED")
+        self.assertIn("timed out", res_to["stderr"])
+
+        # Verify _terminate_process_group escalation to SIGKILL when wait times out
+        from control_plane.build_runner import _terminate_process_group
+        import subprocess
+        slow_p = MagicMock()
+        slow_p.pid = 999999
+        slow_p.wait.side_effect = [subprocess.TimeoutExpired("cmd", 2.0), 0]
+        with patch("control_plane.build_runner.os.killpg", side_effect=[OSError("no pg"), None]):
+            _terminate_process_group(slow_p)
+        slow_p.terminate.assert_called_once()
+
+    def test_browser_runtime_resolver_edge_cases(self):
+        import socket
+        import subprocess
+
+        with patch("shutil.which", return_value=None):
+            with self.assertRaises(RuntimeError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor")
+        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 1, stdout="", stderr="err")
+        ):
+            with self.assertRaises(RuntimeError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor")
+        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout="not-json", stderr="")
+        ):
+            with self.assertRaises(RuntimeError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor")
+        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"kata-runtime":{}}', stderr="")
+        ):
+            self.assertEqual(BrowserSandboxRunner._resolve_isolated_docker_runtime("kata"), "kata-runtime")
+        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"runc":{}}', stderr="")
+        ):
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("docker")
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("offline")):
+            self.assertEqual(BrowserSandboxRunner.validate_target_url("https://example.com", strict_dns=False), "https://example.com")
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner.validate_target_url("https://example.com", strict_dns=True)
 
     def test_live_multiprocess_control_plane_failover_and_worker_execution(self):
         import json
@@ -1114,8 +1179,16 @@ class Phase291314GateTests(unittest.TestCase):
         import urllib.request
         import uuid
 
-        pg_url = (os.getenv("OPENMODAL_TEST_DATABASE_URL") or os.getenv("OPENMODAL_DATABASE_URL") or "").strip()
+        pg_url = (
+            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
+            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
+            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
+            or os.getenv("OPENMODAL_DATABASE_URL")
+            or ""
+        ).strip()
         if not pg_url.startswith("postgres"):
+            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
             self.skipTest("PostgreSQL URL not configured for multi-process control-plane failover test")
         require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
         if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:

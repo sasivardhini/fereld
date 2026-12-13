@@ -4,10 +4,14 @@ Phase 5 — BuildKit / Docker Compose / Buildpacks Build Runner.
 
 from __future__ import annotations
 
+import os
 import shutil
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 
 def build_image_plan(
@@ -29,6 +33,24 @@ def build_image_plan(
     raise ValueError(f"Unsupported build_type '{build_type}'")
 
 
+def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            return
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.wait(timeout=2.0)
+
+
 def run_build_if_available(
     *,
     repo_dir: str,
@@ -37,6 +59,9 @@ def run_build_if_available(
     dockerfile_path: str = "Dockerfile",
     compose_path: str = "docker-compose.yml",
     dry_run: bool = False,
+    cancel_event: Optional[threading.Event] = None,
+    fencing_check: Optional[Callable[[], None]] = None,
+    timeout_seconds: float = 300.0,
 ) -> Dict[str, Any]:
     cmd = build_image_plan(
         repo_dir=repo_dir,
@@ -48,11 +73,46 @@ def run_build_if_available(
     if dry_run or not shutil.which(cmd[0]):
         return {"status": "PLANNED" if dry_run else "BINARY_UNAVAILABLE", "command": cmd}
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    while proc.poll() is None:
+        if cancel_event is not None and cancel_event.is_set():
+            _terminate_process_group(proc)
+            return {
+                "status": "CANCELLED",
+                "returncode": -signal.SIGTERM,
+                "command": cmd,
+                "stdout": "",
+                "stderr": "Build cancelled by graceful shutdown",
+            }
+        if fencing_check is not None:
+            try:
+                fencing_check()
+            except Exception:
+                _terminate_process_group(proc)
+                raise
+        if time.monotonic() >= deadline:
+            _terminate_process_group(proc)
+            return {
+                "status": "FAILED",
+                "returncode": -1,
+                "command": cmd,
+                "stdout": "",
+                "stderr": f"Build timed out after {timeout_seconds}s",
+            }
+        time.sleep(0.1)
+
+    stdout, stderr = proc.communicate()
     return {
         "status": "SUCCEEDED" if proc.returncode == 0 else "FAILED",
         "returncode": proc.returncode,
         "command": cmd,
-        "stdout": proc.stdout[-4000:],
-        "stderr": proc.stderr[-4000:],
+        "stdout": (stdout or "")[-4000:],
+        "stderr": (stderr or "")[-4000:],
     }

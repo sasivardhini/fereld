@@ -9,7 +9,7 @@ import hmac
 import json
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from .db_backend import db_transaction, get_db
 
@@ -214,23 +214,49 @@ class BrowserSandboxRunner:
     """
 
     @staticmethod
-    def validate_target_url(url: str, allow_loopback: bool = False) -> str:
-        from urllib.parse import urlparse
+    def _assert_public_ip(ip_str: str) -> None:
         import ipaddress
+
+        ip = ipaddress.ip_address(ip_str)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f"Blocked non-public IP for browser sandbox: {ip_str}")
+
+    @classmethod
+    def validate_target_url(cls, url: str, strict_dns: bool = False) -> str:
+        import ipaddress
+        import socket
+        from urllib.parse import urlparse
+
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError(f"Unsupported browser URL: {url}")
-        host = parsed.hostname.lower()
-        if not allow_loopback:
-            if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host.endswith(".internal"):
-                raise ValueError(f"Blocked internal browser target: {host}")
+        host = parsed.hostname.lower().rstrip(".")
+        if (
+            host in ("localhost", "127.0.0.1", "::1", "0.0.0.0", "metadata.google.internal")
+            or host.endswith(".local")
+            or host.endswith(".internal")
+            or host.endswith(".localhost")
+        ):
+            raise ValueError(f"Blocked internal browser target: {host}")
+        is_literal_ip = False
+        try:
+            ipaddress.ip_address(host)
+            is_literal_ip = True
+            cls._assert_public_ip(host)
+        except ValueError as exc:
+            if "Blocked" in str(exc):
+                raise
+        if not is_literal_ip:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
             try:
-                ip = ipaddress.ip_address(host)
-                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                    raise ValueError(f"Blocked non-public IP for browser sandbox: {host}")
-            except ValueError as exc:
-                if "Blocked" in str(exc):
-                    raise
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            except socket.gaierror as exc:
+                if strict_dns:
+                    raise ValueError(f"Browser DNS resolution failed for '{host}': {exc}") from exc
+                infos = []
+            for info in infos:
+                addr = info[4][0]
+                cls._assert_public_ip(addr)
         return url
 
     @classmethod
@@ -241,11 +267,12 @@ class BrowserSandboxRunner:
         target_url: str,
         runtime: str = "gvisor",
         timeout_seconds: int = 120,
-        allow_loopback: bool = False,
+        allowed_domains: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        safe_url = cls.validate_target_url(target_url, allow_loopback=allow_loopback)
+        safe_url = cls.validate_target_url(target_url)
         if runtime not in ("gvisor", "kata", "firecracker"):
             raise ValueError(f"Browser sandbox requires isolated runtime, got '{runtime}'")
+        clean_domains = [d.strip().lower().lstrip(".") for d in (allowed_domains or []) if d and d.strip()]
         return {
             "session_id": f"brw_{uuid.uuid4().hex[:12]}",
             "org_id": org_id or "default-org",
@@ -253,29 +280,100 @@ class BrowserSandboxRunner:
             "target_url": safe_url,
             "runtime": runtime,
             "network_egress": "controlled-https-only",
+            "allowed_domains": clean_domains,
+            "block_private_dns_and_redirects": True,
+            "execution_boundary": "isolated_sandbox_container",
             "headless": True,
             "timeout_seconds": max(5, min(int(timeout_seconds), 900)),
             "chromium_flags": ["--no-sandbox", "--disable-dev-shm-usage", "--headless=new"],
         }
 
     @staticmethod
-    def _find_browser_executable() -> Optional[str]:
-        import os
+    def _resolve_isolated_docker_runtime(runtime: str) -> str:
+        import json
         import shutil
+        import subprocess
 
-        candidates = [
-            os.getenv("OPENMODAL_BROWSER_EXECUTABLE", "").strip(),
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/usr/bin/google-chrome",
-            shutil.which("chromium") or "",
-            shutil.which("google-chrome") or "",
-        ]
-        for candidate in candidates:
-            if candidate and os.path.exists(candidate):
-                return candidate
-        return None
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            raise RuntimeError(f"Isolation policy fail-closed: Docker CLI unavailable for '{runtime}' browser sandbox")
+        info_proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{json .Runtimes}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if info_proc.returncode != 0:
+            raise RuntimeError("Isolation policy fail-closed: Docker daemon unreachable for browser sandbox")
+        try:
+            runtimes = json.loads((info_proc.stdout or "").strip() or "{}")
+        except json.JSONDecodeError as exc:
+            raise RuntimeError("Isolation policy fail-closed: failed to inspect Docker runtimes") from exc
+
+        if runtime == "gvisor":
+            if "runsc" not in runtimes:
+                raise RuntimeError("Isolation policy fail-closed: gVisor ('runsc') runtime is not available on this host")
+            return "runsc"
+        if runtime in ("kata", "firecracker"):
+            for candidate in ("kata", "kata-runtime", "firecracker"):
+                if candidate in runtimes:
+                    return candidate
+            raise RuntimeError(f"Isolation policy fail-closed: '{runtime}' MicroVM runtime is not available on this host")
+        raise ValueError(f"Unsupported browser sandbox runtime: '{runtime}'")
+
+    @staticmethod
+    def _build_sandbox_browser_script(target_url: str, selector: Optional[str], timeout_ms: int, allowed_domains: List[str]) -> str:
+        import json
+
+        cfg = json.dumps(
+            {
+                "target_url": target_url,
+                "selector": selector or "body",
+                "timeout_ms": int(timeout_ms),
+                "allowed_domains": allowed_domains,
+            }
+        )
+        return (
+            "import ipaddress, json, socket, sys\n"
+            "from urllib.parse import urljoin, urlparse\n"
+            "from playwright.sync_api import sync_playwright\n"
+            f"CFG = json.loads({cfg!r})\n"
+            "def _check_url(u):\n"
+            "    p = urlparse(u)\n"
+            "    if p.scheme not in ('http', 'https') or not p.hostname:\n"
+            "        raise ValueError(f'Blocked scheme/host: {u}')\n"
+            "    h = p.hostname.lower().rstrip('.')\n"
+            "    if h in ('localhost', '127.0.0.1', '::1', '0.0.0.0', 'metadata.google.internal') or h.endswith('.local') or h.endswith('.internal') or h.endswith('.localhost'):\n"
+            "        raise ValueError(f'Blocked internal host: {h}')\n"
+            "    if CFG['allowed_domains'] and not any(h == d or h.endswith('.' + d) for d in CFG['allowed_domains']):\n"
+            "        raise ValueError(f'Blocked by egress allowlist: {h}')\n"
+            "    port = p.port or (443 if p.scheme == 'https' else 80)\n"
+            "    for info in socket.getaddrinfo(h, port, type=socket.SOCK_STREAM):\n"
+            "        ip = ipaddress.ip_address(info[4][0])\n"
+            "        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:\n"
+            "            raise ValueError(f'Blocked non-public DNS IP {ip} for {h}')\n"
+            "_check_url(CFG['target_url'])\n"
+            "with sync_playwright() as pw:\n"
+            "    browser = pw.chromium.launch(headless=True, args=['--no-sandbox', '--disable-dev-shm-usage', '--headless=new'])\n"
+            "    try:\n"
+            "        ctx = browser.new_context()\n"
+            "        page = ctx.new_page()\n"
+            "        def _guard(route):\n"
+            "            req_url = route.request.url\n"
+            "            _check_url(req_url)\n"
+            "            resp = route.fetch(max_redirects=0)\n"
+            "            if 300 <= resp.status < 400:\n"
+            "                loc = resp.headers.get('location') or resp.headers.get('Location')\n"
+            "                if loc:\n"
+            "                    _check_url(urljoin(req_url, loc))\n"
+            "            route.fulfill(response=resp)\n"
+            "        page.route('**/*', _guard)\n"
+            "        r = page.goto(CFG['target_url'], wait_until='domcontentloaded', timeout=CFG['timeout_ms'])\n"
+            "        print(json.dumps({'http_status': r.status if r else None, 'title': page.title(), 'content_excerpt': (page.text_content(CFG['selector'], timeout=CFG['timeout_ms']) or '').strip()[:512]}))\n"
+            "    finally:\n"
+            "        browser.close()\n"
+        )
 
     @classmethod
     def execute_session(
@@ -286,47 +384,69 @@ class BrowserSandboxRunner:
         runtime: str = "gvisor",
         timeout_seconds: int = 30,
         selector: Optional[str] = None,
-        allow_loopback: bool = False,
+        allowed_domains: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
+        """
+        Executes browser navigation strictly outside the control-plane process inside a verified
+        gVisor/Kata/Firecracker container with DNS, redirect, and egress guards.
+        """
+        import json
+        import os
+        import shutil
+        import subprocess
+
+        cls.validate_target_url(target_url, strict_dns=True)
         spec = cls.create_session_spec(
             org_id=org_id,
             workspace_id=workspace_id,
             target_url=target_url,
             runtime=runtime,
             timeout_seconds=timeout_seconds,
-            allow_loopback=allow_loopback,
+            allowed_domains=allowed_domains,
         )
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError as exc:
-            raise RuntimeError("Playwright is not installed for live browser sandbox execution") from exc
-
-        timeout_ms = spec["timeout_seconds"] * 1000
-        exec_path = cls._find_browser_executable()
-        with sync_playwright() as p:
-            launch_kwargs: Dict[str, Any] = {
-                "headless": True,
-                "args": spec["chromium_flags"],
-            }
-            try:
-                browser = p.chromium.launch(**launch_kwargs)
-            except Exception:
-                if not exec_path:
-                    raise
-                browser = p.chromium.launch(executable_path=exec_path, **launch_kwargs)
-            try:
-                context = browser.new_context()
-                page = context.new_page()
-                resp = page.goto(spec["target_url"], wait_until="domcontentloaded", timeout=timeout_ms)
-                title = page.title()
-                target_sel = selector or "body"
-                excerpt = (page.text_content(target_sel, timeout=timeout_ms) or "").strip()[:512]
-                return {
-                    "status": "COMPLETED",
-                    "session": spec,
-                    "http_status": resp.status if resp else None,
-                    "title": title,
-                    "content_excerpt": excerpt,
-                }
-            finally:
-                browser.close()
+        isolated_runtime = cls._resolve_isolated_docker_runtime(spec["runtime"])
+        docker_bin = shutil.which("docker") or "docker"
+        image = os.getenv("OPENMODAL_BROWSER_SANDBOX_IMAGE", "mcr.microsoft.com/playwright/python:v1.50.0-noble").strip()
+        script = cls._build_sandbox_browser_script(
+            spec["target_url"],
+            selector,
+            spec["timeout_seconds"] * 1000,
+            spec["allowed_domains"],
+        )
+        cmd = [
+            docker_bin,
+            "run",
+            "--rm",
+            f"--name=om-brw-{spec['session_id']}",
+            f"--runtime={isolated_runtime}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--read-only",
+            "--tmpfs=/tmp:rw,noexec,nosuid,size=256m",
+            "--user=65534:65534",
+            "--memory=512m",
+            "--cpus=1.0",
+            "--pids-limit=128",
+            image,
+            "python",
+            "-c",
+            script,
+        ]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=spec["timeout_seconds"] + 15,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Isolated browser sandbox failed ({isolated_runtime}): {(proc.stderr or proc.stdout).strip()}")
+        payload = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        return {
+            "status": "COMPLETED",
+            "isolated_runtime": isolated_runtime,
+            "session": spec,
+            "http_status": payload.get("http_status"),
+            "title": payload.get("title"),
+            "content_excerpt": payload.get("content_excerpt", ""),
+        }

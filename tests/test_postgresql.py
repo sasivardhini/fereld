@@ -12,10 +12,23 @@ from control_plane.database import Database, get_db, init_db
 from control_plane.state import TaskRecord, SystemState
 
 
-@unittest.skipUnless(os.environ.get("OPENMODAL_POSTGRES_TEST_URL"), "requires disposable PostgreSQL test database")
+def _resolve_pg_url() -> str:
+    return (
+        os.environ.get("OPENMODAL_POSTGRES_TEST_URL")
+        or os.environ.get("OPENMODAL_TEST_POSTGRES_URL")
+        or os.environ.get("OPENMODAL_TEST_DATABASE_URL")
+        or ""
+    ).strip()
+
+
 class PostgreSQLTests(unittest.TestCase):
     def setUp(self):
-        self.db = patch.object(config, "DATABASE_URL", os.environ["OPENMODAL_POSTGRES_TEST_URL"])
+        pg_url = _resolve_pg_url()
+        if not pg_url:
+            if os.environ.get("OPENMODAL_REQUIRE_POSTGRES") == "1":
+                self.fail("OPENMODAL_POSTGRES_TEST_URL/OPENMODAL_TEST_POSTGRES_URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            self.skipTest("requires disposable PostgreSQL test database")
+        self.db = patch.object(config, "DATABASE_URL", pg_url)
         self.db.start()
         self.addCleanup(self.db.stop)
         init_db()
