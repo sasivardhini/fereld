@@ -4,7 +4,9 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Optional, Set
+from fastapi import HTTPException
 from .database import Database
+from .volume_access import authorize_volume_mounts
 from .durable_scheduler import DurableScheduler
 from .ha_coordinator import HACoordinator
 from .state import state, TaskRecord
@@ -334,6 +336,11 @@ class CronScheduler:
             worker_id=worker.worker_id,
             started_at=now
         )
+        try:
+            authorize_volume_mounts(task.volumes, task.org_id)
+        except HTTPException as exc:
+            print(f"⏰ [Cron Skipped] {job_key} - {exc.detail}")
+            return
         state.tasks[task_id] = task
         Database.save_task(task.dict())
         worker.active_tasks += 1

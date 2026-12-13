@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
+from ..volume_access import authorize_volume_mounts
 from ..durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
 from ..auth import (
     verify_api_key,
@@ -82,6 +83,8 @@ async def create_task(
                 "task_status": status_val,
                 "deduplicated": True,
             }
+
+    authorize_volume_mounts(req.volumes, org_id, claim=True)
 
     # Resolve Secrets scoped to caller's organization
     resolved_env: Dict[str, str] = {}

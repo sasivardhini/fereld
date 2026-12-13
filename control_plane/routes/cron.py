@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 import time
 from ..database import Database
+from ..volume_access import authorize_volume_mounts
 from ..auth import verify_api_key, require_role, enforce_org_ownership
 from ..scheduler import next_cron_time
 
@@ -41,6 +42,8 @@ async def register_cron_job(req: CronRegisterRequest, auth: dict = Depends(verif
     existing = Database.get_cron_job(job_key)
     if existing:
         enforce_org_ownership(existing.get("org_id"), auth, "Cron job")
+
+    authorize_volume_mounts(req.volumes, auth["org_id"], claim=True)
 
     job_data = {
         "job_key": job_key,

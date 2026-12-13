@@ -915,13 +915,23 @@ fn(*args, **kwargs)
         os.makedirs(snap_host_dir, exist_ok=True)
         volume_mounts[snap_host_dir] = {"bind": "/tmp/openmodal_snapshots", "mode": "rw"}
 
+        volume_root = Path("/tmp/openmodal_volumes").resolve()
+        operator_endpoint = os.getenv("OPENMODAL_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
+        operator_bucket = os.getenv("OPENMODAL_S3_BUCKET")
         for container_path, vol_meta in volumes_cfg.items():
-            vol_name = vol_meta.get("name", "default")
-            host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
-            os.makedirs(host_vol_dir, exist_ok=True)
-            # Sync cloud files down before running
-            sync_volume_down(vol_meta, host_vol_dir)
-            volume_mounts[host_vol_dir] = {"bind": container_path, "mode": "rw"}
+            name = vol_meta["name"]
+            host_vol_dir = volume_root / name
+            if host_vol_dir.parent != volume_root or host_vol_dir.resolve() != host_vol_dir:
+                raise ValueError("Invalid worker volume path")
+            if (vol_meta.get("s3_endpoint") not in (None, operator_endpoint)
+                    or vol_meta.get("s3_bucket") not in (None, operator_bucket)
+                    or vol_meta.get("s3_prefix") not in (None, name)):
+                raise ValueError("Volume storage is configured by the worker operator")
+            host_vol_dir.mkdir(parents=True, exist_ok=True)
+            sync_config = {"name": name}
+            sync_volume_down(sync_config, str(host_vol_dir))
+            volume_mounts[str(host_vol_dir)] = {"bind": container_path, "mode": "rw"}
+            ctx.setdefault("mounted_volumes", []).append((sync_config, str(host_vol_dir)))
 
         # 3. Check for warm container reuse (disabled for bidirectional stdin WS sessions)
         invocation = task_data.get("invocation")
@@ -1191,7 +1201,6 @@ fn(*args, **kwargs)
         task_id = task_data["task_id"]
         app_name = task_data.get("app_name", "default")
         function_name = task_data.get("function_name", "default")
-        volumes_cfg = task_data.get("volumes", {})
         pool_key = None
         keep_warm = 0
         acquired_warm_lock = None
@@ -1436,11 +1445,8 @@ fn(*args, **kwargs)
                 container = ctx.get("container") or container
                 workdir = ctx.get("workdir") or workdir
                 # Sync volumes up to S3
-                for container_path, vol_meta in volumes_cfg.items():
-                    vol_name = vol_meta.get("name", "default")
-                    host_vol_dir = os.path.abspath(f"/tmp/openmodal_volumes/{vol_name}")
-                    if os.path.exists(host_vol_dir):
-                        sync_volume_up(vol_meta, host_vol_dir)
+                for sync_config, host_vol_dir in ctx.get("mounted_volumes", []):
+                    sync_volume_up(sync_config, host_vol_dir)
 
                 # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
                 if keep_warm <= 0:
