@@ -377,7 +377,7 @@ class TemporalWorkflowAdapter:
 
         @activity.defn(name="execute_openmodal_step")
         async def execute_openmodal_step(step: Dict[str, Any]) -> Dict[str, Any]:
-            return {"step": step.get("name") or step.get("id"), "status": "COMPLETED"}
+            return await cls._execute_step_real(step)
 
         @workflow.defn(name="OpenModalDagWorkflow")
         class OpenModalDagWorkflow:
@@ -401,6 +401,87 @@ class TemporalWorkflowAdapter:
             activities=[execute_openmodal_step],
         )
 
+    @staticmethod
+    async def _execute_step_real(step: Dict[str, Any]) -> Dict[str, Any]:
+        """Executes a workflow step via OpenModal's real task/DAG/http/command runner and raises on failure."""
+        import asyncio
+        import subprocess
+        from .database import Database
+
+        step_name = str(step.get("name") or step.get("id") or "step")
+        if step.get("fail"):
+            raise RuntimeError(f"Step '{step_name}' failed: {step.get('error') or 'explicit failure'}")
+
+        if step.get("command"):
+            cmd = step["command"] if isinstance(step["command"], list) else ["sh", "-c", str(step["command"])]
+            proc = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, check=False, timeout=30)
+            if proc.returncode != 0:
+                raise RuntimeError(f"Step '{step_name}' command failed (rc={proc.returncode}): {proc.stderr.strip()}")
+            return {"step": step_name, "status": "COMPLETED", "stdout": proc.stdout.strip()}
+
+        if step.get("function_name") or step.get("app_name"):
+            tid = f"wf-task-{uuid.uuid4().hex[:10]}"
+            Database.save_task({
+                "task_id": tid,
+                "app_name": str(step.get("app_name") or "workflow"),
+                "function_name": str(step.get("function_name") or step_name),
+                "image": str(step.get("image") or "python:3.10-slim"),
+                "org_id": str(step.get("org_id") or "default-org"),
+                "region": str(step.get("region") or "local"),
+                "payload_b64": str(step.get("payload_b64") or ""),
+                "status": "QUEUED",
+            })
+            return {"step": step_name, "status": "QUEUED", "task_id": tid}
+
+        from .durable_scheduler import PersistentWorkflowEngine
+        run = PersistentWorkflowEngine.create_run(
+            org_id=str(step.get("org_id") or "default-org"),
+            workflow_name=f"activity-{step_name}",
+            steps=[{"step_id": step_name, "action": str(step.get("action") or step_name), "name": step_name, "payload": step.get("payload") or {}}],
+            payload=step.get("payload") or {},
+        )
+        return {"step": step_name, "status": "COMPLETED", "run_id": run.get("run_id")}
+
+    @classmethod
+    async def get_workflow_status(
+        cls,
+        workflow_id: str,
+        *,
+        namespace: str = "default",
+        address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import os
+
+        target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
+        if not (cls.is_temporal_available() and target_addr):
+            raise RuntimeError("Temporal server is not configured or temporalio is not installed")
+        from temporalio.client import Client
+
+        client = await Client.connect(target_addr, namespace=namespace)
+        handle = client.get_workflow_handle(workflow_id)
+        desc = await handle.describe()
+        return {"workflow_id": workflow_id, "status": str(desc.status)}
+
+    @classmethod
+    async def cancel_workflow(
+        cls,
+        workflow_id: str,
+        *,
+        namespace: str = "default",
+        address: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import os
+
+        target_addr = (address or os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "")).strip()
+        if not (cls.is_temporal_available() and target_addr):
+            raise RuntimeError("Temporal server is not configured or temporalio is not installed")
+        from temporalio.client import Client
+
+        client = await Client.connect(target_addr, namespace=namespace)
+        handle = client.get_workflow_handle(workflow_id)
+        await handle.cancel()
+        return {"workflow_id": workflow_id, "status": "CANCEL_REQUESTED"}
+
 
 class InferenceEngineAdapter:
     """
@@ -408,9 +489,10 @@ class InferenceEngineAdapter:
     """
 
     _managed_processes: Dict[str, Any] = {}
+    _runtime_endpoints: Dict[str, str] = {}
 
-    @staticmethod
-    def probe_engines() -> Dict[str, Dict[str, Any]]:
+    @classmethod
+    def probe_engines(cls) -> Dict[str, Dict[str, Any]]:
         import importlib.util
         import os
         import shutil
@@ -418,19 +500,19 @@ class InferenceEngineAdapter:
         return {
             "vllm": {
                 "installed": importlib.util.find_spec("vllm") is not None,
-                "endpoint": os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
+                "endpoint": cls._runtime_endpoints.get("vllm") or os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
             },
             "sglang": {
                 "installed": importlib.util.find_spec("sglang") is not None,
-                "endpoint": os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
+                "endpoint": cls._runtime_endpoints.get("sglang") or os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
             },
             "llama_cpp": {
                 "installed": (importlib.util.find_spec("llama_cpp") is not None) or bool(shutil.which("llama-server")),
-                "endpoint": os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
+                "endpoint": cls._runtime_endpoints.get("llama_cpp") or os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
             },
             "ollama": {
                 "installed": bool(shutil.which("ollama")),
-                "endpoint": os.getenv("OPENMODAL_OLLAMA_URL", "").strip() or None,
+                "endpoint": cls._runtime_endpoints.get("ollama") or os.getenv("OPENMODAL_OLLAMA_URL", "").strip() or None,
             },
         }
 
@@ -442,12 +524,18 @@ class InferenceEngineAdapter:
         model_path: str = "",
         port: int = 11435,
         host: str = "127.0.0.1",
+        ready_timeout: float = 15.0,
+        log_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Launches a local `llama-server` or `ollama serve` process and verifies health."""
+        """Launches a local `llama-server` or `ollama serve` process, waits for HTTP readiness, and persists state."""
+        import os
+        from pathlib import Path
         import shutil
         import subprocess
+        from .database import Database
 
         key = engine.strip().lower().replace("-", "_")
+        env = dict(os.environ)
         if key == "llama_cpp":
             bin_path = shutil.which("llama-server")
             if not bin_path:
@@ -459,23 +547,63 @@ class InferenceEngineAdapter:
             bin_path = shutil.which("ollama")
             if not bin_path:
                 raise RuntimeError("ollama binary not found on PATH")
+            env["OLLAMA_HOST"] = f"{host}:{int(port)}"
             cmd = [bin_path, "serve"]
         else:
             raise ValueError(f"Unsupported local inference server engine: {engine}")
 
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        proc_id = f"{key}:{port}"
+        log_root = Path(log_dir) if log_dir else Path("logs")
+        log_root.mkdir(parents=True, exist_ok=True)
+        log_path = log_root / f"inference_{key}_{int(port)}.log"
+        log_fh = open(log_path, "ab")
+        proc = subprocess.Popen(cmd, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        log_fh.close()
+
+        endpoint = f"http://{host}:{int(port)}/v1"
+        deadline = time.monotonic() + max(0.1, float(ready_timeout))
+        ready = False
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            if cls.check_server_health(endpoint, timeout=1.0):
+                ready = True
+                break
+            time.sleep(0.1)
+
+        if not ready:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+            raise RuntimeError(f"Inference server '{key}' failed readiness at {endpoint} (log={log_path})")
+
+        proc_id = f"{key}:{int(port)}"
         cls._managed_processes[proc_id] = proc
-        return {"process_id": proc_id, "pid": proc.pid, "engine": key, "endpoint": f"http://{host}:{port}/v1"}
+        cls._runtime_endpoints[key] = endpoint
+        record = {
+            "process_id": proc_id,
+            "pid": proc.pid,
+            "engine": key,
+            "endpoint": endpoint,
+            "model_path": model_path,
+            "log_path": str(log_path),
+            "status": "RUNNING",
+            "started_at": time.time(),
+        }
+        Database.kv_set("inference_servers", proc_id, record, "default-org")
+        return record
 
     @classmethod
     def check_server_health(cls, endpoint: str, timeout: float = 2.0) -> bool:
         import urllib.request
 
+        base = endpoint.rstrip("/")
+        root = base[:-3] if base.endswith("/v1") else base
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        for path in ("/health", "/models", "/api/tags"):
+        for url in (f"{base}/health", f"{base}/models", f"{root}/health", f"{root}/api/tags"):
             try:
-                with opener.open(f"{endpoint.rstrip('/')}{path}", timeout=timeout) as resp:
+                with opener.open(url, timeout=timeout) as resp:
                     if 200 <= resp.status < 300:
                         return True
             except Exception:
@@ -483,16 +611,61 @@ class InferenceEngineAdapter:
         return False
 
     @classmethod
+    def recover_local_servers(cls) -> List[Dict[str, Any]]:
+        """Reconciles persisted inference server state after a control-plane restart."""
+        import os
+        from .database import Database
+
+        recovered: List[Dict[str, Any]] = []
+        for proc_id, rec in Database.kv_get_all("inference_servers", "default-org").items():
+            if not isinstance(rec, dict) or rec.get("status") != "RUNNING":
+                continue
+            pid = int(rec.get("pid") or 0)
+            alive = False
+            if pid > 0:
+                try:
+                    os.kill(pid, 0)
+                    alive = cls.check_server_health(str(rec.get("endpoint") or ""), timeout=1.0)
+                except OSError:
+                    alive = False
+            if alive:
+                cls._runtime_endpoints[str(rec["engine"])] = str(rec["endpoint"])
+                recovered.append(rec)
+            else:
+                rec["status"] = "STOPPED"
+                Database.kv_set("inference_servers", proc_id, rec, "default-org")
+        return recovered
+
+    @classmethod
     def stop_local_server(cls, process_id: str) -> bool:
+        import os
+        import signal
+        from .database import Database
+
         proc = cls._managed_processes.pop(process_id, None)
-        if proc is None:
-            return False
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
-        return True
+        rec = Database.kv_get("inference_servers", process_id, "default-org")
+        stopped = False
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+            stopped = True
+        elif isinstance(rec, dict) and rec.get("status") == "RUNNING" and rec.get("pid"):
+            try:
+                os.kill(int(rec["pid"]), signal.SIGTERM)
+                stopped = True
+            except OSError:
+                stopped = False
+
+        if isinstance(rec, dict):
+            cls._runtime_endpoints.pop(str(rec.get("engine") or ""), None)
+            rec["status"] = "STOPPED"
+            Database.kv_set("inference_servers", process_id, rec, "default-org")
+        elif ":" in process_id:
+            cls._runtime_endpoints.pop(process_id.split(":", 1)[0], None)
+        return stopped
 
     @classmethod
     def resolve_endpoint(cls, engine: str) -> str:

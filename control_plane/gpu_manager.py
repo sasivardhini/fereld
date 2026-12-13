@@ -119,6 +119,15 @@ class GPUInventoryManager:
             conn.close()
 
 
+PROVIDER_HOURLY_RATE_CATALOG: Dict[str, Dict[str, float]] = {
+    "aws": {"H100": 4.20, "A100": 2.40, "L40S": 1.85, "L4": 0.85, "T4": 0.55},
+    "gcp": {"H100": 4.10, "A100": 2.30, "L4": 0.80, "T4": 0.50},
+    "azure": {"H100": 4.30, "A100": 2.50, "T4": 0.58},
+    "runpod": {"H100": 2.69, "A100": 1.39, "L40S": 0.99, "RTX4090": 0.44},
+    "lambda": {"H100": 2.99, "A100": 1.29, "L40": 0.89},
+}
+
+
 def build_skypilot_task_yaml(
     *,
     provider: str,
@@ -129,15 +138,21 @@ def build_skypilot_task_yaml(
     max_hourly_usd: float = 5.0,
     estimated_hourly_usd: float = 1.5,
 ) -> Dict[str, Any]:
-    """Builds a SkyPilot cluster/task spec while enforcing spend limits (no cloud deployment without authorization)."""
-    if estimated_hourly_usd > max_hourly_usd:
-        raise ValueError(
-            f"Spend cap exceeded: estimated ${estimated_hourly_usd:.2f}/hr > max ${max_hourly_usd:.2f}/hr"
-        )
+    """Builds a SkyPilot cluster/task spec while enforcing provider-backed spend limits."""
     supported = {"aws", "gcp", "azure", "runpod", "lambda"}
     prov = provider.lower().strip()
     if prov not in supported:
         raise ValueError(f"Unsupported cloud provider '{provider}'; supported: {sorted(supported)}")
+
+    gpu_key = gpu_type.strip().upper()
+    catalog_unit = PROVIDER_HOURLY_RATE_CATALOG.get(prov, {}).get(gpu_key, 1.0)
+    if use_spot:
+        catalog_unit *= 0.65
+    effective_hourly = max(float(estimated_hourly_usd), catalog_unit * max(1, int(count)))
+    if effective_hourly > max_hourly_usd:
+        raise ValueError(
+            f"Spend cap exceeded: effective ${effective_hourly:.2f}/hr > max ${max_hourly_usd:.2f}/hr"
+        )
 
     job_id = f"sky_{uuid.uuid4().hex[:10]}"
     spec = {

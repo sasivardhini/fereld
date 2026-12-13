@@ -221,6 +221,74 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
     return run
 
 
+@router.get("/v1/workflows/temporal/{workflow_id}")
+async def get_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("read_only"))):
+    try:
+        return await TemporalWorkflowAdapter.get_workflow_status(workflow_id, namespace=namespace)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.post("/v1/workflows/temporal/{workflow_id}/cancel")
+async def cancel_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("member"))):
+    try:
+        return await TemporalWorkflowAdapter.cancel_workflow(workflow_id, namespace=namespace)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+class SkyPilotLaunchReq(BaseModel):
+    provider: str
+    gpu_type: str
+    count: int = 1
+    region: str = "us-east-1"
+    use_spot: bool = True
+    max_hourly_usd: float = 5.0
+
+
+@router.post("/v1/gpu/skypilot/launch")
+async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_role("admin"))):
+    from ..gpu_manager import launch_skypilot_cluster
+
+    try:
+        return launch_skypilot_cluster(
+            provider=req.provider,
+            gpu_type=req.gpu_type,
+            count=req.count,
+            region=req.region,
+            use_spot=req.use_spot,
+            max_hourly_usd=req.max_hourly_usd,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.get("/v1/gpu/skypilot/{cluster_name}/status")
+async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("read_only"))):
+    from ..gpu_manager import get_skypilot_cluster_status
+
+    try:
+        return get_skypilot_cluster_status(cluster_name)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.post("/v1/gpu/skypilot/{cluster_name}/terminate")
+async def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require_role("admin"))):
+    from ..gpu_manager import terminate_skypilot_cluster
+
+    try:
+        return terminate_skypilot_cluster(cluster_name)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
 @router.post("/v1/agents/browser/session")
 async def create_browser_session(payload: dict, auth: dict = Depends(require_role("member"))):
     import asyncio

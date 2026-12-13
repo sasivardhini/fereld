@@ -2752,23 +2752,46 @@ class Phase291314GateTests(unittest.TestCase):
         try:
             self.assertTrue(InferenceEngineAdapter.check_server_health(f"http://127.0.0.1:{hp}"))
             self.assertFalse(InferenceEngineAdapter.check_server_health("http://127.0.0.1:9", timeout=0.2))
+
+            fake_proc = MagicMock(pid=os.getpid())
+            fake_proc.poll.return_value = None
+            seen_envs = []
+
+            def _fake_popen(cmd, **kwargs):
+                seen_envs.append(kwargs.get("env") or {})
+                return fake_proc
+
+            with patch("shutil.which", return_value="/opt/homebrew/bin/ollama"), patch("subprocess.Popen", side_effect=_fake_popen):
+                started = InferenceEngineAdapter.start_local_server("ollama", host="127.0.0.1", port=hp, ready_timeout=2.0)
+                self.assertEqual(seen_envs[-1].get("OLLAMA_HOST"), f"127.0.0.1:{hp}")
+                self.assertEqual(InferenceEngineAdapter.resolve_endpoint("ollama"), f"http://127.0.0.1:{hp}/v1")
+                recovered = InferenceEngineAdapter.recover_local_servers()
+                self.assertTrue(any(r["process_id"] == started["process_id"] for r in recovered))
+                self.assertTrue(InferenceEngineAdapter.stop_local_server(started["process_id"]))
+                fake_proc.terminate.assert_called_once()
+
+            # Readiness failure must terminate process and raise RuntimeError
+            dead_proc = MagicMock(pid=99999)
+            dead_proc.poll.return_value = 1
+            with patch("shutil.which", return_value="/usr/local/bin/llama-server"), patch("subprocess.Popen", return_value=dead_proc):
+                with self.assertRaisesRegex(RuntimeError, "failed readiness"):
+                    InferenceEngineAdapter.start_local_server("llama_cpp", model_path="/tmp/m.gguf", port=11500, ready_timeout=0.3)
+                dead_proc.terminate.assert_called_once()
+
+            # Dead persisted PID is marked STOPPED on recover_local_servers
+            from control_plane.database import Database
+            Database.kv_set("inference_servers", "ollama:11999", {"process_id": "ollama:11999", "pid": 999999, "engine": "ollama", "endpoint": "http://127.0.0.1:11999/v1", "status": "RUNNING"}, "default-org")
+            InferenceEngineAdapter.recover_local_servers()
+            self.assertEqual(Database.kv_get("inference_servers", "ollama:11999", "default-org")["status"], "STOPPED")
         finally:
             srv.shutdown()
             srv.server_close()
-
-        fake_proc = MagicMock(pid=4242)
-        with patch("shutil.which", return_value="/opt/homebrew/bin/ollama"), patch("subprocess.Popen", return_value=fake_proc):
-            started = InferenceEngineAdapter.start_local_server("ollama", port=11499)
-            self.assertEqual(started["pid"], 4242)
-            self.assertTrue(InferenceEngineAdapter.stop_local_server(started["process_id"]))
-            fake_proc.terminate.assert_called_once()
-        with patch("shutil.which", return_value="/usr/local/bin/llama-server"), patch("subprocess.Popen", return_value=fake_proc):
-            lcpp = InferenceEngineAdapter.start_local_server("llama_cpp", model_path="/tmp/m.gguf", port=11500)
-            self.assertEqual(lcpp["engine"], "llama_cpp")
-            self.assertTrue(InferenceEngineAdapter.stop_local_server(lcpp["process_id"]))
         self.assertFalse(InferenceEngineAdapter.stop_local_server("nonexistent"))
 
-        # 4. SkyPilot failure paths
+        # 4. SkyPilot provider-backed spend cap & failure paths
+        with self.assertRaisesRegex(ValueError, "Spend cap exceeded"):
+            launch_skypilot_cluster(provider="aws", gpu_type="H100", max_hourly_usd=1.0, estimated_hourly_usd=0.01)
+
         with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
             "shutil.which", return_value="/usr/local/bin/sky"
         ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 1, stdout="", stderr="boom")):
@@ -2779,11 +2802,24 @@ class Phase291314GateTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 terminate_skypilot_cluster("c1")
 
-        # 5. Temporal worker builder (fail-closed when absent + mocked temporalio worker registration)
+        # 5. Temporal worker builder & real activity execution/failure propagation
         import asyncio
         import sys
         import types
         from control_plane.agent_platform import TemporalWorkflowAdapter
+
+        cmd_ok = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "echo", "command": "echo real-step"}))
+        self.assertEqual(cmd_ok["stdout"], "real-step")
+        with self.assertRaises(RuntimeError):
+            asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fail", "command": "false"}))
+        queued = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "fn-step", "app_name": "wf-app", "function_name": "run"}))
+        self.assertEqual(queued["status"], "QUEUED")
+        dag_res = asyncio.run(TemporalWorkflowAdapter._execute_step_real({"name": "dag-step", "payload": {"k": 1}}))
+        self.assertEqual(dag_res["status"], "COMPLETED")
+        with self.assertRaises(RuntimeError):
+            asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address=""))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", address=""))
 
         with patch.object(TemporalWorkflowAdapter, "is_temporal_available", return_value=False):
             with self.assertRaises(RuntimeError):
@@ -2798,10 +2834,20 @@ class Phase291314GateTests(unittest.TestCase):
         fake_wf.defn = lambda **kw: (lambda cls: cls)
         fake_wf.run = lambda fn: fn
 
+        class _FakeHandle:
+            async def describe(self):
+                return types.SimpleNamespace(status="RUNNING")
+
+            async def cancel(self):
+                return None
+
         class _FakeClient:
             @staticmethod
             async def connect(*a, **kw):
-                return object()
+                return _FakeClient()
+
+            def get_workflow_handle(self, wf_id):
+                return _FakeHandle()
 
         class _FakeWorker:
             def __init__(self, client, **kw):
@@ -2823,8 +2869,12 @@ class Phase291314GateTests(unittest.TestCase):
         ):
             w = asyncio.run(TemporalWorkflowAdapter.create_temporal_worker(task_queue="q-test"))
             self.assertEqual(w.task_queue, "q-test")
-            act_res = asyncio.run(w.activities[0]({"name": "step-1"}))
-            self.assertEqual(act_res["status"], "COMPLETED")
+            act_res = asyncio.run(w.activities[0]({"name": "step-1", "command": "echo ok"}))
+            self.assertEqual(act_res["stdout"], "ok")
+            st_res = asyncio.run(TemporalWorkflowAdapter.get_workflow_status("wf-1", address="127.0.0.1:7233"))
+            self.assertIn("RUNNING", st_res["status"])
+            c_res = asyncio.run(TemporalWorkflowAdapter.cancel_workflow("wf-1", address="127.0.0.1:7233"))
+            self.assertEqual(c_res["status"], "CANCEL_REQUESTED")
 
 
 if __name__ == "__main__":
