@@ -992,22 +992,31 @@ class Phase291314GateTests(unittest.TestCase):
             ).stdout.strip()
             host_port = int(port_out.splitlines()[0].rsplit(":", 1)[1])
 
-            with socket.create_connection(("127.0.0.1", host_port), timeout=5.0) as sock:
-                sock.sendall(f"AUTH {password}\r\n".encode("utf-8"))
-                auth_resp = sock.recv(1024).decode("utf-8", errors="replace")
-                self.assertTrue(auth_resp.startswith("+OK"), f"Unexpected AUTH reply: {auth_resp!r}")
+            auth_resp = ""
+            for _ in range(15):
+                try:
+                    with socket.create_connection(("127.0.0.1", host_port), timeout=5.0) as sock:
+                        sock.sendall(f"AUTH {password}\r\n".encode("utf-8"))
+                        auth_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                        if not auth_resp.startswith("+OK"):
+                            time.sleep(0.2)
+                            continue
+                        sock.sendall(b"SET openmodal:e2e verified\r\n")
+                        set_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                        self.assertTrue(set_resp.startswith("+OK"), f"Unexpected SET reply: {set_resp!r}")
 
-                sock.sendall(b"SET openmodal:e2e verified\r\n")
-                set_resp = sock.recv(1024).decode("utf-8", errors="replace")
-                self.assertTrue(set_resp.startswith("+OK"), f"Unexpected SET reply: {set_resp!r}")
+                        sock.sendall(b"GET openmodal:e2e\r\n")
+                        get_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                        self.assertIn("verified", get_resp)
 
-                sock.sendall(b"GET openmodal:e2e\r\n")
-                get_resp = sock.recv(1024).decode("utf-8", errors="replace")
-                self.assertIn("verified", get_resp)
-
-                sock.sendall(b"SAVE\r\n")
-                save_resp = sock.recv(1024).decode("utf-8", errors="replace")
-                self.assertTrue(save_resp.startswith("+OK"), f"Unexpected SAVE reply: {save_resp!r}")
+                        sock.sendall(b"SAVE\r\n")
+                        save_resp = sock.recv(1024).decode("utf-8", errors="replace")
+                        self.assertTrue(save_resp.startswith("+OK"), f"Unexpected SAVE reply: {save_resp!r}")
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            else:
+                self.fail(f"Unexpected AUTH reply from Redis: {auth_resp!r}")
 
             # Verify persistent volume survives container replacement
             subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True, check=True, timeout=10)
@@ -1699,6 +1708,198 @@ class Phase291314GateTests(unittest.TestCase):
         )
         self.assertEqual(res["backend"], "persistent_local_dag")
         self.assertIn("run_id", res)
+
+    def test_live_caddy_https_tls_termination_and_traefik_config(self):
+        import shutil
+        import socket
+        import ssl
+        import subprocess
+        import tempfile
+        import threading
+        import urllib.request
+        import uuid
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from control_plane.networking import generate_traefik_dynamic_config
+
+        # 1. Traefik dynamic config validation
+        traefik_cfg = generate_traefik_dynamic_config([{"domain": "tls-e2e.openmodal.local", "upstream": "127.0.0.1:8080"}])
+        self.assertEqual(traefik_cfg["http"]["routers"]["app-0"]["entryPoints"], ["websecure"])
+        self.assertEqual(traefik_cfg["http"]["services"]["app-0"]["loadBalancer"]["servers"][0]["url"], "http://127.0.0.1:8080")
+
+        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail("Docker unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest("Docker unavailable")
+        if subprocess.run(["docker", "image", "inspect", "caddy:2-alpine"], capture_output=True).returncode != 0:
+            if require_live:
+                self.fail("caddy:2-alpine missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+            self.skipTest("caddy:2-alpine not cached")
+        if not shutil.which("openssl"):
+            self.skipTest("openssl CLI unavailable")
+
+        class _Backend(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"tls-ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt, *args):
+                return
+
+        srv = ThreadingHTTPServer(("0.0.0.0", 0), _Backend)
+        app_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        caddy_name = f"openmodal-tls-e2e-{uuid.uuid4().hex[:8]}"
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cert_path = os.path.join(tmpdir, "cert.pem")
+                key_path = os.path.join(tmpdir, "key.pem")
+                caddyfile = os.path.join(tmpdir, "Caddyfile")
+                subprocess.run(
+                    [
+                        "openssl",
+                        "req",
+                        "-x509",
+                        "-newkey",
+                        "rsa:2048",
+                        "-nodes",
+                        "-keyout",
+                        key_path,
+                        "-out",
+                        cert_path,
+                        "-days",
+                        "1",
+                        "-subj",
+                        "/CN=tls-e2e.openmodal.local",
+                        "-addext",
+                        "subjectAltName=DNS:tls-e2e.openmodal.local,IP:127.0.0.1",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                with open(caddyfile, "w") as f:
+                    f.write(
+                        ":8443 {\n"
+                        "    tls /etc/caddy/cert.pem /etc/caddy/key.pem\n"
+                        f"    reverse_proxy host.docker.internal:{app_port}\n"
+                        "}\n"
+                    )
+                subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "-d",
+                        "--name",
+                        caddy_name,
+                        "-p",
+                        "127.0.0.1::8443",
+                        "--add-host=host.docker.internal:host-gateway",
+                        "-v",
+                        f"{caddyfile}:/etc/caddy/Caddyfile:ro",
+                        "-v",
+                        f"{cert_path}:/etc/caddy/cert.pem:ro",
+                        "-v",
+                        f"{key_path}:/etc/caddy/key.pem:ro",
+                        "caddy:2-alpine",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=20,
+                )
+                port_out = subprocess.run(
+                    ["docker", "port", caddy_name, "8443/tcp"],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                ).stdout.strip()
+                tls_port = int(port_out.splitlines()[0].rsplit(":", 1)[1])
+
+                ssl_ctx = ssl.create_default_context(cafile=cert_path)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl_ctx))
+                for _ in range(20):
+                    try:
+                        req = urllib.request.Request(
+                            f"https://127.0.0.1:{tls_port}/",
+                            headers={"Host": "tls-e2e.openmodal.local"},
+                        )
+                        with opener.open(req, timeout=3) as resp:
+                            self.assertEqual(resp.status, 200)
+                            self.assertEqual(resp.read().decode("utf-8"), "tls-ok")
+                            return
+                    except Exception:
+                        time.sleep(0.25)
+                self.fail("Caddy HTTPS TLS proxy never returned 200")
+        finally:
+            subprocess.run(["docker", "rm", "-f", caddy_name], capture_output=True)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_postgres_connection_pool_reconnect_recovery_and_gitlab_webhook(self):
+        import asyncio
+        import json
+        from starlette.requests import Request
+        from control_plane.routes.hosting import gitlab_webhook
+        from fastapi import HTTPException
+
+        # 1. GitLab webhook validation + fail-closed when secret missing / wrong
+        async def _call_gitlab(tok: str, body: dict):
+            raw = json.dumps(body).encode("utf-8")
+
+            async def _recv():
+                return {"type": "http.request", "body": raw, "more_body": False}
+
+            req = Request({"type": "http", "method": "POST", "path": "/v1/hosting/webhooks/gitlab", "headers": []}, _recv)
+            return await gitlab_webhook(req, x_gitlab_token=tok, x_gitlab_event="Push Hook", x_gitlab_event_uuid="gl-1")
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OPENMODAL_GITLAB_WEBHOOK_SECRET", None)
+            with self.assertRaises(HTTPException) as ctx503:
+                asyncio.run(_call_gitlab("tok", {}))
+            self.assertEqual(ctx503.exception.status_code, 503)
+
+        with patch.dict(os.environ, {"OPENMODAL_GITLAB_WEBHOOK_SECRET": "gl-secret"}):
+            with self.assertRaises(HTTPException) as ctx401:
+                asyncio.run(_call_gitlab("wrong", {}))
+            self.assertEqual(ctx401.exception.status_code, 401)
+            res = asyncio.run(
+                _call_gitlab(
+                    "gl-secret",
+                    {"project": {"git_http_url": "https://gitlab.example.com/a/b.git"}, "ref": "refs/heads/main", "checkout_sha": "abc123"},
+                )
+            )
+            self.assertEqual(res["status"], "ACCEPTED")
+            self.assertEqual(res["delivery_id"], "gl-1")
+
+        # 2. Live PostgreSQL connection pool recovery after connection close/drop
+        pg_url = (
+            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
+            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
+            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
+            or ""
+        ).strip()
+        if not pg_url.startswith("postgres"):
+            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            self.skipTest("PostgreSQL URL not configured")
+
+        with patch.object(config, "DATABASE_URL", pg_url):
+            from control_plane.db_backend import get_db
+
+            c1 = get_db()
+            c1.close()
+            # Next connection from pool must succeed transparently
+            c2 = get_db()
+            try:
+                row = c2.execute("SELECT 1 AS ok").fetchone()
+                self.assertEqual(row["ok"], 1)
+            finally:
+                c2.close()
 
 
 if __name__ == "__main__":
