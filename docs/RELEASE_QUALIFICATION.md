@@ -5,7 +5,7 @@ The 13 December 2026 qualification pass used founder-owned hardware and incurred
 
 ## Ordered execution plan
 
-Only Phase 1 is active. Its exit gate requires the tenant authorization and runtime correctness review to close, the required local suite to pass, and the exact candidate revision to pass GitHub Actions. Later phases are queued behind that gate. The prior local installation and benchmark measurements below remain historical evidence.
+Only Phase 1 is active. Its exit gate requires the tenant authorization and runtime correctness review to close and the exact candidate revision to pass GitHub Actions. The local suite and critical-path coverage now pass on the verified revision below. Later phases are queued behind that gate. The prior local installation and benchmark measurements below remain historical evidence.
 
 | Phase 1 requirement | Revision and implementation | Evidence and limits |
 | --- | --- | --- |
@@ -19,16 +19,17 @@ Only Phase 1 is active. Its exit gate requires the tenant authorization and runt
 | Worker mount and reuse boundary | `3247a414de1159554677b03a1a070a38ccfa2b5e` in `agent/worker.py` and `control_plane/scheduler.py` | Two SDK calls from one organization used the same warm Docker container. A second organization running the same app and function received a different container. A benign SDK file mount was readable in a fresh real container. Local archive mounts accept regular files and directories and use Python's data extraction filter. Shared-memory and snapshot isolation remain open. |
 | Volume authorization | `0ef44a4e6a03cf7cef05a827f949a2b9a9bdb835` in `control_plane/volume_access.py`, task and endpoint routes, cron and queued dispatch, and `agent/worker.py` | The volume owner uploaded a file through the API and read it from its worker container. A different organization was denied both API access and task creation with the volume. A concurrent first claim in PostgreSQL admitted one owner. Local symlink paths that resolve outside the volume are rejected. Live S3 synchronization and hardening against concurrent filesystem path changes are unqualified. |
 | Credential history | The redacted audit covered all fetched refs and PR #11 as of the initial Phase 1 history review. | Gitleaks 8.30.0 reported three Stripe-pattern matches for one fixture value in `tests/test_phase4_security.py` at `21753d6a92c521020bff3ffdb1314dcb47b1e636`. All three were in a storage-encryption test. No production credential was verified. |
+| Local suite and live runtime qualification | `070dcc0a941a486cbf20b94bcb79eb3e4387a5ab` in `tests/test_phase2_9_13_14_gates.py` and `.github/workflows/ci.yml` | On Python 3.10.20 and 3.11.18, each run passed 152 checks with zero failures, zero skips and 90.74% coverage. The suite ran live Docker, PostgreSQL, the Playwright dashboard and a local Temporal server with SDK 1.35.0. The old assertions were updated to enforce the hardened behavior and test stale results and retry exhaustion. |
 | Remote CI | Workflow syntax fix at `befc5e68416681aafc0be39cb783bb5f30e6a864` | `actionlint` passed. `BLOCKED_EXTERNAL` until a runner with confirmed zero overage is available. GitHub denies branch-protection access on the current private plan. |
 
-Reproduce the credential audit after fetching the branch and PR refs with `gitleaks git --redact=100 --log-opts=--all .`. For the full local suite, build `dashboard-ui` with `npm ci && npm run build`, install Playwright in the test environment, and point `OPENMODAL_POSTGRES_TEST_URL` and `OPENMODAL_TEST_POSTGRES_URL` at disposable PostgreSQL. Point `OPENMODAL_POSTGRES_MIGRATION_TEST_URL` at a separate empty database. Run:
+Reproduce the credential audit after fetching the branch and PR refs with `gitleaks git --redact=100 --log-opts=--all .`. For the full local suite, build `dashboard-ui` with `npm ci && npm run build`, install Playwright and `temporalio==1.35.0` in the test environment, and point `OPENMODAL_POSTGRES_TEST_URL` and `OPENMODAL_TEST_POSTGRES_URL` at disposable PostgreSQL. Point `OPENMODAL_POSTGRES_MIGRATION_TEST_URL` at a separate empty database. Run:
 
 ```bash
 OPENMODAL_REQUIRE_POSTGRES=1 OPENMODAL_REQUIRE_POSTGRES_MIGRATION=1 OPENMODAL_REQUIRE_LIVE_DOCKER=1 \
   coverage run --source=control_plane -m unittest discover -s tests -v
 ```
 
-The full run on `0ef44a4e6a03cf7cef05a827f949a2b9a9bdb835` executed 149 checks with PostgreSQL, Docker, and Playwright enabled. It recorded 145 passes, one failure, three errors, and zero skips. Critical-path coverage remained 86% against the 90% gate. The unchanged checks expect a Temporal fallback, readiness on a port already owned by another process, tenant-admin issuance of shared-worker credentials, and a DAG result API that accepts completion without a worker/attempt pair. Phase 1 remains ineligible for merge.
+The previous run on `0ef44a4e6a03cf7cef05a827f949a2b9a9bdb835` reported four failures and 86% critical-path coverage. The current local suite supersedes those results. The candidate remains ineligible for merge pending successful remote CI.
 
 Existing schedules and endpoints with unclaimed volumes require the owning organization to register the volume before dispatch. S3-backed volume tasks use the worker operator's configured bucket, endpoint, and the registered volume name as the object prefix. Existing deployments with custom per-task object storage settings require operator migration.
 
@@ -54,7 +55,7 @@ To repeat the inference check, start local Ollama bound to loopback and pull `sm
 
 GitHub recorded zero jobs for [PR #11's latest run](https://github.com/sasivardhini/openmodal/actions/runs/49133405865) and the [main run](https://github.com/sasivardhini/openmodal/actions/runs/49134307147). The repaired workflow has local validation only. The authenticated GitHub API denied branch protection and rules access on the current private plan. The account's Actions overage controls could not be confirmed and the repository has no registered self-hosted runner.
 
-The local suite on `f1099dd01c93afd9e5f6511b0a843af52e170860` ran 149 checks with live Docker, PostgreSQL, and the dashboard browser enabled. It reported 147 passes, one failure, one error, zero skips, and 88% critical-path coverage against a 90% requirement. The two cases still assert the removed implicit Temporal fallback and trust in persisted user-facing inference Dict records. The existing test files are unmodified. Merge qualification remains open.
+The initial local suite on `f1099dd01c93afd9e5f6511b0a843af52e170860` ran 149 checks with live Docker, PostgreSQL, and the dashboard browser enabled. It reported 147 passes, one failure, one error, zero skips, and 88% critical-path coverage against a 90% requirement. The two cases still assert the removed implicit Temporal fallback and trust in persisted user-facing inference Dict records. The existing test files are unmodified. Merge qualification remains open.
 
 ## Mission checklist
 
