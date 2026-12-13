@@ -174,13 +174,16 @@ class CronScheduler:
             try:
                 now = time.time()
                 # 0. Deliver any cross-replica worker messages targeted at this control-plane node
-                for msg in HACoordinator.drain_replica_messages():
+                for msg in HACoordinator.fetch_pending_replica_messages():
                     ws = state.worker_sockets.get(msg["worker_id"])
                     if ws:
                         try:
                             await ws.send_json(msg["payload"])
+                            HACoordinator.ack_replica_message(msg["id"])
                         except Exception:
-                            pass
+                            HACoordinator.nack_replica_message(msg["id"])
+                    else:
+                        HACoordinator.nack_replica_message(msg["id"])
 
                 # 1. Evict locally connected dead workers
                 await state.check_evict_dead_workers(timeout_seconds=90.0)

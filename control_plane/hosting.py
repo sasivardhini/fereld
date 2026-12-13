@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import os
 import secrets
+import shutil
+import subprocess
 import time
 import uuid
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from .db_backend import db_transaction, get_db
 from .security import decrypt_secret_payload, encrypt_secret_payload
@@ -107,7 +111,49 @@ class HostingPlatform:
             return dict(cur.fetchone())
 
     @staticmethod
+    def resolve_oci_image_digest(image_tag: str) -> str:
+        """Resolves a real OCI image digest from local Docker/OCI runtime; fails closed if unavailable."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            raise ValueError(f"Cannot resolve real OCI digest for '{image_tag}': docker binary unavailable and image_digest not provided")
+        res = subprocess.run(
+            [docker_bin, "image", "inspect", "--format={{index .RepoDigests 0}}", image_tag],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        raw = (res.stdout or "").strip()
+        if res.returncode == 0 and "@" in raw:
+            return raw.split("@", 1)[1].strip()
+        res_id = subprocess.run(
+            [docker_bin, "image", "inspect", "--format={{.Id}}", image_tag],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        raw_id = (res_id.stdout or "").strip()
+        if res_id.returncode == 0 and raw_id.startswith("sha256:"):
+            return raw_id
+        raise ValueError(f"Cannot resolve real OCI digest for '{image_tag}': {res_id.stderr.strip() or 'image not found'}")
+
+    @staticmethod
+    def _run_docker_container(container_name: str, image_ref: str, port: int, env_vars: Optional[Dict[str, str]] = None) -> bool:
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return False
+        subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, check=False, timeout=15)
+        cmd = [docker_bin, "run", "-d", "--name", container_name, "-p", f"127.0.0.1::{port}"]
+        for k, v in (env_vars or {}).items():
+            cmd.extend(["-e", f"{k}={v}"])
+        cmd.append(image_ref)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+        return proc.returncode == 0
+
+    @classmethod
     def deploy_app(
+        cls,
         app_id: str,
         org_id: str,
         commit_sha: str,
@@ -117,20 +163,22 @@ class HostingPlatform:
         is_preview: bool = False,
         pr_number: Optional[int] = None,
         healthcheck_fn: Optional[Callable[[], bool]] = None,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
         """
-        Records an immutable image-digest deployment and atomically promotes it if healthy.
-        If `healthcheck_fn` returns False, marks deployment FAILED and preserves the previous active deployment.
+        Records an immutable image-digest deployment, executes container deployment when runtime
+        is enabled or `deploy_runner` is supplied, and atomically promotes it only if healthy.
         """
         dep_id = f"dep_{uuid.uuid4().hex[:10]}"
-        digest = image_digest or f"sha256:{hashlib.sha256(f'{app_id}:{commit_sha}:{image_tag}'.encode()).hexdigest()}"
+        digest = image_digest or cls.resolve_oci_image_digest(image_tag)
         now = time.time()
 
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute("SELECT * FROM hosted_apps WHERE app_id = ? AND org_id = ?", (app_id, org_id))
-            app = cur.fetchone()
-            if not app:
+            app_row = cur.fetchone()
+            if not app_row:
                 raise ValueError("Hosted application not found")
+            app = dict(app_row)
 
             cur.execute(
                 """
@@ -138,25 +186,35 @@ class HostingPlatform:
                     deployment_id, app_id, org_id, commit_sha, branch, image_tag, image_digest,
                     status, build_logs, is_preview, pr_number, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'DEPLOYING', 'Build verified', ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'DEPLOYING', 'Deployment initiated', ?, ?, ?)
                 """,
                 (dep_id, app_id, org_id, commit_sha, branch, image_tag, digest, 1 if is_preview else 0, pr_number, now),
             )
 
-        healthy = True if healthcheck_fn is None else bool(healthcheck_fn())
+        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        launched = True
+        if deploy_runner is not None:
+            launched = bool(deploy_runner({"app": app, "deployment_id": dep_id, "image_tag": image_tag, "image_digest": digest}))
+        elif runtime_mode == "docker":
+            env_vars = cls.get_environment_variables(app["env_id"], org_id)
+            image_ref = f"{image_tag}@{digest}" if "@" not in image_tag and digest.startswith("sha256:") else image_tag
+            launched = cls._run_docker_container(f"openmodal-app-{app_id}", image_ref, int(app.get("port") or 8080), env_vars)
+
+        healthy = launched and (True if healthcheck_fn is None else bool(healthcheck_fn()))
         done_ts = time.time()
 
         with db_transaction(immediate=True) as (conn, cur):
             if not healthy:
+                reason = "Container launch failed" if not launched else "Healthcheck failed; active deployment preserved"
                 cur.execute(
-                    "UPDATE app_deployments SET status = 'FAILED', build_logs = 'Healthcheck failed; active deployment preserved', completed_at = ? WHERE deployment_id = ?",
-                    (done_ts, dep_id),
+                    "UPDATE app_deployments SET status = 'FAILED', build_logs = ?, completed_at = ? WHERE deployment_id = ?",
+                    (reason, done_ts, dep_id),
                 )
                 cur.execute("SELECT * FROM app_deployments WHERE deployment_id = ?", (dep_id,))
                 return dict(cur.fetchone())
 
             cur.execute(
-                "UPDATE app_deployments SET status = 'ACTIVE', completed_at = ? WHERE deployment_id = ?",
+                "UPDATE app_deployments SET status = 'ACTIVE', build_logs = 'Deployed and verified', completed_at = ? WHERE deployment_id = ?",
                 (done_ts, dep_id),
             )
             cur.execute(
@@ -170,19 +228,53 @@ class HostingPlatform:
             cur.execute("SELECT * FROM app_deployments WHERE deployment_id = ?", (dep_id,))
             return dict(cur.fetchone())
 
-    @staticmethod
-    def rollback_app(app_id: str, org_id: str, target_deployment_id: str) -> Dict[str, Any]:
-        """Atomically rolls back a hosted app to a previously verified immutable image digest."""
+    @classmethod
+    def rollback_app(
+        cls,
+        app_id: str,
+        org_id: str,
+        target_deployment_id: str,
+        deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Atomically rolls back a hosted app to a previously verified immutable image digest and redeploys it."""
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 "SELECT * FROM app_deployments WHERE deployment_id = ? AND app_id = ? AND org_id = ? AND status IN ('ACTIVE', 'SUPERSEDED')",
                 (target_deployment_id, app_id, org_id),
             )
-            target = cur.fetchone()
-            if not target:
+            target_row = cur.fetchone()
+            if not target_row:
                 raise ValueError("Target verified deployment not found")
+            target = dict(target_row)
+            cur.execute("SELECT * FROM hosted_apps WHERE app_id = ? AND org_id = ?", (app_id, org_id))
+            app = dict(cur.fetchone())
 
+        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        redeployed = True
+        if deploy_runner is not None:
+            redeployed = bool(
+                deploy_runner({
+                    "app": app,
+                    "deployment_id": target_deployment_id,
+                    "image_tag": target["image_tag"],
+                    "image_digest": target["image_digest"],
+                    "rollback": True,
+                })
+            )
+        elif runtime_mode == "docker":
+            env_vars = cls.get_environment_variables(app["env_id"], org_id)
+            redeployed = cls._run_docker_container(
+                f"openmodal-app-{app_id}",
+                target["image_tag"],
+                int(app.get("port") or 8080),
+                env_vars,
+            )
+
+        if not redeployed:
+            raise RuntimeError(f"Rollback container redeployment failed for {app_id} -> {target['image_digest']}")
+
+        with db_transaction(immediate=True) as (conn, cur):
             rb_id = f"dep_{uuid.uuid4().hex[:10]}"
             cur.execute(
                 """
@@ -200,7 +292,7 @@ class HostingPlatform:
                     target["branch"],
                     target["image_tag"],
                     target["image_digest"],
-                    f"Rolled back to immutable digest {target['image_digest']}",
+                    f"Rolled back and redeployed immutable digest {target['image_digest']}",
                     target_deployment_id,
                     now,
                     now,
@@ -234,8 +326,70 @@ class HostingPlatform:
             )
         return True
 
-    @staticmethod
-    def provision_managed_service(org_id: str, project_id: str, env_id: str, template_type: str, name: str) -> Dict[str, Any]:
+    @classmethod
+    def trigger_webhook_deployments(cls, event_type: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Matches incoming GitHub push/PR events to hosted apps and enqueues durable deployment jobs."""
+        from .durable_scheduler import DurableScheduler
+
+        repo = payload.get("repository") or {}
+        repo_urls = {
+            str(repo.get("html_url") or "").rstrip("/"),
+            str(repo.get("clone_url") or "").rstrip("/").removesuffix(".git"),
+            str(repo.get("ssh_url") or "").rstrip("/").removesuffix(".git"),
+        } - {""}
+        if not repo_urls:
+            return []
+
+        ref = str(payload.get("ref") or "")
+        branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ref
+        commit_sha = str(payload.get("after") or (payload.get("pull_request") or {}).get("head", {}).get("sha") or "")
+        if event_type == "pull_request":
+            branch = str((payload.get("pull_request") or {}).get("base", {}).get("ref") or branch)
+
+        triggered: List[Dict[str, Any]] = []
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT * FROM hosted_apps")
+            apps = [dict(r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+            conn.close()
+
+        for app in apps:
+            app_git = str(app.get("git_url") or "").rstrip("/").removesuffix(".git")
+            if app_git not in repo_urls:
+                continue
+            if event_type == "push" and branch and app.get("git_branch") and app["git_branch"] != branch:
+                continue
+            tid = f"depjob_{uuid.uuid4().hex[:12]}"
+            DurableScheduler.enqueue_task({
+                "task_id": tid,
+                "org_id": app["org_id"],
+                "app_name": "hosting.deploy",
+                "function_name": "deploy_from_webhook",
+                "payload_b64": "",
+                "payload_json": json.dumps({
+                    "app_id": app["app_id"],
+                    "commit_sha": commit_sha,
+                    "branch": branch or app.get("git_branch", "main"),
+                    "event_type": event_type,
+                    "pr_number": (payload.get("pull_request") or {}).get("number"),
+                }),
+            })
+            triggered.append({"task_id": tid, "app_id": app["app_id"], "org_id": app["org_id"], "branch": branch})
+        return triggered
+
+    @classmethod
+    def provision_managed_service(
+        cls,
+        org_id: str,
+        project_id: str,
+        env_id: str,
+        template_type: str,
+        name: str,
+        launch_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
         tpl = SERVICE_TEMPLATES.get(template_type.lower())
         if not tpl:
             raise ValueError(f"Unsupported service template '{template_type}'; supported: {list(SERVICE_TEMPLATES.keys())}")
@@ -245,6 +399,17 @@ class HostingPlatform:
         uri = f"{tpl['scheme']}://openmodal:{pwd}@{internal_host}:{tpl['port']}/{name}"
         enc_uri = encrypt_secret_payload({"uri": uri, "password": pwd})
         now = time.time()
+
+        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        if launch_runner is not None:
+            ok = bool(launch_runner({"service_id": sid, "image": tpl["image"], "port": tpl["port"], "name": name}))
+            status = "RUNNING" if ok else "FAILED"
+        elif runtime_mode == "docker":
+            ok = cls._run_docker_container(f"openmodal-svc-{sid}", tpl["image"], int(tpl["port"]))
+            status = "RUNNING" if ok else "FAILED"
+        else:
+            status = "PENDING_PROVISION"
+
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
@@ -252,9 +417,9 @@ class HostingPlatform:
                     service_id, org_id, project_id, env_id, template_type, name, image,
                     status, connection_uri_enc, port, internal_host, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (sid, org_id, project_id, env_id, template_type.lower(), name, tpl["image"], enc_uri, tpl["port"], internal_host, now),
+                (sid, org_id, project_id, env_id, template_type.lower(), name, tpl["image"], status, enc_uri, tpl["port"], internal_host, now),
             )
         return {
             "service_id": sid,
@@ -264,7 +429,7 @@ class HostingPlatform:
             "image": tpl["image"],
             "port": tpl["port"],
             "internal_host": internal_host,
-            "status": "RUNNING",
+            "status": status,
         }
 
     @staticmethod

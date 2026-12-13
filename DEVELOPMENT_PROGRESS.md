@@ -56,10 +56,11 @@
 
 ## Phase 5 — Coolify-Class Application Hosting
 - [x] Persistent deployment control plane (`projects`, `environments`, `hosted_apps`, `app_deployments`, `app_volumes`, `managed_services`, `webhook_deliveries`) ([control_plane/migrations.py](control_plane/migrations.py), [control_plane/hosting.py](control_plane/hosting.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
-- [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication)
-- [x] Immutable image-digest deployments, health-aware rollout preservation, and exact image-digest rollback
-- [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with encrypted credentials & persistent app volumes
+- [x] Signed, replay-resistant GitHub webhooks (`X-Hub-Signature-256` + `X-GitHub-Delivery` deduplication) triggering durable deployment tasks (`trigger_webhook_deployments`)
+- [x] Immutable OCI image-digest deployments (fail-closed `resolve_oci_image_digest`, no synthetic hashes), container runner + healthcheck gating, and exact image-digest rollback redeployment (fixed `/rollback` route)
+- [x] Managed database & marketplace service templates (`postgres`, `redis`, `mysql`, `mongodb`, `qdrant`, `minio`) with `PENDING_PROVISION` until container launch succeeds (`RUNNING`)
 - [x] BuildKit / Docker Compose / Buildpacks build runner (`control_plane/build_runner.py`) ([control_plane/build_runner.py](control_plane/build_runner.py))
+- [ ] Live Docker/BuildKit + OCI registry end-to-end hosting test on Linux host
 
 ## Phase 6 — Networking and Trusted HTTPS
 - [x] Managed Caddyfile & Traefik v3 dynamic gateway config generation with HTTP->HTTPS, SSE/WS streaming (`flush_interval -1`), and health checks ([control_plane/networking.py](control_plane/networking.py), [control_plane/routes/hosting.py](control_plane/routes/hosting.py))
@@ -77,11 +78,13 @@
 
 ## Phase 9 — AI Agent Execution Platform
 - [x] Persistent agent workspaces (`agent_workspaces`), state checkpoints, pause/resume, and human approval gates (`approval_gates`, `/v1/agents/*`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
-- [x] Strict TypeScript SDK (`sdk-ts/src/index.ts`, `sdk-ts/tsconfig.json`)
-- [x] Temporal workflow adapter (`TemporalWorkflowAdapter`) & isolated headless browser automation spec/SSRF guard (`BrowserSandboxRunner`, `/v1/agents/browser/session`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
+- [x] Strict TypeScript SDK (`sdk-ts/src/index.ts`, `sdk-ts/tsconfig.json`, `sdk-ts/package.json` emitting JS + `.d.ts`)
+- [x] Temporal workflow adapter config & isolated headless browser SSRF guard/session spec (`TemporalWorkflowAdapter`, `BrowserSandboxRunner`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
+- [ ] Live Temporal server worker execution & live Chromium/Playwright browser session launch in sandbox
 
 ## Phase 10 — Modern Frontend & Developer Experience
-- [x] Standalone React + TypeScript SPA dashboard with light/dark themes, responsive layout, worker/task/hosting/billing tabs, and interactive API playground ([dashboard-ui/src/App.tsx](dashboard-ui/src/App.tsx))
+- [x] Standalone React + TypeScript SPA dashboard with entry points (`dashboard-ui/index.html`, `dashboard-ui/src/main.tsx`, `dashboard-ui/vite.config.ts`, `dashboard-ui/src/App.tsx`)
+- [ ] Browser E2E UI tests & npm lockfile verification in CI (`ts-and-ui` job added in `.github/workflows/ci.yml`)
 - [x] TypeScript SDK (`@openmodal/sdk`) ([sdk-ts/src/index.ts](sdk-ts/src/index.ts))
 - [x] One-command installer ([install.sh](install.sh)) and production PostgreSQL Docker Compose template ([deploy/docker-compose.postgres.yml](deploy/docker-compose.postgres.yml))
 
@@ -91,14 +94,14 @@
 
 ## Phase 12 — Enterprise Billing and Governance
 - [x] Exact integer cent accounting, atomic wallet deductions, and idempotent top-ups ([control_plane/database.py](control_plane/database.py))
-- [x] Stripe refund & chargeback reconciliation (`reconcile_refund_or_chargeback`, `POST /v1/billing/reconcile`) and CSV/JSON usage export (`GET /v1/billing/export`) ([control_plane/routes/billing.py](control_plane/routes/billing.py))
+- [x] Stripe webhook reconciliation (`POST /v1/billing/webhook/stripe` with HMAC-SHA256, server-side org binding, USD/paid validation, idempotent wallet credit, refund/chargeback reconciliation) & CSV/JSON usage export (`GET /v1/billing/export`) ([control_plane/routes/billing.py](control_plane/routes/billing.py))
 - [x] Per-organization monthly budgets (`POST/GET /v1/billing/budget`) and per-project cost allocation (`GET /v1/billing/cost-allocation`) ([control_plane/database.py](control_plane/database.py), [control_plane/routes/billing.py](control_plane/routes/billing.py))
 
 ## Phase 13 — Software Engineering Excellence
 - [x] Ruff configuration (`pyproject.toml`, passing with 0 errors across core/new `control_plane/` modules), pre-commit config (`.pre-commit-config.yaml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
 - [x] 1,000-task concurrent PostgreSQL throughput test (`12` worker threads, `tests/test_phase10_to_14_complete.py`)
 - [x] Measured coverage: `90%` across 12 core/new `control_plane/` modules (`1734` stmts, `171` miss; full suite `119` tests OK, `9` env-gated skips)
-- [x] Trivy filesystem vuln/secret/misconfig scan, CycloneDX SBOM generation, Cosign keyless signing on tags, and `coverage report --fail-under=90` gate in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+- [x] Trivy filesystem vuln/secret/misconfig scan (`exit-code: "1"` on CRITICAL), CycloneDX SBOM generation, Cosign keyless signing on tags, Python 3.10+3.11 CI matrix, and `coverage report --fail-under=90` gate in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
 - [ ] 1,000-worker soak tests
 
 ## Phase 14 — Release Qualification
