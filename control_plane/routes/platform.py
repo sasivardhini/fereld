@@ -17,6 +17,12 @@ from ..observability import export_diagnostic_bundle
 router = APIRouter(tags=["platform"])
 
 
+def _require_platform_operator(auth: dict) -> None:
+    """Global provider resources are not tenant-scoped yet; restrict to root."""
+    if auth.get("is_root_admin") is not True:
+        raise HTTPException(status_code=403, detail="Requires platform root administrator")
+
+
 class WorkspaceCreateReq(BaseModel):
     sandbox_id: Optional[str] = None
     ttl_seconds: float = 3600.0
@@ -191,6 +197,7 @@ async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
 async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("member"))):
     try:
         if payload.get("use_temporal") or payload.get("require_temporal"):
+            _require_platform_operator(auth)
             return await TemporalWorkflowAdapter.execute_workflow(
                 org_id=auth["org_id"],
                 workflow_name=payload["workflow_name"],
@@ -223,6 +230,7 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
 
 @router.get("/v1/workflows/temporal/{workflow_id}")
 async def get_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("read_only"))):
+    _require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.get_workflow_status(workflow_id, namespace=namespace)
     except RuntimeError as exc:
@@ -231,6 +239,7 @@ async def get_temporal_workflow(workflow_id: str, namespace: str = "default", au
 
 @router.post("/v1/workflows/temporal/{workflow_id}/cancel")
 async def cancel_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("member"))):
+    _require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.cancel_workflow(workflow_id, namespace=namespace)
     except RuntimeError as exc:
@@ -248,6 +257,7 @@ class SkyPilotLaunchReq(BaseModel):
 
 @router.post("/v1/gpu/skypilot/launch")
 async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_role("admin"))):
+    _require_platform_operator(auth)
     from ..gpu_manager import launch_skypilot_cluster
 
     try:
@@ -269,6 +279,7 @@ async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(requi
 
 @router.get("/v1/gpu/skypilot/{cluster_name}/status")
 async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("read_only"))):
+    _require_platform_operator(auth)
     from ..gpu_manager import get_skypilot_cluster_status
 
     try:
@@ -279,6 +290,7 @@ async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_ro
 
 @router.post("/v1/gpu/skypilot/{cluster_name}/terminate")
 async def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require_role("admin"))):
+    _require_platform_operator(auth)
     from ..gpu_manager import terminate_skypilot_cluster
 
     try:
