@@ -31,12 +31,20 @@ from .db_backend import db_transaction, get_db
 from .security import decrypt_secret_payload, encrypt_secret_payload
 
 SERVICE_TEMPLATES: Dict[str, Dict[str, Any]] = {
-    "postgres": {"image": "postgres:17-alpine", "port": 5432, "scheme": "postgresql"},
-    "redis": {"image": "redis:7-alpine", "port": 6379, "scheme": "redis"},
-    "mysql": {"image": "mysql:8.4", "port": 3306, "scheme": "mysql"},
-    "mongodb": {"image": "mongo:8.0", "port": 27017, "scheme": "mongodb"},
-    "qdrant": {"image": "qdrant/qdrant:latest", "port": 6333, "scheme": "http"},
-    "minio": {"image": "minio/minio:latest", "port": 9000, "scheme": "http"},
+    "postgres": {"image": "postgres:17-alpine", "port": 5432, "scheme": "postgresql", "category": "database", "description": "Managed PostgreSQL 17 relational database"},
+    "redis": {"image": "redis:7-alpine", "port": 6379, "scheme": "redis", "category": "database", "description": "Managed Redis 7 in-memory cache and broker"},
+    "mysql": {"image": "mysql:8.4", "port": 3306, "scheme": "mysql", "category": "database", "description": "Managed MySQL 8.4 relational database"},
+    "mongodb": {"image": "mongo:8.0", "port": 27017, "scheme": "mongodb", "category": "database", "description": "Managed MongoDB 8.0 document database"},
+    "qdrant": {"image": "qdrant/qdrant:v1.12.6", "port": 6333, "scheme": "http", "category": "vector-db", "description": "Qdrant vector search database for RAG"},
+    "minio": {"image": "minio/minio:RELEASE.2025-01-20T14-49-07Z", "port": 9000, "scheme": "http", "category": "storage", "description": "S3-compatible object storage"},
+    "ollama": {"image": "ollama/ollama:0.5.7", "port": 11434, "scheme": "http", "category": "inference", "description": "Private local LLM serving with Ollama"},
+    "open-webui": {"image": "ghcr.io/open-webui/open-webui:v0.5.10", "port": 8080, "scheme": "http", "category": "ai-ui", "description": "Self-hosted AI chat interface"},
+    "vllm": {"image": "vllm/vllm-openai:v0.7.2", "port": 8000, "scheme": "http", "category": "inference", "description": "High-throughput OpenAI-compatible vLLM server"},
+    "comfyui": {"image": "yanwk/comfyui-boot:cu124-slim", "port": 8188, "scheme": "http", "category": "media", "description": "Node-based image generation workflows"},
+    "n8n": {"image": "n8nio/n8n:1.76.1", "port": 5678, "scheme": "http", "category": "automation", "description": "AI workflow and webhook automation"},
+    "dify": {"image": "langgenius/dify-web:0.15.3", "port": 3000, "scheme": "http", "category": "agent-builder", "description": "LLM application and RAG workflow builder"},
+    "flowise": {"image": "flowiseai/flowise:2.2.3", "port": 3000, "scheme": "http", "category": "agent-builder", "description": "Visual AI agent flow builder"},
+    "langfuse": {"image": "langfuse/langfuse:2.95.2", "port": 3000, "scheme": "http", "category": "observability", "description": "LLM tracing, evaluation, and prompt analytics"},
 }
 
 
