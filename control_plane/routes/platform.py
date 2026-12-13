@@ -48,9 +48,14 @@ class CloudPlanReq(BaseModel):
 
 
 @router.get("/v1/gpus")
-async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(require_role("admin"))):
-    require_platform_operator(auth)
-    return {"devices": GPUInventoryManager.list_devices(worker_id=worker_id)}
+async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(require_role("read_only"))):
+    if worker_id is not None:
+        require_platform_operator(auth)
+    devices = GPUInventoryManager.list_devices(worker_id=worker_id)
+    if auth.get("is_root_admin") is not True:
+        fields = ("name", "vram_total_mb", "mig_profile")
+        devices = [{field: device[field] for field in fields} for device in devices]
+    return {"devices": devices}
 
 
 @router.post("/v1/cloud/plan")

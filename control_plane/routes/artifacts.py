@@ -1,7 +1,7 @@
 import os
 import re
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import FileResponse
@@ -33,7 +33,10 @@ class ArtifactRegisterRequest(BaseModel):
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
     org_id = auth["org_id"]
-    for entry in req.manifest.values():
+    for filename, entry in req.manifest.items():
+        path = PurePosixPath(filename)
+        if not path.parts or path.is_absolute() or ".." in path.parts or '\\' in filename:
+            raise HTTPException(status_code=400, detail="Artifact paths must be relative POSIX paths")
         if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
             raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
         sha = _validate_sha256(entry["sha256"])
@@ -63,7 +66,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
     data = await request.body()
-    
+
     # Check deduplication
     existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
     if existing and os.path.exists(blob_path):
