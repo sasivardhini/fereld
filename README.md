@@ -8,13 +8,12 @@ Deploy full-stack web apps, execute Python CPU/GPU workloads, serve private LLMs
 
 ---
 
-## 30-Second Quickstart
+## Local quickstart
 
 ```bash
 git clone https://github.com/sasivardhini/openmodal.git && cd openmodal
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r control_plane/requirements.txt -r agent/requirements.txt
-pip install -e sdk/
+./install.sh
+source .venv/bin/activate
 ./openmodal_up.sh
 ```
 
@@ -32,6 +31,8 @@ def square(x: int) -> int:
 with app.run():
     print(square.remote(12))
 ```
+
+Run `./openmodal_down.sh` to stop the local control plane and worker.
 
 For production PostgreSQL + Docker Compose setup, see [docs/DEPLOYMENT_PROFILES.md](docs/DEPLOYMENT_PROFILES.md) and [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md).
 

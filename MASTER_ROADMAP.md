@@ -1,5 +1,8 @@
 # OpenModal Master Roadmap (22-Phase Qualification Tracker)
 
+
+For current pass/fail evidence, exact revisions, and blockers, see the [release qualification checklist](docs/RELEASE_QUALIFICATION.md). The phase table below describes historical implementation progress.
+
 Status legend:
 - `INTEGRATION_VERIFIED` — Implemented and verified against live local PostgreSQL / Docker / HTTP / Playwright tests.
 - `IMPLEMENTED` — Code and unit tests exist; live external runtime/hardware qualification pending.

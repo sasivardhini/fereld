@@ -1,6 +1,7 @@
 {
-  "commit": "54ff9e6",
-  "timestamp_utc": "2026-12-13T11:23:04Z",
+  "commit": "f1099dd01c93afd9e5f6511b0a843af52e170860",
+  "dirty_worktree": false,
+  "timestamp_utc": "2026-12-13T16:40:14Z",
   "hardware": {
     "system": "Darwin",
     "release": "27.2.0",
@@ -13,20 +14,20 @@
     "concurrent_api_submission": {
       "requests": 100,
       "concurrency": 8,
-      "p50_ms": 57.93,
-      "p95_ms": 164.58,
-      "p99_ms": 166.43,
-      "throughput_rps": 120.8
+      "p50_ms": 25.23,
+      "p95_ms": 49.08,
+      "p99_ms": 57.17,
+      "throughput_rps": 289.1
     },
     "docker_compute_task": {
       "image": "python:3.10-slim",
-      "cold_ms": 2085.86,
-      "warm_ms": 83.27
+      "cold_ms": 536.21,
+      "warm_ms": 80.16
     },
     "ha_scheduler_takeover": {
-      "duration_s": 1.754,
-      "from_holder": "cp-Unknown_-71403",
-      "to_holder": "cp-Unknown_-71404",
+      "duration_s": 2.363,
+      "from_holder": "cp-Unknown_-21698",
+      "to_holder": "cp-Unknown_-21697",
       "from_fence": 1,
       "to_fence": 2
     }
