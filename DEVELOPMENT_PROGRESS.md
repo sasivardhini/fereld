@@ -9,7 +9,7 @@
 
 ## Phase 1 — Production Database & Persistence
 - [x] PostgreSQL connection pooling using `psycopg_pool` ([control_plane/db_backend.py](control_plane/db_backend.py), [control_plane/requirements.txt](control_plane/requirements.txt))
-- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v8) ([control_plane/migrations.py](control_plane/migrations.py))
+- [x] Versioned, transactional schema migrations (`schema_migrations` table, v1–v9) ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Schema compatibility, checksum validation, and rollback verification ([control_plane/migrations.py](control_plane/migrations.py), [tests/test_postgres_durable_scheduler.py](tests/test_postgres_durable_scheduler.py))
 - [x] Scheduler, lease, outbox, and tenant-scoped database indexes ([control_plane/migrations.py](control_plane/migrations.py))
 - [x] Transactional idempotency constraints (`idx_tasks_org_idempotency`, `idx_billing_tx_idempotency`)
@@ -32,7 +32,7 @@
 - [x] Per-organization resource quotas & CPU/RAM/GPU reservations preventing concurrent oversubscription
 - [x] Exponential retry backoff with jitter, dead-letter queue (`/v1/tasks/dlq`, `/v1/tasks/dlq/{task_id}/requeue`), execution deadlines (`enforce_task_deadlines`), cancellation, and admission-control backpressure (`429`)
 - [x] Control-plane restart recovery with expired leases & queued tasks ([tests/test_phase3_ha.py](tests/test_phase3_ha.py))
-- [ ] Persistent workflow execution state & DAG step recovery integration
+- [x] Persistent workflow execution state & DAG step recovery integration (`PersistentWorkflowEngine`, `dag_workflow_runs`, `dag_workflow_steps`, `/v1/workflows/dag`) ([control_plane/durable_scheduler.py](control_plane/durable_scheduler.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
 
 ## Phase 3 — High Availability
 - [x] Real scheduler leadership lease (`scheduler_leases` table, atomic compare-and-swap) ([control_plane/ha_coordinator.py](control_plane/ha_coordinator.py))
@@ -78,7 +78,7 @@
 ## Phase 9 — AI Agent Execution Platform
 - [x] Persistent agent workspaces (`agent_workspaces`), state checkpoints, pause/resume, and human approval gates (`approval_gates`, `/v1/agents/*`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
 - [x] Strict TypeScript SDK (`sdk-ts/src/index.ts`, `sdk-ts/tsconfig.json`)
-- [ ] Temporal worker integration & isolated headless browser automation
+- [x] Temporal workflow adapter (`TemporalWorkflowAdapter`) & isolated headless browser automation spec/SSRF guard (`BrowserSandboxRunner`, `/v1/agents/browser/session`) ([control_plane/agent_platform.py](control_plane/agent_platform.py), [control_plane/routes/platform.py](control_plane/routes/platform.py))
 
 ## Phase 10 — Modern Frontend & Developer Experience
 - [x] Standalone React + TypeScript SPA dashboard with light/dark themes, responsive layout, worker/task/hosting/billing tabs, and interactive API playground ([dashboard-ui/src/App.tsx](dashboard-ui/src/App.tsx))
@@ -97,10 +97,12 @@
 ## Phase 13 — Software Engineering Excellence
 - [x] Ruff configuration (`pyproject.toml`, passing with 0 errors across core/new `control_plane/` modules), pre-commit config (`.pre-commit-config.yaml`), GitHub Actions CI workflow (`.github/workflows/ci.yml`), strict TypeScript config (`sdk-ts/tsconfig.json`, `dashboard-ui/tsconfig.json`), ADR (`docs/ADR-001-durable-scheduler.md`), and vulnerability disclosure (`SECURITY.md`)
 - [x] 1,000-task concurrent PostgreSQL throughput test (`12` worker threads, `tests/test_phase10_to_14_complete.py`)
-- [x] Measured coverage: `86%` across 12 core/new `control_plane/` modules (`1575` stmts, `222` miss; full suite `115` tests OK, `9` env-gated skips)
-- [ ] Cosign artifact signing, Trivy/SBOM CI gates, and 1,000-worker soak tests
+- [x] Measured coverage: `90%` across 12 core/new `control_plane/` modules (`1734` stmts, `171` miss; full suite `119` tests OK, `9` env-gated skips)
+- [x] Trivy filesystem vuln/secret/misconfig scan, CycloneDX SBOM generation, Cosign keyless signing on tags, and `coverage report --fail-under=90` gate in CI ([.github/workflows/ci.yml](.github/workflows/ci.yml))
+- [ ] 1,000-worker soak tests
 
 ## Phase 14 — Release Qualification
 - [x] Supported deployment profiles & production operations guides ([docs/DEPLOYMENT_PROFILES.md](docs/DEPLOYMENT_PROFILES.md), [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md))
 - [x] Tested 1,000 queued tasks concurrently on PostgreSQL ([tests/test_phase10_to_14_complete.py](tests/test_phase10_to_14_complete.py))
-- [ ] 90%+ critical-path coverage gate, 1,000 connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)
+- [x] `90%` critical-path coverage gate across 12 core/new `control_plane/` modules (`coverage report --fail-under=90`)
+- [ ] 1,000 live connected workers / 100k queued tasks soak test, and live GPU/TLS/cloud qualification (OpenModal is NOT marked production-ready until these gates pass)

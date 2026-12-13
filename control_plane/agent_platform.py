@@ -180,3 +180,78 @@ class AgentPlatform:
                 raise ValueError("Pending approval gate not found")
             cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gate_id,))
             return dict(cur.fetchone())
+
+
+class TemporalWorkflowAdapter:
+    """
+    Optional Temporal workflow bridge (`temporalio`) with local PersistentWorkflowEngine fallback.
+    """
+
+    @staticmethod
+    def is_temporal_available() -> bool:
+        try:
+            import temporalio  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    @classmethod
+    def build_worker_config(cls, task_queue: str, namespace: str = "default", address: str = "127.0.0.1:7233") -> Dict[str, Any]:
+        if not task_queue or not task_queue.strip():
+            raise ValueError("task_queue is required")
+        return {
+            "backend": "temporal" if cls.is_temporal_available() else "persistent_local_dag",
+            "temporalio_installed": cls.is_temporal_available(),
+            "address": address,
+            "namespace": namespace,
+            "task_queue": task_queue.strip(),
+        }
+
+
+class BrowserSandboxRunner:
+    """
+    Isolated headless browser automation session builder with SSRF & scheme guards.
+    """
+
+    @staticmethod
+    def validate_target_url(url: str) -> str:
+        from urllib.parse import urlparse
+        import ipaddress
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"Unsupported browser URL: {url}")
+        host = parsed.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local") or host.endswith(".internal"):
+            raise ValueError(f"Blocked internal browser target: {host}")
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise ValueError(f"Blocked non-public IP for browser sandbox: {host}")
+        except ValueError as exc:
+            if "Blocked" in str(exc):
+                raise
+        return url
+
+    @classmethod
+    def create_session_spec(
+        cls,
+        org_id: str,
+        workspace_id: str,
+        target_url: str,
+        runtime: str = "gvisor",
+        timeout_seconds: int = 120,
+    ) -> Dict[str, Any]:
+        safe_url = cls.validate_target_url(target_url)
+        if runtime not in ("gvisor", "kata", "firecracker"):
+            raise ValueError(f"Browser sandbox requires isolated runtime, got '{runtime}'")
+        return {
+            "session_id": f"brw_{uuid.uuid4().hex[:12]}",
+            "org_id": org_id or "default-org",
+            "workspace_id": workspace_id,
+            "target_url": safe_url,
+            "runtime": runtime,
+            "network_egress": "controlled-https-only",
+            "headless": True,
+            "timeout_seconds": max(5, min(int(timeout_seconds), 900)),
+            "chromium_flags": ["--no-sandbox", "--disable-dev-shm-usage", "--headless=new"],
+        }

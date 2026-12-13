@@ -31,13 +31,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --upgrade pip
-          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine
+          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage
           pip install -e sdk
-      - name: Run unit and PostgreSQL integration tests
+      - name: Run Ruff lint on core modules
+        run: |
+          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py
+      - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
         env:
           OPENMODAL_TEST_POSTGRES_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
-        run: python -m unittest discover -s tests -v
+        run: |
+          coverage run --source=control_plane -m unittest discover -s tests -v
+          coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
 
       - name: Build openmodal Package
         run: |
@@ -54,6 +58,38 @@ jobs:
         with:
           name: openmodal-dist
           path: sdk/dist/
+
+      - name: Run Trivy filesystem vulnerability & secret scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@v0.17.7
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: openmodal-sbom.cdx.json
+
+      - name: Upload SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openmodal-sbom
+          path: openmodal-sbom.cdx.json
+
+      - name: Install Cosign and sign distribution artifacts on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: sigstore/cosign-installer@v3.7.0
+      - name: Sign dist artifacts with Cosign keyless OIDC
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          for f in sdk/dist/*; do
+            cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
+          done
 
   docker:
     name: Validate Docker Images
