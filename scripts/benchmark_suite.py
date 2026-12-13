@@ -121,43 +121,49 @@ def main() -> None:
                 f"p50={p50:.2f}ms p95={p95:.2f}ms p99={p99:.2f}ms throughput={100.0 / total_s:.1f} req/s"
             )
 
-            # 2. Automatic multi-node HA leadership takeover benchmark under PostgreSQL/shared DB
-            sys.path.insert(0, str(repo_root))
-            from control_plane import config as cp_config
-            from control_plane.ha_coordinator import HACoordinator
+            # 2. Automatic multi-node HA leadership takeover benchmark using the REAL production `scheduler_leader` lease
+            def _get_ha_status(port: int) -> dict:
+                req_ha = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/cluster/ha/status",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+                with opener.open(req_ha, timeout=5) as r:
+                    return json.loads(r.read().decode("utf-8"))
 
-            cp_config.DATABASE_URL = pg_url
-            if not pg_url:
-                cp_config.DB_PATH = Path(tmpdir) / "bench.db"
+            leader_wait_deadline = time.monotonic() + 10.0
+            ha1 = {}
+            while time.monotonic() < leader_wait_deadline:
+                ha1 = _get_ha_status(p1)
+                if (ha1.get("scheduler_lease") or {}).get("holder_id"):
+                    break
+                time.sleep(0.1)
+            lead1 = ha1.get("scheduler_lease") or {}
+            holder1 = lead1.get("holder_id")
+            tok1 = int(lead1.get("fencing_token") or 0)
+            assert holder1, f"Expected active scheduler_leader holder on cp1, got {ha1}"
 
-            lease_name = f"bench-leader-{uuid.uuid4().hex[:8]}"
-            l1 = HACoordinator.try_acquire_or_renew_lease(lease_name, "bench-node-1", ttl_seconds=1.0)
-            assert l1["is_leader"] is True
-            tok1 = int(l1["fencing_token"])
+            # Pick whichever control plane currently holds leadership and terminate it under active load
+            cp1_node = ha1.get("current_node_id")
+            victim_proc, survivor_proc, survivor_port = (cp1, cp2, p2) if holder1 == cp1_node else (cp2, cp1, p1)
 
             t_take0 = time.perf_counter()
-            cp1.terminate()
-            cp1.wait(timeout=10)
-            takeover_deadline = time.monotonic() + 15.0
+            victim_proc.terminate()
+            victim_proc.wait(timeout=10)
+            takeover_deadline = time.monotonic() + 25.0
             tok2 = tok1
+            holder2 = holder1
             while time.monotonic() < takeover_deadline:
-                l2 = HACoordinator.try_acquire_or_renew_lease(lease_name, "bench-node-2", ttl_seconds=5.0)
-                if l2["is_leader"]:
-                    tok2 = int(l2["fencing_token"])
+                ha_surv = _get_ha_status(survivor_port)
+                lead2 = ha_surv.get("scheduler_lease") or {}
+                if lead2.get("holder_id") and lead2.get("holder_id") != holder1 and int(lead2.get("fencing_token") or 0) > tok1:
+                    holder2 = lead2["holder_id"]
+                    tok2 = int(lead2["fencing_token"])
                     break
-                time.sleep(0.05)
+                time.sleep(0.1)
             else:
-                raise RuntimeError("Automatic HA leadership takeover did not complete within 15s")
+                raise RuntimeError("Automatic production scheduler_leader takeover did not complete within 25s")
             takeover_s = time.perf_counter() - t_take0
-            assert tok2 > tok1
-            # Verify cp2 HTTP API remains healthy throughout takeover
-            req_ha = urllib.request.Request(
-                f"http://127.0.0.1:{p2}/v1/cluster/ha/status",
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
-            with opener.open(req_ha, timeout=5) as r:
-                assert r.status == 200
-            print(f"Automatic Multi-Node HA Leadership Takeover: {takeover_s:.3f}s (fence {tok1}->{tok2}, target < 30.0s)")
+            print(f"Automatic Production scheduler_leader Takeover: {takeover_s:.3f}s ({holder1} fence={tok1} -> {holder2} fence={tok2}, target < 30.0s)")
         finally:
             for proc in (cp1, cp2):
                 if proc.poll() is None:

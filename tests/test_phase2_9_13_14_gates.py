@@ -1597,6 +1597,70 @@ class Phase291314GateTests(unittest.TestCase):
                 if proc.stdout:
                     proc.stdout.close()
 
+    def test_live_postgres_backup_and_disaster_recovery(self):
+        import shutil
+        import subprocess
+        import tempfile
+        import uuid
+        from urllib.parse import urlparse, urlunparse
+
+        pg_url = (
+            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
+            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
+            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
+            or ""
+        ).strip()
+        if not pg_url.startswith("postgres"):
+            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            self.skipTest("PostgreSQL URL not configured")
+        if not shutil.which("pg_dump") or not shutil.which("psql"):
+            self.skipTest("pg_dump / psql CLI not installed")
+
+        import psycopg
+        parsed = urlparse(pg_url)
+        admin_url = urlunparse(parsed._replace(path="/postgres"))
+        dr_db = f"openmodal_dr_{uuid.uuid4().hex[:10]}"
+        dr_url = urlunparse(parsed._replace(path=f"/{dr_db}"))
+
+        with psycopg.connect(admin_url, autocommit=True) as conn:
+            conn.execute(f"CREATE DATABASE {dr_db}")
+        try:
+            with patch.object(config, "DATABASE_URL", dr_url):
+                from control_plane.database import Database, init_db
+                init_db()
+                org_id = Database.create_organization("dr-org")["org_id"]
+                key_tok = Database.create_api_key("dr-key", org_id=org_id, role="member")["token"]
+                Database.topup_wallet(org_id, 25.0)
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                dump_file = os.path.join(tmpdir, "dr_backup.sql")
+                subprocess.run(
+                    ["pg_dump", "--no-owner", "--no-privileges", "-f", dump_file, dr_url],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                with psycopg.connect(admin_url, autocommit=True) as conn:
+                    conn.execute(f"DROP DATABASE {dr_db} WITH (FORCE)")
+                    conn.execute(f"CREATE DATABASE {dr_db}")
+                subprocess.run(
+                    ["psql", "-v", "ON_ERROR_STOP=1", "-f", dump_file, dr_url],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+
+            with patch.object(config, "DATABASE_URL", dr_url):
+                from control_plane.database import Database
+                self.assertEqual(Database.validate_token(key_tok)["org_id"], org_id)
+                self.assertEqual(Database.get_wallet(org_id)["balance_usd"], 25.0)
+        finally:
+            with psycopg.connect(admin_url, autocommit=True) as conn:
+                conn.execute(f"DROP DATABASE IF EXISTS {dr_db} WITH (FORCE)")
+
 
 if __name__ == "__main__":
     unittest.main()
