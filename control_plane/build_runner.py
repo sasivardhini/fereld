@@ -51,6 +51,26 @@ def _terminate_process_group(proc: subprocess.Popen[str]) -> None:
         proc.wait(timeout=2.0)
 
 
+def _drain_stream(stream: Any, chunks: List[str], max_chars: int = 65536) -> None:
+    if stream is None:
+        return
+    try:
+        while True:
+            chunk = stream.read(4096)
+            if not chunk or not isinstance(chunk, str):
+                break
+            chunks.append(chunk)
+            # Keep bounded tail in memory while draining full pipe to prevent deadlock
+            if sum(len(c) for c in chunks) > max_chars:
+                joined = "".join(chunks)[-max_chars:]
+                chunks[:] = [joined]
+    finally:
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+
 def run_build_if_available(
     *,
     repo_dir: str,
@@ -80,15 +100,24 @@ def run_build_if_available(
         text=True,
         start_new_session=True,
     )
+    out_chunks: List[str] = []
+    err_chunks: List[str] = []
+    t_out = threading.Thread(target=_drain_stream, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain_stream, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
     deadline = time.monotonic() + max(1.0, float(timeout_seconds))
     while proc.poll() is None:
         if cancel_event is not None and cancel_event.is_set():
             _terminate_process_group(proc)
+            t_out.join(timeout=1.0)
+            t_err.join(timeout=1.0)
             return {
                 "status": "CANCELLED",
                 "returncode": -signal.SIGTERM,
                 "command": cmd,
-                "stdout": "",
+                "stdout": "".join(out_chunks)[-4000:],
                 "stderr": "Build cancelled by graceful shutdown",
             }
         if fencing_check is not None:
@@ -96,23 +125,28 @@ def run_build_if_available(
                 fencing_check()
             except Exception:
                 _terminate_process_group(proc)
+                t_out.join(timeout=1.0)
+                t_err.join(timeout=1.0)
                 raise
         if time.monotonic() >= deadline:
             _terminate_process_group(proc)
+            t_out.join(timeout=1.0)
+            t_err.join(timeout=1.0)
             return {
                 "status": "FAILED",
                 "returncode": -1,
                 "command": cmd,
-                "stdout": "",
+                "stdout": "".join(out_chunks)[-4000:],
                 "stderr": f"Build timed out after {timeout_seconds}s",
             }
-        time.sleep(0.1)
+        time.sleep(0.05)
 
-    stdout, stderr = proc.communicate()
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=2.0)
     return {
         "status": "SUCCEEDED" if proc.returncode == 0 else "FAILED",
         "returncode": proc.returncode,
         "command": cmd,
-        "stdout": (stdout or "")[-4000:],
-        "stderr": (stderr or "")[-4000:],
+        "stdout": "".join(out_chunks)[-4000:],
+        "stderr": "".join(err_chunks)[-4000:],
     }

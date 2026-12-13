@@ -119,7 +119,8 @@ class Phase291314GateTests(unittest.TestCase):
         fake_proc = MagicMock()
         fake_proc.poll.return_value = 0
         fake_proc.returncode = 0
-        fake_proc.communicate.return_value = ("built ok", "")
+        fake_proc.stdout.read.side_effect = ["built ok", ""]
+        fake_proc.stderr.read.return_value = ""
         with patch("control_plane.build_runner.shutil.which", return_value="/usr/bin/docker"), patch(
             "control_plane.build_runner.subprocess.Popen",
             return_value=fake_proc,
@@ -1114,6 +1115,19 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("--read-only", run_cmd)
         self.assertIn("--user=65534:65534", run_cmd)
 
+        # 3b. Network-level egress enforcement: fail closed when required without egress network/proxy, and pass --network=none
+        with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]), patch(
+            "shutil.which", return_value="/usr/bin/docker"
+        ), patch("subprocess.run", side_effect=_fake_run):
+            with patch.dict(os.environ, {"OPENMODAL_REQUIRE_ENFORCED_EGRESS": "1"}, clear=False):
+                os.environ.pop("OPENMODAL_BROWSER_EGRESS_NETWORK", None)
+                os.environ.pop("OPENMODAL_BROWSER_EGRESS_PROXY", None)
+                with self.assertRaisesRegex(RuntimeError, "network-level egress policy required"):
+                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
+            captured_cmds.clear()
+            BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor", network_mode="none")
+            self.assertIn("--network=none", captured_cmds[-1])
+
         # 4. Verify generated sandbox script enforces redirect & egress domain restrictions
         script = BrowserSandboxRunner._build_sandbox_browser_script("https://example.com", "body", 5000, ["example.com"])
         self.assertIn("max_redirects=0", script)
@@ -1189,6 +1203,20 @@ class Phase291314GateTests(unittest.TestCase):
             _terminate_process_group(slow_p)
         slow_p.terminate.assert_called_once()
 
+        # Verify verbose >256KB stdout+stderr never deadlocks the build runner
+        with patch(
+            "control_plane.build_runner.build_image_plan",
+            return_value=[
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.write('O'*262144); sys.stderr.write('E'*262144)",
+            ],
+        ):
+            res_verbose = run_build_if_available(repo_dir=".", image_tag="test:verbose", timeout_seconds=10.0)
+        self.assertEqual(res_verbose["status"], "SUCCEEDED")
+        self.assertEqual(len(res_verbose["stdout"]), 4000)
+        self.assertEqual(len(res_verbose["stderr"]), 4000)
+
     def test_browser_runtime_resolver_edge_cases(self):
         import socket
         import subprocess
@@ -1210,6 +1238,13 @@ class Phase291314GateTests(unittest.TestCase):
             "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"kata-runtime":{}}', stderr="")
         ):
             self.assertEqual(BrowserSandboxRunner._resolve_isolated_docker_runtime("kata"), "kata-runtime")
+            # Requesting firecracker MUST NOT fall back to kata-runtime
+            with self.assertRaises(RuntimeError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("firecracker")
+        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"firecracker":{}}', stderr="")
+        ):
+            self.assertEqual(BrowserSandboxRunner._resolve_isolated_docker_runtime("firecracker"), "firecracker")
         with patch("shutil.which", return_value="/usr/bin/docker"), patch(
             "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"runc":{}}', stderr="")
         ):
