@@ -37,6 +37,10 @@ TOOLS: List[Dict[str, Any]] = [
                 "app_id": {"type": "string"},
                 "commit_sha": {"type": "string"},
                 "image_tag": {"type": "string"},
+                "image_digest": {"type": "string"},
+                "branch": {"type": "string"},
+                "is_preview": {"type": "boolean"},
+                "pr_number": {"type": "integer"},
                 "template": {"type": "string"},
                 "gpu_type": {"type": "string"},
             },
@@ -53,6 +57,10 @@ TOOLS: List[Dict[str, Any]] = [
                 "app_id": {"type": "string"},
                 "commit_sha": {"type": "string"},
                 "image_tag": {"type": "string"},
+                "image_digest": {"type": "string"},
+                "branch": {"type": "string"},
+                "is_preview": {"type": "boolean"},
+                "pr_number": {"type": "integer"},
                 "approval_gate_id": {"type": "string"},
                 "approval_token": {"type": "string"},
             },
@@ -149,7 +157,15 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         commit_sha = str(arguments.get("commit_sha") or "HEAD").strip()
         if not app_id or not image_tag:
             raise ValueError("app_id and image_tag must not be empty")
-        action_payload = {"app_id": app_id, "commit_sha": commit_sha, "image_tag": image_tag}
+        action_payload = {
+            "app_id": app_id,
+            "commit_sha": commit_sha,
+            "image_tag": image_tag,
+            "image_digest": arguments.get("image_digest"),
+            "branch": str(arguments.get("branch") or "main"),
+            "is_preview": bool(arguments.get("is_preview", False)),
+            "pr_number": arguments.get("pr_number"),
+        }
         gate = _api_request(
             "POST",
             "/v1/agents/approvals",
@@ -180,6 +196,10 @@ def handle_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             {
                 "commit_sha": str(arguments.get("commit_sha") or "HEAD").strip(),
                 "image_tag": str(arguments["image_tag"]).strip(),
+                "image_digest": arguments.get("image_digest"),
+                "branch": str(arguments.get("branch") or "main"),
+                "is_preview": bool(arguments.get("is_preview", False)),
+                "pr_number": arguments.get("pr_number"),
                 "approval_gate_id": gate_id,
                 "approval_token": approval_token,
             },

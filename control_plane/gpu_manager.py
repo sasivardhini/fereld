@@ -152,3 +152,77 @@ def build_skypilot_task_yaml(
         "run": "openmodal-worker --connect",
     }
     return {"job_id": job_id, "status": "PLANNED_DRY_RUN", "skypilot_spec": spec}
+
+
+def launch_skypilot_cluster(
+    *,
+    provider: str,
+    gpu_type: str,
+    count: int = 1,
+    region: str = "us-east-1",
+    use_spot: bool = True,
+    max_hourly_usd: float = 5.0,
+    estimated_hourly_usd: float = 1.5,
+) -> Dict[str, Any]:
+    """Launches a SkyPilot cluster ONLY when explicitly authorized (`OPENMODAL_ALLOW_CLOUD_PROVISION=1`) and `sky` is installed."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    plan = build_skypilot_task_yaml(
+        provider=provider,
+        gpu_type=gpu_type,
+        count=count,
+        region=region,
+        use_spot=use_spot,
+        max_hourly_usd=max_hourly_usd,
+        estimated_hourly_usd=estimated_hourly_usd,
+    )
+    if os.getenv("OPENMODAL_ALLOW_CLOUD_PROVISION", "").strip() != "1":
+        raise PermissionError("Cloud provisioning disabled: set OPENMODAL_ALLOW_CLOUD_PROVISION=1 to authorize billable SkyPilot launches")
+    sky_bin = shutil.which("sky")
+    if not sky_bin:
+        raise RuntimeError("SkyPilot CLI ('sky') is not installed")
+    cluster_name = plan["skypilot_spec"]["name"]
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tf:
+        tf.write(json.dumps(plan["skypilot_spec"], indent=2))
+        yaml_path = tf.name
+    try:
+        proc = subprocess.run([sky_bin, "launch", "-y", "-c", cluster_name, yaml_path], capture_output=True, text=True, check=False, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(f"SkyPilot launch failed: {proc.stderr.strip()}")
+        return {"job_id": plan["job_id"], "cluster_name": cluster_name, "status": "LAUNCHED"}
+    finally:
+        if os.path.exists(yaml_path):
+            os.unlink(yaml_path)
+
+
+def get_skypilot_cluster_status(cluster_name: str) -> Dict[str, Any]:
+    import shutil
+    import subprocess
+
+    sky_bin = shutil.which("sky")
+    if not sky_bin:
+        raise RuntimeError("SkyPilot CLI ('sky') is not installed")
+    proc = subprocess.run([sky_bin, "status", cluster_name], capture_output=True, text=True, check=False, timeout=30)
+    if proc.returncode != 0:
+        raise RuntimeError(f"SkyPilot status failed: {proc.stderr.strip()}")
+    return {"cluster_name": cluster_name, "raw_status": proc.stdout.strip()}
+
+
+def terminate_skypilot_cluster(cluster_name: str) -> Dict[str, Any]:
+    import os
+    import shutil
+    import subprocess
+
+    if os.getenv("OPENMODAL_ALLOW_CLOUD_PROVISION", "").strip() != "1":
+        raise PermissionError("Cloud provisioning operations disabled: set OPENMODAL_ALLOW_CLOUD_PROVISION=1")
+    sky_bin = shutil.which("sky")
+    if not sky_bin:
+        raise RuntimeError("SkyPilot CLI ('sky') is not installed")
+    proc = subprocess.run([sky_bin, "down", "-y", cluster_name], capture_output=True, text=True, check=False, timeout=120)
+    if proc.returncode != 0:
+        raise RuntimeError(f"SkyPilot termination failed: {proc.stderr.strip()}")
+    return {"cluster_name": cluster_name, "status": "TERMINATED"}

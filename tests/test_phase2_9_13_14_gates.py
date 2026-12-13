@@ -2601,14 +2601,230 @@ class Phase291314GateTests(unittest.TestCase):
             if cmd[0].endswith("nvidia-smi"):
                 return subprocess.CompletedProcess(cmd, 0, stdout="GPU-123, NVIDIA RTX 4090, 24564 MiB, 550.54\n", stderr="")
             if cmd[0].endswith("docker"):
-                return subprocess.CompletedProcess(cmd, 0, stdout="GPU 0: NVIDIA RTX 4090\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="TENSOR_OK 1.23ms (256, 256)\n", stderr="")
             return subprocess.CompletedProcess(cmd, 0, stdout="ec7face\n", stderr="")
 
         with patch("shutil.which", side_effect=_fake_which), patch("subprocess.run", side_effect=_fake_run):
             ok = run_cuda_qualification(execute_docker_gpu=True)
             self.assertEqual(ok["status"], "PASS")
-            self.assertTrue(ok["docker_gpu_passthrough"])
+            self.assertTrue(ok["cuda_tensor_ok"])
             self.assertEqual(ok["gpus"][0]["uuid"], "GPU-123")
+
+    def test_agent_default_approval_expiry_concurrent_replay_and_cross_tenant(self):
+        import asyncio
+        import threading
+        import time
+        from fastapi import HTTPException
+        from control_plane.agent_platform import AgentPlatform
+        from control_plane.auth import verify_token
+        from control_plane.database import Database
+        from control_plane.hosting import HostingPlatform
+        from control_plane.routes.hosting import DeployReq, RollbackReq, deploy_app, rollback_app
+
+        org_a = Database.create_organization("agent-org-a")["org_id"]
+        org_b = Database.create_organization("agent-org-b")["org_id"]
+        agent_tok = Database.create_api_key("agent-ci-bot", org_id=org_a, role="agent")["token"]
+        agent_auth = verify_token(f"Bearer {agent_tok}", "member")
+        self.assertTrue(agent_auth["is_agent"])
+
+        proj = HostingPlatform.create_project(org_a, "ag-proj")
+        env = HostingPlatform.create_environment(org_a, proj["project_id"], "prod")
+        app_rec = HostingPlatform.create_app(org_a, proj["project_id"], env["env_id"], "ag-app")
+
+        # 1. Agent identity cannot bypass approval on deploy or rollback REST endpoints
+        with self.assertRaises(HTTPException) as ctx_dep:
+            asyncio.run(deploy_app(app_rec["app_id"], DeployReq(commit_sha="c1", image_tag="img:1"), auth=agent_auth))
+        self.assertEqual(ctx_dep.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as ctx_rb:
+            asyncio.run(rollback_app(app_rec["app_id"], RollbackReq(target_deployment_id="dep_1"), auth=agent_auth))
+        self.assertEqual(ctx_rb.exception.status_code, 403)
+
+        # 2. Full deployment argument binding (tampering branch/is_preview/pr_number/image_digest fails)
+        payload = {
+            "app_id": app_rec["app_id"],
+            "commit_sha": "c1",
+            "image_tag": "img:1",
+            "image_digest": None,
+            "branch": "main",
+            "is_preview": False,
+            "pr_number": None,
+        }
+        gate = AgentPlatform.request_approval(org_a, "hosting.deploy", payload)
+        tok = AgentPlatform.resolve_approval(gate["gate_id"], org_a, True, actor_id="admin")["approval_token"]
+        with self.assertRaises(HTTPException) as ctx_tamper:
+            asyncio.run(
+                deploy_app(
+                    app_rec["app_id"],
+                    DeployReq(
+                        commit_sha="c1",
+                        image_tag="img:1",
+                        branch="rogue-branch",
+                        approval_gate_id=gate["gate_id"],
+                        approval_token=tok,
+                    ),
+                    auth=agent_auth,
+                )
+            )
+        self.assertEqual(ctx_tamper.exception.status_code, 403)
+
+        # 3. Cross-tenant consume blocked
+        with self.assertRaises(PermissionError):
+            AgentPlatform.consume_approval(gate["gate_id"], org_b, "hosting.deploy", payload, tok)
+
+        # 4. Concurrent replay: 2 threads race to consume the same token; exactly 1 succeeds
+        results = []
+        lock = threading.Lock()
+
+        def _try_consume():
+            try:
+                AgentPlatform.consume_approval(gate["gate_id"], org_a, "hosting.deploy", payload, tok)
+                with lock:
+                    results.append("ok")
+            except PermissionError:
+                with lock:
+                    results.append("err")
+
+        t1 = threading.Thread(target=_try_consume)
+        t2 = threading.Thread(target=_try_consume)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        self.assertEqual(sorted(results), ["err", "ok"])
+
+        # 5. Expired approval gate fails closed
+        g_exp = AgentPlatform.request_approval(org_a, "hosting.deploy", payload, ttl_seconds=0.01)
+        tok_exp = AgentPlatform.resolve_approval(g_exp["gate_id"], org_a, True, actor_id="admin", ttl_seconds=0.01)["approval_token"]
+        # Force expires_at into the past cleanly
+        from control_plane.db_backend import db_transaction
+        import json as _json
+        with db_transaction(immediate=True) as (_c, cur):
+            cur.execute("SELECT payload_json FROM approval_gates WHERE gate_id = ?", (g_exp["gate_id"],))
+            pj = _json.loads(cur.fetchone()["payload_json"])
+            pj["_meta"]["expires_at"] = time.time() - 5.0
+            cur.execute("UPDATE approval_gates SET payload_json = ? WHERE gate_id = ?", (_json.dumps(pj), g_exp["gate_id"]))
+        with self.assertRaisesRegex(PermissionError, "expired"):
+            AgentPlatform.consume_approval(g_exp["gate_id"], org_a, "hosting.deploy", payload, tok_exp)
+
+    def test_skypilot_and_local_inference_lifecycle(self):
+        import subprocess
+        from unittest.mock import MagicMock
+        from control_plane.agent_platform import InferenceEngineAdapter
+        from control_plane.gpu_manager import (
+            get_skypilot_cluster_status,
+            launch_skypilot_cluster,
+            terminate_skypilot_cluster,
+        )
+
+        # 1. SkyPilot fails closed without OPENMODAL_ALLOW_CLOUD_PROVISION=1
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OPENMODAL_ALLOW_CLOUD_PROVISION", None)
+            with self.assertRaises(PermissionError):
+                launch_skypilot_cluster(provider="aws", gpu_type="A100")
+
+        # 2. Authorized mocked SkyPilot launch/status/terminate
+        with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
+            "shutil.which", return_value="/usr/local/bin/sky"
+        ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 0, stdout="UP", stderr="")):
+            launched = launch_skypilot_cluster(provider="aws", gpu_type="L4")
+            self.assertEqual(launched["status"], "LAUNCHED")
+            st = get_skypilot_cluster_status(launched["cluster_name"])
+            self.assertEqual(st["raw_status"], "UP")
+            term = terminate_skypilot_cluster(launched["cluster_name"])
+            self.assertEqual(term["status"], "TERMINATED")
+
+        # 3. Local inference server start / health / stop lifecycle
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _HealthyServer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _HealthyServer)
+        hp = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            self.assertTrue(InferenceEngineAdapter.check_server_health(f"http://127.0.0.1:{hp}"))
+            self.assertFalse(InferenceEngineAdapter.check_server_health("http://127.0.0.1:9", timeout=0.2))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        fake_proc = MagicMock(pid=4242)
+        with patch("shutil.which", return_value="/opt/homebrew/bin/ollama"), patch("subprocess.Popen", return_value=fake_proc):
+            started = InferenceEngineAdapter.start_local_server("ollama", port=11499)
+            self.assertEqual(started["pid"], 4242)
+            self.assertTrue(InferenceEngineAdapter.stop_local_server(started["process_id"]))
+            fake_proc.terminate.assert_called_once()
+        with patch("shutil.which", return_value="/usr/local/bin/llama-server"), patch("subprocess.Popen", return_value=fake_proc):
+            lcpp = InferenceEngineAdapter.start_local_server("llama_cpp", model_path="/tmp/m.gguf", port=11500)
+            self.assertEqual(lcpp["engine"], "llama_cpp")
+            self.assertTrue(InferenceEngineAdapter.stop_local_server(lcpp["process_id"]))
+        self.assertFalse(InferenceEngineAdapter.stop_local_server("nonexistent"))
+
+        # 4. SkyPilot failure paths
+        with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
+            "shutil.which", return_value="/usr/local/bin/sky"
+        ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 1, stdout="", stderr="boom")):
+            with self.assertRaises(RuntimeError):
+                launch_skypilot_cluster(provider="aws", gpu_type="L4")
+            with self.assertRaises(RuntimeError):
+                get_skypilot_cluster_status("c1")
+            with self.assertRaises(RuntimeError):
+                terminate_skypilot_cluster("c1")
+
+        # 5. Temporal worker builder (fail-closed when absent + mocked temporalio worker registration)
+        import asyncio
+        import sys
+        import types
+        from control_plane.agent_platform import TemporalWorkflowAdapter
+
+        with patch.object(TemporalWorkflowAdapter, "is_temporal_available", return_value=False):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(TemporalWorkflowAdapter.create_temporal_worker())
+
+        fake_temporal = types.ModuleType("temporalio")
+        fake_act = types.ModuleType("temporalio.activity")
+        fake_wf = types.ModuleType("temporalio.workflow")
+        fake_client = types.ModuleType("temporalio.client")
+        fake_worker = types.ModuleType("temporalio.worker")
+        fake_act.defn = lambda **kw: (lambda fn: fn)
+        fake_wf.defn = lambda **kw: (lambda cls: cls)
+        fake_wf.run = lambda fn: fn
+
+        class _FakeClient:
+            @staticmethod
+            async def connect(*a, **kw):
+                return object()
+
+        class _FakeWorker:
+            def __init__(self, client, **kw):
+                self.task_queue = kw["task_queue"]
+                self.workflows = kw["workflows"]
+                self.activities = kw["activities"]
+
+        fake_client.Client = _FakeClient
+        fake_worker.Worker = _FakeWorker
+        with patch.object(TemporalWorkflowAdapter, "is_temporal_available", return_value=True), patch.dict(
+            sys.modules,
+            {
+                "temporalio": fake_temporal,
+                "temporalio.activity": fake_act,
+                "temporalio.workflow": fake_wf,
+                "temporalio.client": fake_client,
+                "temporalio.worker": fake_worker,
+            },
+        ):
+            w = asyncio.run(TemporalWorkflowAdapter.create_temporal_worker(task_queue="q-test"))
+            self.assertEqual(w.task_queue, "q-test")
+            act_res = asyncio.run(w.activities[0]({"name": "step-1"}))
+            self.assertEqual(act_res["status"], "COMPLETED")
 
 
 if __name__ == "__main__":
