@@ -2557,6 +2557,24 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertTrue(diag["python_ok"])
         self.assertFalse(diag["control_plane_healthy"])
 
+    def test_setup_wizard_generates_0600_credentials_and_refuses_overwrite(self):
+        import stat
+        import tempfile
+        from pathlib import Path
+        from scripts.setup_wizard import generate_env_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env.openmodal"
+            out = generate_env_file(env_path, host="0.0.0.0", database_url="postgresql://user:pw@db:5432/om")
+            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("OPENMODAL_API_KEY=om_live_", text)
+            self.assertIn("OPENMODAL_CLUSTER_TOKEN=om_cluster_", text)
+            self.assertIn("OPENMODAL_SECRET_KEY=", text)
+            self.assertIn("OPENMODAL_DATABASE_URL=postgresql://user:pw@db:5432/om", text)
+            with self.assertRaises(FileExistsError):
+                generate_env_file(env_path)
+
 
 if __name__ == "__main__":
     unittest.main()
