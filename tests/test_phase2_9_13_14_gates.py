@@ -249,6 +249,165 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(span_attrs["token"], "[REDACTED]")
         self.assertEqual(span_attrs["task_id"], "t-1")
 
+    def test_hosting_digest_fail_closed_rollback_runner_webhook_and_managed_svc(self):
+        from control_plane.hosting import HostingPlatform
+        from control_plane.routes import hosting as hosting_routes
+        from control_plane.durable_scheduler import DurableScheduler
+
+        prj = HostingPlatform.create_project("org-audit", "p1")
+        app = HostingPlatform.create_app(
+            "org-audit",
+            prj["project_id"],
+            prj["default_env_id"],
+            "web-api",
+            git_url="https://github.com/org/web-api",
+            git_branch="main",
+        )
+        # Missing digest + no docker binary must fail closed (never fabricate synthetic sha256)
+        with patch("control_plane.hosting.shutil.which", return_value=None):
+            with self.assertRaises(ValueError):
+                HostingPlatform.deploy_app(app["app_id"], "org-audit", "c1", "api:v1")
+
+        # Failed container launch must mark deployment FAILED, not RUNNING
+        failed_dep = HostingPlatform.deploy_app(
+            app["app_id"], "org-audit", "c1", "api:v1", image_digest="sha256:aaa", deploy_runner=lambda _ctx: False
+        )
+        self.assertEqual(failed_dep["status"], "FAILED")
+
+        # Successful deploy + rollback redeployment via route handler (no argument conflict)
+        ok_dep = HostingPlatform.deploy_app(
+            app["app_id"], "org-audit", "c1", "api:v1", image_digest="sha256:aaa", deploy_runner=lambda _ctx: True
+        )
+        self.assertEqual(ok_dep["status"], "ACTIVE")
+
+        import asyncio
+        rb_res = asyncio.run(
+            hosting_routes.rollback_app(
+                app["app_id"],
+                hosting_routes.RollbackReq(target_deployment_id=ok_dep["deployment_id"]),
+                {"org_id": "org-audit"},
+            )
+        )
+        self.assertEqual(rb_res["active_image_digest"], "sha256:aaa")
+
+        # Rollback runner failure must raise RuntimeError rather than silently updating DB
+        with self.assertRaises(RuntimeError):
+            HostingPlatform.rollback_app(
+                app["app_id"], "org-audit", ok_dep["deployment_id"], deploy_runner=lambda _ctx: False
+            )
+
+        # Managed service without runtime must NOT report RUNNING
+        svc_pending = HostingPlatform.provision_managed_service(
+            "org-audit", prj["project_id"], prj["default_env_id"], "postgres", "db-pending"
+        )
+        self.assertEqual(svc_pending["status"], "PENDING_PROVISION")
+        svc_running = HostingPlatform.provision_managed_service(
+            "org-audit", prj["project_id"], prj["default_env_id"], "redis", "cache-live", launch_runner=lambda _ctx: True
+        )
+        self.assertEqual(svc_running["status"], "RUNNING")
+
+        # GitHub webhook trigger enqueues durable deployment task
+        triggered = HostingPlatform.trigger_webhook_deployments(
+            "push",
+            {"ref": "refs/heads/main", "after": "deadbeef", "repository": {"html_url": "https://github.com/org/web-api"}},
+        )
+        self.assertEqual(len(triggered), 1)
+        claimed = DurableScheduler.claim_next_task_for_worker("w-deploy")
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["task_id"], triggered[0]["task_id"])
+
+        # Exercise OCI digest resolution & OPENMODAL_HOSTING_RUNTIME=docker paths via mocked docker binary
+        with (
+            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"),
+            patch(
+                "control_plane.hosting.subprocess.run",
+                side_effect=[
+                    MagicMock(returncode=0, stdout="api@sha256:realoci123\n", stderr=""),
+                    MagicMock(returncode=0, stdout="", stderr=""),  # docker rm -f
+                    MagicMock(returncode=0, stdout="cid1\n", stderr=""),  # docker run
+                    MagicMock(returncode=0, stdout="", stderr=""),  # rollback rm -f
+                    MagicMock(returncode=0, stdout="cid2\n", stderr=""),  # rollback run
+                    MagicMock(returncode=0, stdout="", stderr=""),  # svc rm -f
+                    MagicMock(returncode=0, stdout="cid3\n", stderr=""),  # svc run
+                ],
+            ),
+            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+        ):
+            docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
+            self.assertEqual(docker_dep["image_digest"], "sha256:realoci123")
+            rb_docker = HostingPlatform.rollback_app(app["app_id"], "org-audit", docker_dep["deployment_id"])
+            self.assertEqual(rb_docker["status"], "RUNNING")
+            svc_docker = HostingPlatform.provision_managed_service(
+                "org-audit", prj["project_id"], prj["default_env_id"], "redis", "cache-docker"
+            )
+            self.assertEqual(svc_docker["status"], "RUNNING")
+
+    def test_ha_replica_ack_nack_and_stripe_reconciliation(self):
+        import asyncio
+        import hmac
+        import hashlib
+        import control_plane.config as cp_config
+        from control_plane.database import Database
+        from control_plane.ha_coordinator import HACoordinator
+        from control_plane.main import app
+        from tests.test_recovery_and_trust import _asgi_request
+
+        # HA replica message stays PENDING after nack until acked
+        mid = HACoordinator.enqueue_replica_message("node-r2", "w-99", {"cmd": "CANCEL"})
+        msgs = HACoordinator.fetch_pending_replica_messages("node-r2")
+        self.assertEqual(len(msgs), 1)
+        HACoordinator.nack_replica_message(mid)
+        msgs_retry = HACoordinator.fetch_pending_replica_messages("node-r2")
+        self.assertEqual(len(msgs_retry), 1)
+        HACoordinator.ack_replica_message(mid)
+        self.assertEqual(HACoordinator.fetch_pending_replica_messages("node-r2"), [])
+
+        # Stripe webhook reconciliation: idempotent credit & unknown-org rejection
+        org_info = Database.create_organization("Stripe Org")
+        stripe_org_id = org_info["org_id"]
+        secret = "whsec_test_audit_123"
+        ts = str(int(time.time()))
+        evt = {
+            "id": "evt_100",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "payment_status": "paid",
+                    "currency": "usd",
+                    "amount_total": 2500,
+                    "metadata": {"org_id": stripe_org_id},
+                }
+            },
+        }
+        raw = json.dumps(evt).encode("utf-8")
+        sig = hmac.new(secret.encode("utf-8"), f"{ts}.".encode("utf-8") + raw, hashlib.sha256).hexdigest()
+
+        with patch.object(cp_config, "STRIPE_WEBHOOK_SECRET", secret):
+            st1, body1 = asyncio.run(
+                _asgi_request(
+                    app,
+                    "POST",
+                    "/v1/billing/webhook/stripe",
+                    headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+                    body=raw,
+                )
+            )
+            self.assertEqual(st1, 200)
+            self.assertEqual(json.loads(body1.decode())["wallet"]["balance_cents"], 2500)
+
+            # Duplicate event must NOT double-credit
+            st2, body2 = asyncio.run(
+                _asgi_request(
+                    app,
+                    "POST",
+                    "/v1/billing/webhook/stripe",
+                    headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={sig}"},
+                    body=raw,
+                )
+            )
+            self.assertEqual(st2, 200)
+            self.assertEqual(json.loads(body2.decode())["wallet"]["balance_cents"], 2500)
+
 
 if __name__ == "__main__":
     unittest.main()

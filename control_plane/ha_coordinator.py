@@ -158,9 +158,9 @@ class HACoordinator:
             return int(row["id"]) if row else 0
 
     @staticmethod
-    def drain_replica_messages(node_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    def fetch_pending_replica_messages(node_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """Claims PENDING replica messages as IN_FLIGHT; caller must call `ack_replica_message` after WebSocket delivery."""
         nid = node_id or HACoordinator.get_node_id()
-        now = time.time()
         messages: List[Dict[str, Any]] = []
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
@@ -175,13 +175,35 @@ class HACoordinator:
             )
             rows = cur.fetchall()
             for r in rows:
-                cur.execute(
-                    "UPDATE replica_messages SET status = 'DELIVERED', delivered_at = ? WHERE id = ?",
-                    (now, r["id"]),
-                )
-                try:
-                    payload = json.loads(r["payload_json"])
-                except Exception:
-                    payload = {}
-                messages.append({"id": r["id"], "worker_id": r["worker_id"], "payload": payload})
+                cur.execute("UPDATE replica_messages SET status = 'IN_FLIGHT' WHERE id = ? AND status = 'PENDING'", (r["id"],))
+                if cur.rowcount == 1:
+                    try:
+                        payload = json.loads(r["payload_json"])
+                    except Exception:
+                        payload = {}
+                    messages.append({"id": r["id"], "worker_id": r["worker_id"], "payload": payload})
         return messages
+
+    @staticmethod
+    def ack_replica_message(message_id: int) -> None:
+        now = time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE replica_messages SET status = 'DELIVERED', delivered_at = ? WHERE id = ?",
+                (now, message_id),
+            )
+
+    @staticmethod
+    def nack_replica_message(message_id: int) -> None:
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE replica_messages SET status = 'PENDING' WHERE id = ? AND status = 'IN_FLIGHT'",
+                (message_id,),
+            )
+
+    @staticmethod
+    def drain_replica_messages(node_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+        msgs = HACoordinator.fetch_pending_replica_messages(node_id=node_id, limit=limit)
+        for m in msgs:
+            HACoordinator.ack_replica_message(m["id"])
+        return msgs

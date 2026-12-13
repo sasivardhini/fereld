@@ -161,7 +161,7 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> N
 @router.post("/webhook/stripe")
 async def stripe_webhook(request: Request):
     """
-    Authenticate Stripe webhooks, but do not credit wallets until reconciliation is implemented.
+    Authenticates Stripe webhooks and performs idempotent, server-side-verified payment reconciliation.
     """
     raw_body = await request.body()
     webhook_secret = STRIPE_WEBHOOK_SECRET or getattr(config, "STRIPE_WEBHOOK_SECRET", "")
@@ -178,10 +178,61 @@ async def stripe_webhook(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid JSON payload")
 
-    # Fail closed until payment-to-organization binding, atomic deduplication,
-    # currency validation and reconciliation are implemented end-to-end.
-    # A signed event alone does not authorize crediting an arbitrary wallet.
-    raise HTTPException(
-        status_code=503,
-        detail="Automatic Stripe credits are disabled pending payment reconciliation support",
-    )
+    event_id = str(body.get("id") or "").strip()
+    event_type = str(body.get("type") or "").strip()
+    obj = (body.get("data") or {}).get("object") or {}
+    metadata = obj.get("metadata") or {}
+    org_id = str(metadata.get("org_id") or "").strip()
+
+    if not event_id:
+        raise HTTPException(status_code=400, detail="Missing Stripe event id")
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Missing metadata.org_id for payment ownership binding")
+
+    # Verify organization exists on the server side (never auto-create from webhook)
+    org_row = Database.get_organization(org_id) if hasattr(Database, "get_organization") else None
+    if org_row is None:
+        from ..db_backend import get_db
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT org_id FROM organizations WHERE org_id = ?", (org_id,))
+            org_row = cur.fetchone()
+        finally:
+            cur.close()
+            conn.close()
+    if not org_row:
+        raise HTTPException(status_code=404, detail=f"Organization '{org_id}' not found")
+
+    idem_key = f"stripe:{event_id}"
+    if event_type == "checkout.session.completed":
+        if obj.get("payment_status") != "paid":
+            raise HTTPException(status_code=400, detail="Payment is not settled (payment_status != 'paid')")
+        if str(obj.get("currency") or "").lower() != "usd":
+            raise HTTPException(status_code=400, detail="Unsupported currency; only USD is accepted")
+        amount_cents = int(obj.get("amount_total") or 0)
+        if amount_cents <= 0:
+            raise HTTPException(status_code=400, detail="Invalid non-positive amount_total")
+        wallet = Database.topup_wallet(
+            org_id,
+            amount_cents / 100.0,
+            description=f"Stripe checkout {event_id}",
+            idempotency_key=idem_key,
+        )
+        return {"status": "RECONCILED_CREDIT", "event_id": event_id, "org_id": org_id, "wallet": wallet}
+
+    if event_type in ("charge.refunded", "charge.dispute.created"):
+        amount_cents = int(obj.get("amount_refunded") or obj.get("amount") or 0)
+        if amount_cents <= 0:
+            raise HTTPException(status_code=400, detail="Invalid non-positive refund/dispute amount")
+        kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
+        wallet = Database.reconcile_refund_or_chargeback(
+            org_id,
+            amount_cents / 100.0,
+            kind=kind,
+            idempotency_key=idem_key,
+            description=f"Stripe {event_type} {event_id}",
+        )
+        return {"status": f"RECONCILED_{kind}", "event_id": event_id, "org_id": org_id, "wallet": wallet}
+
+    return {"status": "IGNORED_EVENT", "event_id": event_id, "type": event_type}

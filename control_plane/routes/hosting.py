@@ -1,3 +1,4 @@
+import json
 import os
 from typing import Dict, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -99,9 +100,15 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(verify_ap
 @router.post("/apps/{app_id}/rollback")
 async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(verify_api_key)):
     try:
-        return HostingPlatform.rollback_app(auth.get("org_id", "default-org"), app_id=app_id, target_deployment_id=req.target_deployment_id)
+        return HostingPlatform.rollback_app(
+            app_id=app_id,
+            org_id=auth.get("org_id", "default-org"),
+            target_deployment_id=req.target_deployment_id,
+        )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.get("/templates")
@@ -144,7 +151,17 @@ async def github_webhook(
     raw = await request.body()
     if not HostingPlatform.verify_github_webhook(raw, x_hub_signature_256, secret, x_github_delivery, x_github_event):
         raise HTTPException(status_code=401, detail="Invalid signature or replayed delivery ID")
-    return {"status": "ACCEPTED", "delivery_id": x_github_delivery, "event": x_github_event}
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except Exception:
+        payload = {}
+    triggered = HostingPlatform.trigger_webhook_deployments(x_github_event, payload)
+    return {
+        "status": "ACCEPTED",
+        "delivery_id": x_github_delivery,
+        "event": x_github_event,
+        "triggered_deployments": triggered,
+    }
 
 
 @router.get("/networking/gateway-config")
