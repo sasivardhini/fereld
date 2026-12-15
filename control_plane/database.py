@@ -547,7 +547,7 @@ class Database:
             """, (provider, resource_id, org_id)).fetchone()
             return json.loads(row["metadata_json"]) if row else None
 
-    # KV Store (openmodal.Dict)
+    # KV Store (fereld.Dict)
     @staticmethod
     def kv_set(dict_name: str, key: str, value: Any, org_id: str = "default-org"):
         conn = get_db()
@@ -596,7 +596,7 @@ class Database:
         conn.close()
         return affected
 
-    # Queues (openmodal.Queue)
+    # Queues (fereld.Queue)
     @staticmethod
     def queue_put(queue_name: str, item: Any, org_id: str = "default-org"):
         conn = get_db()
@@ -744,7 +744,7 @@ class Database:
         conn.close()
         return changed
 
-    # Secrets Management (openmodal.Secret)
+    # Secrets Management (fereld.Secret)
     @staticmethod
     def save_secret(name: str, env_vars: Dict[str, str], org_id: str = "default-org"):
         conn = get_db()

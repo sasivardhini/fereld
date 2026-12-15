@@ -15,7 +15,7 @@ class DistributedQueue:
 
     def _auth_headers(self, extra: Optional[dict] = None) -> dict:
         tok = config.store_token or config.api_key
-        h = {"User-Agent": "OpenModal-SDK"}
+        h = {"User-Agent": "Fereld-SDK"}
         if tok:
             h["Authorization"] = f"Bearer {tok}"
         if extra:
@@ -78,6 +78,6 @@ class DistributedQueue:
         return self.qsize() == 0
 
     def __repr__(self) -> str:
-        return f"<openmodal.Queue name='{self.name}' size={self.qsize()}>"
+        return f"<fereld.Queue name='{self.name}' size={self.qsize()}>"
 
 Queue = DistributedQueue

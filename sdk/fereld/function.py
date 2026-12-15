@@ -23,7 +23,7 @@ from .retries import Retries
 
 class FunctionCall:
     """
-    Handle to an asynchronously executing OpenModal remote function call.
+    Handle to an asynchronously executing Fereld remote function call.
     Provides methods to poll status or wait for the returned result.
     """
     def __init__(self, task_id: str, app_name: str = "app", function_name: str = "fn"):
@@ -42,7 +42,7 @@ class FunctionCall:
             url,
             headers={
                 "Authorization": f"Bearer {config.api_key}",
-                "User-Agent": "OpenModal-SDK"
+                "User-Agent": "Fereld-SDK"
             }
         )
         try:
@@ -71,7 +71,7 @@ class FunctionCall:
         """
         import websockets
         if timeout is None:
-            timeout = float(os.environ.get("OPENMODAL_TASK_TIMEOUT", "300"))
+            timeout = float(os.environ.get("FERELD_TASK_TIMEOUT", "300"))
         ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream?token={config.api_key}"
         result_payload = None
         error_msg = None
@@ -83,7 +83,7 @@ class FunctionCall:
             url = f"{config.control_plane_url}/v1/tasks/{self.task_id}"
             req = urllib.request.Request(
                 url,
-                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
             )
             with urllib.request.urlopen(req, timeout=5) as res:
                 return json.loads(res.read().decode("utf-8"))
@@ -147,24 +147,24 @@ class FunctionCall:
                 await _stream()
         except asyncio.TimeoutError:
             raise TimeoutError(
-                f"[OpenModal] FunctionCall {self.task_id[:8]} timed out after {timeout}s. "
-                f"Inspect logs with `openmodal logs {self.task_id[:8]}` or cluster status with `openmodal status`."
+                f"[Fereld] FunctionCall {self.task_id[:8]} timed out after {timeout}s. "
+                f"Inspect logs with `fereld logs {self.task_id[:8]}` or cluster status with `fereld status`."
             )
 
         if error_msg:
-            if os.environ.get("OPENMODAL_DEBUG") == "1":
+            if os.environ.get("FERELD_DEBUG") == "1":
                 if not debug_context:
                     try:
                         dbg_req = urllib.request.Request(
                             f"{config.control_plane_url}/v1/tasks/{self.task_id}/debug",
-                            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
                         )
                         with urllib.request.urlopen(dbg_req, timeout=5) as r:
                             debug_context = json.loads(r.read().decode("utf-8")).get("debug_context")
                     except Exception:
                         debug_context = None
 
-                print(f"\n\033[1;31m🚨 [OpenModal Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
+                print(f"\n\033[1;31m🚨 [Fereld Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
                 print(f"\033[36m⚡ [Debug Session Attached]\033[0m Inspecting remote execution context for task {self.task_id[:8]}...")
                 if debug_context:
                     frames = debug_context.get("frames") or []
@@ -176,7 +176,7 @@ class FunctionCall:
                         if locs:
                             loc_summary = ", ".join(f"{k}={v}" for k, v in list(locs.items())[:8])
                             print(f"         locals: {{{loc_summary}}}")
-                    if os.environ.get("OPENMODAL_DEBUG_INTERACTIVE") == "1" and sys.stdin.isatty():
+                    if os.environ.get("FERELD_DEBUG_INTERACTIVE") == "1" and sys.stdin.isatty():
                         print("   • Interactive Eval Mode (`c` or `q` to exit debugger):")
                         while True:
                             try:
@@ -192,7 +192,7 @@ class FunctionCall:
                                     headers={
                                         "Authorization": f"Bearer {config.api_key}",
                                         "Content-Type": "application/json",
-                                        "User-Agent": "OpenModal-SDK",
+                                        "User-Agent": "Fereld-SDK",
                                     },
                                     method="POST",
                                 )
@@ -205,7 +205,7 @@ class FunctionCall:
                             rel_req = urllib.request.Request(
                                 f"{config.control_plane_url}/v1/tasks/{self.task_id}/debug/release",
                                 data=b"{}",
-                                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
                                 method="POST",
                             )
                             urllib.request.urlopen(rel_req, timeout=3).read()
@@ -213,7 +213,7 @@ class FunctionCall:
                             pass
                 else:
                     print("   • No traceback frames were emitted by worker before exit.")
-            raise RuntimeError(f"\033[31m[OpenModal Remote Error]\033[0m {error_msg}")
+            raise RuntimeError(f"\033[31m[Fereld Remote Error]\033[0m {error_msg}")
 
         return result_payload
 
@@ -346,7 +346,7 @@ class RemoteFunction:
 
     def remote(self, *args, **kwargs) -> Any:
         """
-        Executes this function remotely on an OpenModal worker node.
+        Executes this function remotely on a Fereld worker node.
         Streams logs directly to stdout/stderr and returns the computed result.
         """
         if self.batched:
@@ -365,7 +365,7 @@ class RemoteFunction:
         master_addr = "127.0.0.1"
         master_port = 29500
 
-        print(f"\033[35m🌐 [OpenModal Distributed]\033[0m Launching {world_size} coordinated workers (Master: {master_addr}:{master_port})...")
+        print(f"\033[35m🌐 [Fereld Distributed]\033[0m Launching {world_size} coordinated workers (Master: {master_addr}:{master_port})...")
 
         async def _run_rank(r: int):
             rank_secret = Secret.from_dict({
@@ -437,17 +437,17 @@ class RemoteFunction:
         volumes_dict = {mount_path: vol.to_dict() for mount_path, vol in self.volumes.items()}
         all_secrets = list(self.secrets) + list(extra_secrets)
         debug_env = {}
-        if os.environ.get("OPENMODAL_DEBUG") == "1":
-            debug_env["OPENMODAL_DEBUG"] = "1"
-        if os.environ.get("OPENMODAL_DEBUG_HOLD_SECONDS"):
-            debug_env["OPENMODAL_DEBUG_HOLD_SECONDS"] = os.environ["OPENMODAL_DEBUG_HOLD_SECONDS"]
+        if os.environ.get("FERELD_DEBUG") == "1":
+            debug_env["FERELD_DEBUG"] = "1"
+        if os.environ.get("FERELD_DEBUG_HOLD_SECONDS"):
+            debug_env["FERELD_DEBUG_HOLD_SECONDS"] = os.environ["FERELD_DEBUG_HOLD_SECONDS"]
         secrets_payload = [s.to_dict() for s in all_secrets]
         if debug_env:
             secrets_payload.append({"env_vars": debug_env})
 
         if not config.api_key:
             raise RuntimeError(
-                "[OpenModal] Missing API key. Set OPENMODAL_API_KEY, run `openmodal login`, "
+                "[Fereld] Missing API key. Set FERELD_API_KEY, run `fereld login`, "
                 "or start the local control plane for loopback quickstart."
             )
 
@@ -456,7 +456,7 @@ class RemoteFunction:
         headers = {
             "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "OpenModal-SDK",
+            "User-Agent": "Fereld-SDK",
             "Idempotency-Key": idempotency_key,
         }
         body = {
@@ -504,7 +504,7 @@ class RemoteFunction:
                     conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
                     sandbox_tag = f" [Sandbox: {self.sandbox}]" if self.sandbox != "docker" else ""
                     region_tag = f" [Region: {self.region}]" if self.region else ""
-                    print(f"\033[36m⚡ [OpenModal]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                    print(f"\033[36m⚡ [Fereld]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
                     return task_id
             except urllib.error.HTTPError as e:
                 err_msg = e.read().decode(errors="replace")
@@ -513,23 +513,23 @@ class RemoteFunction:
                     continue
                 if e.code == 401:
                     raise RuntimeError(
-                        f"[OpenModal] Authentication failed (401) against {config.control_plane_url}. "
-                        "Run `openmodal login` or set OPENMODAL_API_KEY."
+                        f"[Fereld] Authentication failed (401) against {config.control_plane_url}. "
+                        "Run `fereld login` or set FERELD_API_KEY."
                     )
                 if e.code == 503:
                     raise RuntimeError(
-                        f"[OpenModal] No matching worker capacity available (503): {err_msg}\n"
-                        "Check connected nodes with `openmodal status` or join a worker with `openmodal worker join`."
+                        f"[Fereld] No matching worker capacity available (503): {err_msg}\n"
+                        "Check connected nodes with `fereld status` or join a worker with `fereld worker join`."
                     )
-                raise RuntimeError(f"[OpenModal] Task submission failed ({e.code}): {err_msg}")
+                raise RuntimeError(f"[Fereld] Task submission failed ({e.code}): {err_msg}")
             except urllib.error.URLError as e:
                 last_conn_err = e
                 if attempt < 2:
                     time.sleep(0.5 * (attempt + 1))
                     continue
         raise RuntimeError(
-            f"[OpenModal] Could not connect to Control Plane at {config.control_plane_url} ({last_conn_err}).\n"
-            "Make sure the OpenModal control plane is running and reachable."
+            f"[Fereld] Could not connect to Control Plane at {config.control_plane_url} ({last_conn_err}).\n"
+            "Make sure the Fereld control plane is running and reachable."
         )
 
     async def _execute_remote_async(self, *args, **kwargs) -> Any:
@@ -564,7 +564,7 @@ class RemoteFunction:
 
                 elif event_type == "error":
                     err = msg.get("error", "Unknown remote error")
-                    q.put(("ERROR", RuntimeError(f"\033[31m[OpenModal Generator Error]\033[0m {err}")))
+                    q.put(("ERROR", RuntimeError(f"\033[31m[Fereld Generator Error]\033[0m {err}")))
                     break
 
     def map(self, inputs: Iterable[Any]) -> List[Any]:
@@ -594,7 +594,7 @@ class RemoteFunction:
                 bar = ("=" * filled + (">" if filled < bar_width else "")).ljust(bar_width, " ")
                 elapsed = round(time.time() - start_time, 1)
                 pct = int((completed / total) * 100) if total > 0 else 100
-                sys.stdout.write(f"\r\033[36m⚡ [OpenModal Batch Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} items ({elapsed}s) \033[1m{pct}%\033[0m")
+                sys.stdout.write(f"\r\033[36m⚡ [Fereld Batch Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} items ({elapsed}s) \033[1m{pct}%\033[0m")
                 sys.stdout.flush()
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -610,7 +610,7 @@ class RemoteFunction:
             bar = bar.ljust(bar_width, " ")
             elapsed = round(time.time() - start_time, 1)
             pct = int((completed / total) * 100) if total > 0 else 100
-            sys.stdout.write(f"\r\033[36m⚡ [OpenModal Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.write(f"\r\033[36m⚡ [Fereld Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
             sys.stdout.flush()
 
         async def _wrap_task(item, idx):
@@ -651,7 +651,7 @@ class RemoteFunction:
             bar = bar.ljust(bar_width, " ")
             elapsed = round(time.time() - start_time, 1)
             pct = int((completed / total) * 100) if total > 0 else 100
-            sys.stdout.write(f"\r\033[36m⚡ [OpenModal Starmap]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.write(f"\r\033[36m⚡ [Fereld Starmap]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
             sys.stdout.flush()
 
         async def _wrap_task(item, idx):

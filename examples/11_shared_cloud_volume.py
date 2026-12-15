@@ -1,15 +1,15 @@
 """
-OpenModal Example 11: Shared Cloud Storage for Volumes (S3/MinIO Sync)
+Fereld Example 11: Shared Cloud Storage for Volumes (S3/MinIO Sync)
 Demonstrates persistent named volumes with multi-server cloud synchronization.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="cloud-volume-app")
+app = fereld.App(name="cloud-volume-app")
 
 # Define a shared cloud volume backed by S3 / MinIO
-cloud_vol = openmodal.Volume.persisted(
+cloud_vol = fereld.Volume.persisted(
     name="shared-checkpoints",
     s3_bucket="my-org-model-storage",
     s3_prefix="production/models/v1",
@@ -40,7 +40,7 @@ def train_and_save_checkpoint(epoch: int, loss: float):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("☁️  [OpenModal] Testing Shared Cloud Storage for Volumes (S3/MinIO)")
+    print("☁️  [Fereld] Testing Shared Cloud Storage for Volumes (S3/MinIO)")
     print("=" * 65)
 
     print("\n1️⃣  Running Remote Job 1: Saving Epoch 1 Checkpoint...")

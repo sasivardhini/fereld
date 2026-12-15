@@ -1,13 +1,13 @@
 """
-OpenModal Example 14: Worker Concurrency Limits & Automatic Queue Buffering
-Demonstrates how OpenModal buffers tasks when worker capacity is saturated and auto-dispatches
+Fereld Example 14: Worker Concurrency Limits & Automatic Queue Buffering
+Demonstrates how Fereld buffers tasks when worker capacity is saturated and auto-dispatches
 as slots become available.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="queue-buffering-app")
+app = fereld.App(name="queue-buffering-app")
 
 @app.function(image="python:3.10-slim")
 def heavy_compute_job(item_id: int):
@@ -17,7 +17,7 @@ def heavy_compute_job(item_id: int):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🚦 [OpenModal] Testing Concurrency Limits & Queue Buffering")
+    print("🚦 [Fereld] Testing Concurrency Limits & Queue Buffering")
     print("=" * 65)
 
     print("\nTriggering parallel map across 6 concurrent items (capacity limit is 4)...")

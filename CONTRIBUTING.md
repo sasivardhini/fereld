@@ -9,8 +9,8 @@ git clone https://github.com/sasivardhini/fereld.git
 cd fereld
 ./install.sh            # creates .venv and installs the control plane, worker and SDK
 source .venv/bin/activate
-./openmodal_up.sh       # control plane and one local worker on http://127.0.0.1:8080
-./openmodal_down.sh     # stop them
+./fereld_up.sh       # control plane and one local worker on http://127.0.0.1:8080
+./fereld_down.sh     # stop them
 ```
 
 You need Python 3.9 or newer and a running Docker daemon.
@@ -26,13 +26,13 @@ python -m unittest tests.test_security_and_worker tests.test_v16_complete -v
 The full suite, as CI runs it, needs a disposable PostgreSQL database and Docker:
 
 ```bash
-OPENMODAL_TEST_POSTGRES_URL=postgresql://user:pass@localhost:5432/fereld_test \
-OPENMODAL_POSTGRES_TEST_URL=postgresql://user:pass@localhost:5432/fereld_test \
-OPENMODAL_REQUIRE_POSTGRES=1 \
+FERELD_TEST_POSTGRES_URL=postgresql://user:pass@localhost:5432/fereld_test \
+FERELD_POSTGRES_TEST_URL=postgresql://user:pass@localhost:5432/fereld_test \
+FERELD_REQUIRE_POSTGRES=1 \
 python -m unittest discover -s tests -v
 ```
 
-Lint with `ruff check control_plane scripts sdk/openmodal`.
+Lint with `ruff check control_plane scripts sdk/fereld`.
 
 ## Pull requests
 

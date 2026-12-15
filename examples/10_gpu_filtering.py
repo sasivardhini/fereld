@@ -1,12 +1,12 @@
 """
-OpenModal Example 10: Specific GPU Model Routing and Filtering
+Fereld Example 10: Specific GPU Model Routing and Filtering
 Demonstrates routing tasks to specific GPU hardware (e.g., gpu="apple", gpu="4090", gpu="A100").
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="gpu-routing-demo")
+app = fereld.App(name="gpu-routing-demo")
 
 # 1. Target matching GPU on this host (Apple Silicon / Metal / MPS)
 @app.function(image="python:3.10-slim", gpu="apple")
@@ -21,7 +21,7 @@ def run_on_rtx_4090():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🎮 [OpenModal] Testing Specific GPU Model Routing & Filtering")
+    print("🎮 [Fereld] Testing Specific GPU Model Routing & Filtering")
     print("=" * 65)
 
     print("\n1️⃣  Testing Matching GPU Request (gpu='apple'):")

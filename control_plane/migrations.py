@@ -1,5 +1,5 @@
 """
-Versioned, transactional schema migrations for OpenModal (PostgreSQL & SQLite).
+Versioned, transactional schema migrations for Fereld (PostgreSQL & SQLite).
 """
 
 from __future__ import annotations

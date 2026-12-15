@@ -7,20 +7,20 @@ import time
 import json
 import urllib.request
 import urllib.error
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App(name="openai-gateway-demo")
+app = fereld.App(name="openai-gateway-demo")
 
 
-@app.llm(model="openmodal-demo/echo-llm", engine="custom", gpu=False)
+@app.llm(model="fereld-demo/echo-llm", engine="custom", gpu=False)
 def serve_echo_llm(prompt: str, temperature: float = 0.7):
-    return f"OpenModal worker response to: {prompt} (temperature={temperature})"
+    return f"Fereld worker response to: {prompt} (temperature={temperature})"
 
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 45: Drop-in OpenAI-Compatible API Gateway")
+    print("⚡ Fereld Example 45: Drop-in OpenAI-Compatible API Gateway")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"
@@ -52,8 +52,8 @@ def main():
         models = data.get("data", [])
         model_ids = [m["id"] for m in models]
         print(f"✔ Available Models: {model_ids}")
-        assert "openmodal-demo/echo-llm" in model_ids
-        model_id = "openmodal-demo/echo-llm"
+        assert "fereld-demo/echo-llm" in model_ids
+        model_id = "fereld-demo/echo-llm"
 
     # 2. Test POST /v1/chat/completions (Non-Streaming JSON)
     print(f"\n2. Testing POST /v1/chat/completions (Standard JSON) with {model_id}...")

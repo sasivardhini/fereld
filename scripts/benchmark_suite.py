@@ -1,4 +1,4 @@
-"""Reproducible local performance benchmark suite for OpenModal with machine-readable JSON output."""
+"""Reproducible local performance benchmark suite for Fereld with machine-readable JSON output."""
 from __future__ import annotations
 
 import argparse
@@ -66,7 +66,7 @@ def _wait_workers(port: int, api_key: str, region: str, timeout: float = 25.0) -
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="OpenModal reproducible benchmark suite")
+    parser = argparse.ArgumentParser(description="Fereld reproducible benchmark suite")
     parser.add_argument("--json-out", default="", help="Optional path to write machine-readable JSON results")
     args = parser.parse_args()
 
@@ -76,9 +76,9 @@ def main() -> None:
     api_key = f"om_bench_{uuid.uuid4().hex}"
     cluster_token = f"om_cluster_{uuid.uuid4().hex}"
     pg_url = (
-        os.getenv("OPENMODAL_TEST_POSTGRES_URL")
-        or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
-        or os.getenv("OPENMODAL_DATABASE_URL")
+        os.getenv("FERELD_TEST_POSTGRES_URL")
+        or os.getenv("FERELD_POSTGRES_TEST_URL")
+        or os.getenv("FERELD_DATABASE_URL")
         or ""
     ).strip()
 
@@ -103,11 +103,11 @@ def main() -> None:
         env = {
             **os.environ,
             "PYTHONPATH": f"{repo_root}{os.pathsep}{repo_root / 'sdk'}",
-            "OPENMODAL_DB_PATH": str(Path(tmpdir) / "bench.db"),
-            "OPENMODAL_DATABASE_URL": pg_url,
-            "OPENMODAL_API_KEY": api_key,
-            "OPENMODAL_CLUSTER_TOKEN": cluster_token,
-            "OPENMODAL_HOST": "127.0.0.1",
+            "FERELD_DB_PATH": str(Path(tmpdir) / "bench.db"),
+            "FERELD_DATABASE_URL": pg_url,
+            "FERELD_API_KEY": api_key,
+            "FERELD_CLUSTER_TOKEN": cluster_token,
+            "FERELD_HOST": "127.0.0.1",
             "no_proxy": "127.0.0.1,localhost",
             "NO_PROXY": "127.0.0.1,localhost",
         }
@@ -115,7 +115,7 @@ def main() -> None:
         cp1 = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p1)],
             cwd=str(repo_root),
-            env={**env, "OPENMODAL_PORT": str(p1)},
+            env={**env, "FERELD_PORT": str(p1)},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -123,7 +123,7 @@ def main() -> None:
         cp2 = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p2)],
             cwd=str(repo_root),
-            env={**env, "OPENMODAL_PORT": str(p2)},
+            env={**env, "FERELD_PORT": str(p2)},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -185,8 +185,8 @@ def main() -> None:
                 )
                 _wait_workers(p1, api_key, "bench-dkr")
                 sdk_code = (
-                    "import time, openmodal\n"
-                    "app = openmodal.App('bench-docker')\n"
+                    "import time, fereld\n"
+                    "app = fereld.App('bench-docker')\n"
                     "@app.function(image='python:3.10-slim', region='bench-dkr', timeout=45, keep_warm=15)\n"
                     "def sq(n):\n"
                     "    return n * n\n"
@@ -201,7 +201,7 @@ def main() -> None:
                 out = subprocess.run(
                     [sys.executable, "-c", sdk_code],
                     cwd=str(repo_root),
-                    env={**env, "OPENMODAL_CONTROL_PLANE_URL": f"http://127.0.0.1:{p1}"},
+                    env={**env, "FERELD_CONTROL_PLANE_URL": f"http://127.0.0.1:{p1}"},
                     capture_output=True,
                     text=True,
                     check=True,

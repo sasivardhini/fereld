@@ -7,9 +7,9 @@ artifact piping, step retries, and workflow lifecycle recording.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App("example-dag-workflows")
+app = fereld.App("example-dag-workflows")
 
 # Step 1: Ingestion
 @app.function()
@@ -58,12 +58,12 @@ def etl_pipeline(source_url: str):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🔄 OpenModal: DAG Workflow Pipeline Orchestration Verification")
+    print("🔄 Fereld: DAG Workflow Pipeline Orchestration Verification")
     print("=" * 70)
 
     # 1. Execute the full DAG workflow
     print("\n👉 1. Triggering DAG workflow execution...")
-    result = etl_pipeline.run("https://data.openmodal.local/q3_metrics.csv")
+    result = etl_pipeline.run("https://data.fereld.local/q3_metrics.csv")
     print(f"\n✔ Final Workflow Result: {result}")
 
     assert isinstance(result, dict)
@@ -76,7 +76,7 @@ if __name__ == "__main__":
     print("\n👉 2. Verifying workflow telemetry in Control Plane...")
     import urllib.request
     import json
-    from openmodal.config import config
+    from fereld.config import config
 
     req = urllib.request.Request(
         f"{config.control_plane_url}/v1/workflows",

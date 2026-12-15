@@ -7,7 +7,7 @@ from agent.s3_sync import sync_volume_down, sync_volume_up
 
 class TestS3Sync(unittest.TestCase):
     def setUp(self):
-        self.test_dir = tempfile.mkdtemp(prefix="openmodal_test_s3_")
+        self.test_dir = tempfile.mkdtemp(prefix="fereld_test_s3_")
 
     def tearDown(self):
         shutil.rmtree(self.test_dir, ignore_errors=True)

@@ -60,7 +60,7 @@ class Workflow:
         headers = {
             "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "OpenModal-SDK"
+            "User-Agent": "Fereld-SDK"
         }
         body = json.dumps(data).encode("utf-8") if data is not None else None
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -108,7 +108,7 @@ class Workflow:
         })
 
         total_steps = len(all_nodes)
-        print(f"\n\033[35m🔄 [OpenModal Workflow: {self.name}]\033[0m Starting DAG execution ({total_steps} step{'s' if total_steps != 1 else ''}) [ID: {workflow_id[:10]}]...")
+        print(f"\n\033[35m🔄 [Fereld Workflow: {self.name}]\033[0m Starting DAG execution ({total_steps} step{'s' if total_steps != 1 else ''}) [ID: {workflow_id[:10]}]...")
 
         completed_count = 0
         queue = [n for n, deg in in_degree.items() if deg == 0]

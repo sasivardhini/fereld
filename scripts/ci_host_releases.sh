@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work="$(mktemp -d)"
-project=openmodal-ci-release
-export OPENMODAL_HOST_STATE_DIR="$work/state"
+project=fereld-ci-release
+export FERELD_HOST_STATE_DIR="$work/state"
 repo="$work/repo"
 mkdir -p "$repo/site"
 cleanup() {
@@ -46,12 +46,12 @@ check_version() {
     actual="$(curl --fail --silent --show-error --max-time 10 "http://$address/")"
     test "$actual" = "$1"
 }
-openmodal host git-deploy --project "$project" --repo "$repo" --ref "$first" --file compose.yaml
+fereld host git-deploy --project "$project" --repo "$repo" --ref "$first" --file compose.yaml
 check_version release-one
-release_id="$(openmodal host history --project "$project" | python -c 'import json,sys; print(json.load(sys.stdin)["current"]["id"])')"
-openmodal host git-deploy --project "$project" --repo "$repo" --ref "$second" --file compose.yaml
+release_id="$(fereld host history --project "$project" | python -c 'import json,sys; print(json.load(sys.stdin)["current"]["id"])')"
+fereld host git-deploy --project "$project" --repo "$repo" --ref "$second" --file compose.yaml
 check_version release-two
-openmodal host rollback --project "$project" --release "$release_id" --yes
+fereld host rollback --project "$project" --release "$release_id" --yes
 check_version release-one
-openmodal host history --project "$project" | python -c 'import json,sys; s=json.load(sys.stdin); assert len(s["operations"]) == 3 and all(op["status"] == "succeeded" for op in s["operations"])'
+fereld host history --project "$project" | python -c 'import json,sys; s=json.load(sys.stdin); assert len(s["operations"]) == 3 and all(op["status"] == "succeeded" for op in s["operations"])'
 echo "Verified live HTTP release upgrade and rollback"

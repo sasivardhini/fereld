@@ -66,7 +66,7 @@ class Sandbox:
             headers={
                 "Authorization": f"Bearer {config.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "OpenModal-SDK"
+                "User-Agent": "Fereld-SDK"
             },
             method="POST"
         )
@@ -100,7 +100,7 @@ class Sandbox:
             headers={
                 "Authorization": f"Bearer {config.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "OpenModal-SDK"
+                "User-Agent": "Fereld-SDK"
             },
             method="POST"
         )

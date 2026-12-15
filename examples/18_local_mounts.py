@@ -1,5 +1,5 @@
 """
-Example 18: Local Directory & Code Mounts (openmodal.Mount)
+Example 18: Local Directory & Code Mounts (fereld.Mount)
 
 Demonstrates syncing local files and Python modules directly into remote
 containers without rebuilding Docker images.
@@ -9,10 +9,10 @@ containers without rebuilding Docker images.
 
 import os
 import shutil
-import openmodal
+import fereld
 
 # Setup a local directory with sample data and python module
-LOCAL_DIR = "/tmp/openmodal_test_mount"
+LOCAL_DIR = "/tmp/fereld_test_mount"
 os.makedirs(LOCAL_DIR, exist_ok=True)
 
 with open(os.path.join(LOCAL_DIR, "config.json"), "w") as f:
@@ -24,10 +24,10 @@ def multiply_add(a, b, c):
     return (a * b) + c
 """)
 
-app = openmodal.App(name="mount-demo")
+app = fereld.App(name="mount-demo")
 
 # Mount local folder into /workspace/app_data
-mount = openmodal.Mount.from_local_dir(
+mount = fereld.Mount.from_local_dir(
     local_path=LOCAL_DIR,
     remote_path="/workspace/app_data"
 )
@@ -55,7 +55,7 @@ def process_with_mounts(x: int, y: int, z: int) -> dict:
 
 def main():
     print("=" * 60)
-    print("📁 OpenModal: Local Code & Directory Mounts (openmodal.Mount)")
+    print("📁 Fereld: Local Code & Directory Mounts (fereld.Mount)")
     print("=" * 60)
 
     print(f"\nMounting local path {LOCAL_DIR} into container /workspace/app_data...")

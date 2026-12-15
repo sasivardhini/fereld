@@ -1,6 +1,6 @@
 """
 Example 48: Kubernetes (K8s) Operator & Helm Chart Integration.
-Demonstrates reconciliation of OpenModalFunction Custom Resource Definitions (CRDs)
+Demonstrates reconciliation of FereldFunction Custom Resource Definitions (CRDs)
 into production Kubernetes Pod specs with GPU device limits and control plane orchestration.
 """
 import os
@@ -11,16 +11,16 @@ repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from deploy.k8s.operator import OpenModalK8sOperator
+from deploy.k8s.operator import FereldK8sOperator
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 48: Kubernetes (K8s) Operator & Helm Integration")
+    print("⚡ Fereld Example 48: Kubernetes (K8s) Operator & Helm Integration")
     print("=" * 70)
 
     # 1. Verify CRD Definitions and Helm Configuration Files
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    crd_path = os.path.join(repo_root, "deploy", "k8s", "crds", "openmodal_crd.yaml")
+    crd_path = os.path.join(repo_root, "deploy", "k8s", "crds", "fereld_crd.yaml")
     helm_chart_path = os.path.join(repo_root, "deploy", "k8s", "helm", "Chart.yaml")
     helm_values_path = os.path.join(repo_root, "deploy", "k8s", "helm", "values.yaml")
 
@@ -32,7 +32,7 @@ def main():
     with open(helm_chart_path, "r") as f:
         chart_data = yaml.safe_load(f)
         print(f"✔ Helm Chart: {chart_data['name']} (v{chart_data['version']}) - {chart_data['description']}")
-        assert chart_data["name"] == "openmodal"
+        assert chart_data["name"] == "fereld"
         assert chart_data["version"] == "1.6.0"
 
     with open(helm_values_path, "r") as f:
@@ -42,15 +42,15 @@ def main():
         assert values_data["controlPlane"]["service"]["port"] == 8080
 
     # 2. Test Kubernetes Operator CRD Reconciliation
-    print("\n2. Initializing OpenModal K8s Operator in 'openmodal-system' namespace...")
-    operator = OpenModalK8sOperator(namespace="openmodal-system")
+    print("\n2. Initializing Fereld K8s Operator in 'fereld-system' namespace...")
+    operator = FereldK8sOperator(namespace="fereld-system")
 
     # Reconcile GPU Function
     print("\n3. Reconciling GPU Function CRD: 'sdxl-inference' (2x NVIDIA A100 GPUs)...")
     gpu_spec = {
         "appName": "sdxl-inference",
         "functionName": "generate",
-        "image": "openmodal/diffusers:latest",
+        "image": "fereld/diffusers:latest",
         "gpu": True,
         "gpuCount": 2
     }
@@ -84,7 +84,7 @@ def main():
     print(f"✔ Namespace: {gpu_pod['metadata']['namespace']}")
     print(f"✔ Container Image: {gpu_pod['spec']['containers'][0]['image']}")
     print(f"✔ Container GPU Limits: {gpu_pod['spec']['containers'][0]['resources']['limits']}")
-    assert gpu_pod["metadata"]["labels"]["openmodal.com/app"] == "sdxl-inference"
+    assert gpu_pod["metadata"]["labels"]["fereld.com/app"] == "sdxl-inference"
     assert gpu_pod["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "2"
 
     print("=" * 70)

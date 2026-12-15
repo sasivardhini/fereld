@@ -1,7 +1,7 @@
 # ADR-001: PostgreSQL-Backed Durable Scheduler with Leases and Fencing Tokens
 
 ## Context
-OpenModal v1.x relied on in-memory `SystemState` structures (`pending_queue`, `workers`) and SQLite without row-level locking or execution fencing. Multi-replica deployments or worker socket drops could cause split-brain scheduling, duplicate execution, or stale worker completions overwriting newer attempts.
+Fereld v1.x relied on in-memory `SystemState` structures (`pending_queue`, `workers`) and SQLite without row-level locking or execution fencing. Multi-replica deployments or worker socket drops could cause split-brain scheduling, duplicate execution, or stale worker completions overwriting newer attempts.
 
 ## Decision
 1. **Unified Backend (`control_plane/db_backend.py`)**: Support PostgreSQL via `psycopg_pool.ConnectionPool` for production/HA while preserving SQLite WAL for lightweight local deployments.

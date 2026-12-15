@@ -1,4 +1,4 @@
-"""Universal `openmodal.yaml` application manifest parser and dependency planner."""
+"""Universal `fereld.yaml` application manifest parser and dependency planner."""
 from __future__ import annotations
 
 from typing import Any, Dict, List
@@ -12,7 +12,7 @@ def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
     except yaml.YAMLError as exc:
         raise ValueError("Invalid YAML manifest") from exc
     if not isinstance(data, dict):
-        raise ValueError("openmodal.yaml must parse to a mapping")
+        raise ValueError("fereld.yaml must parse to a mapping")
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("Manifest 'name' is required")

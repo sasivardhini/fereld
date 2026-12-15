@@ -1,5 +1,5 @@
 """
-Unified database backend abstraction for OpenModal.
+Unified database backend abstraction for Fereld.
 
 Supports:
 - PostgreSQL via psycopg_pool.ConnectionPool (production / HA mode)
@@ -38,7 +38,7 @@ _PG_POOLS: dict[str, Any] = {}
 
 
 def get_database_url() -> str:
-    return (getattr(config, "DATABASE_URL", "") or os.getenv("OPENMODAL_DATABASE_URL", "")).strip()
+    return (getattr(config, "DATABASE_URL", "") or os.getenv("FERELD_DATABASE_URL", "")).strip()
 
 
 def is_postgres(db_url: Optional[str] = None) -> bool:
@@ -76,15 +76,15 @@ def _translate_qmarks_to_pg(sql: str) -> str:
 def _get_pg_pool(dsn: str) -> Any:
     if not HAS_PSYCOPG:
         raise RuntimeError(
-            "PostgreSQL backend requested via OPENMODAL_DATABASE_URL, "
+            "PostgreSQL backend requested via FERELD_DATABASE_URL, "
             "but psycopg[binary,pool] is not installed."
         )
     with _POOL_LOCK:
         pool = _PG_POOLS.get(dsn)
         if pool is None or getattr(pool, "closed", False):
-            min_size = int(os.getenv("OPENMODAL_PG_POOL_MIN", "2"))
-            max_size = int(os.getenv("OPENMODAL_PG_POOL_MAX", "20"))
-            timeout = float(os.getenv("OPENMODAL_PG_POOL_TIMEOUT", "15.0"))
+            min_size = int(os.getenv("FERELD_PG_POOL_MIN", "2"))
+            max_size = int(os.getenv("FERELD_PG_POOL_MAX", "20"))
+            timeout = float(os.getenv("FERELD_PG_POOL_TIMEOUT", "15.0"))
             pool = ConnectionPool(
                 conninfo=dsn,
                 min_size=min_size,

@@ -1,4 +1,4 @@
-export interface OpenModalClientOptions {
+export interface FereldClientOptions {
   baseUrl: string;
   apiKey: string;
 }
@@ -14,11 +14,11 @@ export interface TaskSubmitRequest {
   idempotency_key?: string;
 }
 
-export class OpenModalClient {
+export class FereldClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
 
-  constructor(options: OpenModalClientOptions) {
+  constructor(options: FereldClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
   }
@@ -34,7 +34,7 @@ export class OpenModalClient {
     });
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`OpenModal API ${method} ${path} failed (${res.status}): ${text}`);
+      throw new Error(`Fereld API ${method} ${path} failed (${res.status}): ${text}`);
     }
     return (await res.json()) as T;
   }
@@ -63,3 +63,8 @@ export class OpenModalClient {
     });
   }
 }
+
+/** @deprecated Old name, kept for compatibility. Use FereldClient. */
+export const OpenModalClient = FereldClient;
+/** @deprecated Old name, kept for compatibility. Use FereldClientOptions. */
+export type OpenModalClientOptions = FereldClientOptions;

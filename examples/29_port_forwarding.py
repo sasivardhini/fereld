@@ -1,5 +1,5 @@
 """
-Example 29: Port Forwarding & Container Tunnels (ports=[...] / @openmodal.forward)
+Example 29: Port Forwarding & Container Tunnels (ports=[...] / @fereld.forward)
 Demonstrates exposing arbitrary TCP/HTTP server ports inside a remote container
 directly to the developer's localhost for interactive servers, Jupyter, vLLM, or custom APIs.
 """
@@ -7,9 +7,9 @@ directly to the developer's localhost for interactive servers, Jupyter, vLLM, or
 import time
 import urllib.request
 import threading
-import openmodal
+import fereld
 
-app = openmodal.App("example-port-forward")
+app = fereld.App("example-port-forward")
 
 # Define server running inside container with port 8999 forwarded to host
 @app.function(ports=[8999])

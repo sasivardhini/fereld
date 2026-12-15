@@ -4,14 +4,14 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
-from agent.worker import OpenModalWorker
+from agent.worker import FereldWorker
 from control_plane.routes import sandboxes
 from control_plane.state import WorkerInfo
 
 
 class SandboxRuntimeTests(unittest.TestCase):
     def worker(self, runtimes):
-        worker = object.__new__(OpenModalWorker)
+        worker = object.__new__(FereldWorker)
         worker.active_sandboxes = {}
         worker.docker_client = MagicMock()
         worker.docker_client.info.return_value = {"Runtimes": runtimes}

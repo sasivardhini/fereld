@@ -1,6 +1,6 @@
-# OpenModal 2.0 — System Architecture
+# Fereld 2.0 — System Architecture
 
-OpenModal is a self-hosted AI infrastructure platform built around a FastAPI control plane, PostgreSQL-backed durable state, and Docker/sandbox worker agents.
+Fereld is a self-hosted AI infrastructure platform built around a FastAPI control plane, PostgreSQL-backed durable state, and Docker/sandbox worker agents.
 
 ## Core Components
 
@@ -9,5 +9,5 @@ OpenModal is a self-hosted AI infrastructure platform built around a FastAPI con
 - **Durable Scheduling & HA (`control_plane/durable_scheduler.py`, `control_plane/ha_coordinator.py`, `control_plane/scheduler.py`)**: PostgreSQL `SKIP LOCKED` atomic task claiming, monotonic fencing tokens on `"scheduler_leader"` and task leases, cross-replica worker message routing, and graceful draining (`await scheduler.drain()`).
 - **Application Hosting & Gateway (`control_plane/hosting.py`, `control_plane/build_runner.py`, `control_plane/networking.py`)**: Git commit checkout, bounded-memory subprocess build execution (`deque` ring buffer + process-group cancellation), immutable digest tracking, Caddy validation/atomic cutover/rollback, and Docker managed database provisioning.
 - **Worker Agent (`agent/worker.py`)**: WebSocket worker executing remote Python functions and isolated sandboxes (`docker`, fail-closed `gvisor`/`runsc`, `kata`, `firecracker`).
-- **Browser Sandbox Isolation (`control_plane/agent_platform.py`)**: Browser sessions execute strictly outside the control plane in hardened containers with DNS public-IP checks, `max_redirects=0` redirect validation, and fail-closed container network egress (`OPENMODAL_BROWSER_EGRESS_NETWORK` / `OPENMODAL_BROWSER_EGRESS_PROXY` / `--network=none`).
-- **Clients & UI (`sdk/`, `sdk-ts/`, `dashboard-ui/`)**: Python SDK & CLI, TypeScript SDK (`@openmodal/sdk`), and React + TypeScript dashboard SPA.
+- **Browser Sandbox Isolation (`control_plane/agent_platform.py`)**: Browser sessions execute strictly outside the control plane in hardened containers with DNS public-IP checks, `max_redirects=0` redirect validation, and fail-closed container network egress (`FERELD_BROWSER_EGRESS_NETWORK` / `FERELD_BROWSER_EGRESS_PROXY` / `--network=none`).
+- **Clients & UI (`sdk/`, `sdk-ts/`, `dashboard-ui/`)**: Python SDK & CLI, TypeScript SDK (`@fereld/sdk`), and React + TypeScript dashboard SPA.

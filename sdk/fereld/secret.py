@@ -3,7 +3,7 @@ from typing import Optional, Dict
 
 class Secret:
     """
-    OpenModal Secret: Securely injects environment variables into remote containers.
+    Fereld Secret: Securely injects environment variables into remote containers.
     Supports reference to named secrets stored in the control plane, inline dictionaries,
     or local .env files.
     """

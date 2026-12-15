@@ -1,6 +1,6 @@
 """
-OpenModal Kubernetes Operator (Controller).
-Reconciles OpenModalFunction and OpenModalCluster custom resources,
+Fereld Kubernetes Operator (Controller).
+Reconciles FereldFunction and FereldCluster custom resources,
 managing dynamic worker Pod scheduling and GPU resource allocation on K8s.
 """
 import os
@@ -11,8 +11,8 @@ import subprocess
 from typing import Dict, Any, List
 import yaml
 
-class OpenModalK8sOperator:
-    def __init__(self, namespace: str = "openmodal-system"):
+class FereldK8sOperator:
+    def __init__(self, namespace: str = "fereld-system"):
         self.namespace = namespace
         self.managed_functions: Dict[str, Dict[str, Any]] = {}
         self.managed_hpas: Dict[str, Dict[str, Any]] = {}
@@ -20,7 +20,7 @@ class OpenModalK8sOperator:
 
     def reconcile_function(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Translates an OpenModalFunction custom resource into a Kubernetes Pod manifest
+        Translates a FereldFunction custom resource into a Kubernetes Pod manifest
         with nvidia.com/gpu or MPS resource limits and mounts.
         """
         app_name = spec.get("appName", "default")
@@ -40,9 +40,9 @@ class OpenModalK8sOperator:
                 "name": f"om-{app_name}-{fn_name}",
                 "namespace": self.namespace,
                 "labels": {
-                    "app.kubernetes.io/name": "openmodal-worker",
-                    "openmodal.com/app": app_name,
-                    "openmodal.com/function": fn_name
+                    "app.kubernetes.io/name": "fereld-worker",
+                    "fereld.com/app": app_name,
+                    "fereld.com/function": fn_name
                 }
             },
             "spec": {
@@ -56,7 +56,7 @@ class OpenModalK8sOperator:
                             "requests": {"cpu": "500m", "memory": "1Gi"}
                         },
                         "env": [
-                            {"name": "OPENMODAL_CONTROL_PLANE_URL", "value": "http://openmodal-control-plane:8080"}
+                            {"name": "FERELD_CONTROL_PLANE_URL", "value": "http://fereld-control-plane:8080"}
                         ]
                     }
                 ]
@@ -119,8 +119,8 @@ class OpenModalK8sOperator:
             },
             "spec": {
                 "selector": {
-                    "openmodal.com/app": app_name,
-                    "openmodal.com/function": fn_name,
+                    "fereld.com/app": app_name,
+                    "fereld.com/function": fn_name,
                 },
                 "ports": [{"protocol": "TCP", "port": port, "targetPort": target_port}],
             },

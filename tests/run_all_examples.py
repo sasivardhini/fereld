@@ -1,5 +1,5 @@
 """
-OpenModal Regression Test Runner
+Fereld Regression Test Runner
 Executes all 53 verified example scripts sequentially and generates a consolidated report table.
 """
 
@@ -20,7 +20,7 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
         return False
 
     print("=" * 82)
-    print("⚡ OpenModal Automated Regression Test Suite")
+    print("⚡ Fereld Automated Regression Test Suite")
     print("=" * 82)
     print(f"{'#':<4} {'TEST SCRIPT':<40} {'DURATION':<12} {'RESULT'}")
     print("-" * 82)

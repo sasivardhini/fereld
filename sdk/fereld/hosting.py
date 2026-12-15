@@ -1,6 +1,6 @@
 """Operator-side Docker Compose hosting for trusted application manifests.
 
-Runs on the deployment host, not inside the OpenModal control plane.
+Runs on the deployment host, not inside the Fereld control plane.
 Docker access is privileged; only trusted operators and manifests are supported.
 """
 from pathlib import Path
@@ -75,6 +75,6 @@ def run_host(args):
             subprocess.run(compose_command(args.project, args.file, "validate"), check=True)
         subprocess.run(cmd, check=True)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-        print(f"OpenModal hosting failed: {exc}", file=sys.stderr)
+        print(f"Fereld hosting failed: {exc}", file=sys.stderr)
         return 1
     return 0

@@ -3,11 +3,13 @@ __pycache__/
 *.pyc
 *.pkl
 .DS_Store
+/tmp/fereld_runs/
 /tmp/openmodal_runs/
 dist/
 build/
 *.egg-info/
 logs/
+.fereld.pids
 .openmodal.pids
 *.db
 *.db-wal

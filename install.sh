@@ -35,17 +35,17 @@ case "$ARCH" in
 esac
 
 if [ "$MODE" = "uninstall" ]; then
-    echo "Stopping OpenModal services if running..."
-    if [ -x "$DIR/openmodal_down.sh" ] && [ -f "$DIR/.openmodal.pids" ]; then
-        "$DIR/openmodal_down.sh"
+    echo "Stopping Fereld services if running..."
+    if [ -x "$DIR/fereld_down.sh" ] && [ -f "$DIR/.fereld.pids" ]; then
+        "$DIR/fereld_down.sh"
     fi
     rm -rf "$DIR/.venv"
     if [ "$PURGE" -eq 1 ]; then
-        rm -f "$DIR/openmodal.db" "$DIR/openmodal.db-shm" "$DIR/openmodal.db-wal"
+        rm -f "$DIR/fereld.db" "$DIR/fereld.db-shm" "$DIR/fereld.db-wal" "$DIR/openmodal.db" "$DIR/openmodal.db-shm" "$DIR/openmodal.db-wal"
         rm -rf "$DIR/logs"
-        echo "OpenModal uninstalled and local state purged."
+        echo "Fereld uninstalled and local state purged."
     else
-        echo "OpenModal virtual environment removed (database preserved; pass --purge to remove local SQLite DB)."
+        echo "Fereld virtual environment removed (database preserved; pass --purge to remove local SQLite DB)."
     fi
     exit 0
 fi
@@ -67,7 +67,7 @@ if [ "$MODE" = "doctor" ]; then
     exec "$PY_BIN" "$DIR/scripts/doctor.py"
 fi
 
-echo "Installing OpenModal ($OS/$ARCH_NORM) [mode=$MODE]..."
+echo "Installing Fereld ($OS/$ARCH_NORM) [mode=$MODE]..."
 if [ "$MODE" = "upgrade" ] && [ -d "$DIR/.git" ]; then
     git pull --ff-only || echo "Warning: git pull skipped (local modifications or detached HEAD)."
 fi
@@ -83,4 +83,4 @@ echo ""
 echo "Running environment diagnostics..."
 "$DIR/.venv/bin/python" "$DIR/scripts/doctor.py" || true
 echo ""
-echo "OpenModal ready. Run './openmodal_up.sh' to start the control plane and local worker."
+echo "Fereld ready. Run './fereld_up.sh' to start the control plane and local worker."

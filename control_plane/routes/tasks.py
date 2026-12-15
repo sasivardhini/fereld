@@ -104,7 +104,7 @@ async def create_task(
         raise HTTPException(status_code=429, detail=reason or "Queue capacity exceeded")
 
     task_id = str(uuid.uuid4())
-    resolved_env.setdefault("OPENMODAL_STORE_TOKEN", mint_task_store_token(task_id, org_id))
+    resolved_env.setdefault("FERELD_STORE_TOKEN", mint_task_store_token(task_id, org_id))
     deadline_at = (time.time() + req.deadline_seconds) if req.deadline_seconds and req.deadline_seconds > 0 else None
 
     def _build_task(status: str = "QUEUED", worker_id: Optional[str] = None, started_at: Optional[float] = None, attempt_count: int = 0) -> TaskRecord:
@@ -163,7 +163,7 @@ async def create_task(
                 )
             raise HTTPException(
                 status_code=503,
-                detail="No active worker nodes connected. Run the OpenModal worker agent on a machine!"
+                detail="No active worker nodes connected. Run the Fereld worker agent on a machine!"
             )
 
         task = _build_task(status="QUEUED", attempt_count=0)

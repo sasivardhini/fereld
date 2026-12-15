@@ -8,9 +8,9 @@ runtime duration, estimated self-hosted cost, and estimated commercial cloud sav
 import time
 import json
 import urllib.request
-import openmodal
+import fereld
 
-app = openmodal.App("telemetry-demo-app")
+app = fereld.App("telemetry-demo-app")
 
 @app.function(cpu=2.0)
 def compute_heavy_task(duration_sec: float):
@@ -26,7 +26,7 @@ def gpu_inference_task(duration_sec: float):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("📊 OpenModal: Compute Telemetry & Cost Metering Verification")
+    print("📊 Fereld: Compute Telemetry & Cost Metering Verification")
     print("=" * 70)
 
     # 1. Execute CPU and GPU tasks
@@ -43,13 +43,13 @@ if __name__ == "__main__":
 
     # 2. Query telemetry endpoint
     print("\n👉 [Step 3] Querying /v1/telemetry/usage...")
-    url = f"{openmodal.config.control_plane_url}/v1/telemetry/usage"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {openmodal.config.api_key}"})
+    url = f"{fereld.config.control_plane_url}/v1/telemetry/usage"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {fereld.config.api_key}"})
     with urllib.request.urlopen(req, timeout=5) as res:
         telemetry = json.loads(res.read().decode())
 
     print("\n" + "-" * 70)
-    print("⚡ OpenModal Compute Telemetry Summary:")
+    print("⚡ Fereld Compute Telemetry Summary:")
     print("-" * 70)
     print(f"  • Total Tasks:            {telemetry['total_tasks']}")
     print(f"  • Cumulative CPU-Seconds: {telemetry['total_cpu_seconds']:.2f}s")

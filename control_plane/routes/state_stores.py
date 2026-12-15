@@ -5,7 +5,7 @@ from ..auth import verify_store_or_api_key
 
 router = APIRouter(prefix="/v1/stores")
 
-# Distributed Dict (openmodal.Dict) Endpoints
+# Distributed Dict (fereld.Dict) Endpoints
 @router.get("/dict/{dict_name}/{key}")
 async def get_dict_key(dict_name: str, key: str, auth: dict = Depends(verify_store_or_api_key("read_only"))):
     org_id = auth.get("org_id", "default-org")
@@ -35,7 +35,7 @@ async def get_entire_dict(dict_name: str, auth: dict = Depends(verify_store_or_a
     data = Database.kv_get_all(dict_name, org_id=org_id)
     return {"dict_name": dict_name, "items": data}
 
-# Distributed Queue (openmodal.Queue) Endpoints
+# Distributed Queue (fereld.Queue) Endpoints
 @router.post("/queue/{queue_name}/put")
 async def queue_put_item(queue_name: str, payload: Dict[str, Any] = Body(...), auth: dict = Depends(verify_store_or_api_key("member"))):
     org_id = auth.get("org_id", "default-org")

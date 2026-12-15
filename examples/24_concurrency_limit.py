@@ -5,9 +5,9 @@ with remaining tasks automatically buffered and queued in the control plane.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App("example-concurrency")
+app = fereld.App("example-concurrency")
 
 @app.function(concurrency_limit=2)
 def throttled_worker(worker_id: int) -> dict:

@@ -1,28 +1,28 @@
 """
-Example 26: Full ASGI Web Applications (@openmodal.asgi_app / @app.asgi_app)
+Example 26: Full ASGI Web Applications (@fereld.asgi_app / @app.asgi_app)
 Demonstrates deploying and hosting complete FastAPI / Starlette ASGI applications
-on OpenModal with automatic URL prefix routing, scale-to-zero, and warm container pooling.
+on Fereld with automatic URL prefix routing, scale-to-zero, and warm container pooling.
 """
 
 import json
 import urllib.request
-import openmodal
+import fereld
 
-app = openmodal.App("example-asgi-fastapi")
+app = fereld.App("example-asgi-fastapi")
 
 # Define the container image with FastAPI installed
-image = openmodal.Image.debian_slim().pip_install("fastapi")
+image = fereld.Image.debian_slim().pip_install("fastapi")
 
 @app.function(image=image, keep_warm=60)
-@openmodal.asgi_app()
+@fereld.asgi_app()
 def fastapi_app():
     from fastapi import FastAPI, Request
-    web = FastAPI(title="OpenModal Serverless API")
+    web = FastAPI(title="Fereld Serverless API")
 
     @web.get("/")
     def read_root():
         return {
-            "message": "Hello from FastAPI on OpenModal!",
+            "message": "Hello from FastAPI on Fereld!",
             "runtime": "serverless-container",
             "status": "ok"
         }
@@ -46,7 +46,7 @@ def fastapi_app():
     return web
 
 if __name__ == "__main__":
-    print("🚀 Deploying and testing ASGI FastAPI app on OpenModal...")
+    print("🚀 Deploying and testing ASGI FastAPI app on Fereld...")
 
     base_url = "http://localhost:8080/web/example-asgi-fastapi/fastapi_app"
 
@@ -58,7 +58,7 @@ if __name__ == "__main__":
         data1 = json.loads(res1.read().decode())
         print("✔ Root Response:", data1)
         assert data1["status"] == "ok"
-        assert "FastAPI on OpenModal" in data1["message"]
+        assert "FastAPI on Fereld" in data1["message"]
 
     # 2. Test Subpath GET /items/42?q=searchterm
     print(f"\n📡 [2/3] GET {base_url}/items/42?q=modal-killer")
@@ -72,7 +72,7 @@ if __name__ == "__main__":
 
     # 3. Test POST /echo with JSON payload
     print(f"\n📡 [3/3] POST {base_url}/echo")
-    payload = json.dumps({"framework": "FastAPI", "platform": "OpenModal", "stars": 5000}).encode()
+    payload = json.dumps({"framework": "FastAPI", "platform": "Fereld", "stars": 5000}).encode()
     req3 = urllib.request.Request(
         f"{base_url}/echo",
         data=payload,
@@ -84,7 +84,7 @@ if __name__ == "__main__":
         data3 = json.loads(res3.read().decode())
         print("✔ Echo Response:", data3)
         assert data3["status"] == "echoed"
-        assert data3["payload"]["platform"] == "OpenModal"
+        assert data3["payload"]["platform"] == "Fereld"
 
     print("\n🎉 Example 26 (Full FastAPI ASGI Web App) PASSED perfectly!")
 

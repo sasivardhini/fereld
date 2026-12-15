@@ -13,7 +13,7 @@ from ..auth import verify_api_key, enforce_org_ownership
 
 router = APIRouter(tags=["domains"])
 
-CERT_BASE_DIR = Path(os.getenv("OPENMODAL_CERT_DIR", "/tmp/openmodal_certs"))
+CERT_BASE_DIR = Path(os.getenv("FERELD_CERT_DIR", "/tmp/fereld_certs"))
 _DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,250}[a-z0-9]$")
 
 

@@ -6,13 +6,13 @@ and zero-copy volume mounting for AI model architectures.
 import os
 import shutil
 import tempfile
-import openmodal
+import fereld
 
-app = openmodal.App(name="artifact-app")
+app = fereld.App(name="artifact-app")
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 42: Content-Addressable Model Artifact Registry")
+    print("⚡ Fereld Example 42: Content-Addressable Model Artifact Registry")
     print("=" * 70)
 
     temp_dir = tempfile.mkdtemp(prefix="om_model_")
@@ -34,7 +34,7 @@ def main():
 
         # 2. Upload model artifact v1
         print("📦 Uploading model artifact \033[36mmistral-7b (v1)\033[0m...")
-        artifact_v1 = openmodal.Artifact("mistral-7b", version="v1")
+        artifact_v1 = fereld.Artifact("mistral-7b", version="v1")
         artifact_v1.upload_dir(temp_dir)
 
         manifest_v1 = artifact_v1.manifest()
@@ -47,7 +47,7 @@ def main():
         with open(config_path, "w") as f:
             f.write('{"architectures": ["MistralForCausalLM"], "hidden_size": 4096, "finetune": "lora_v2"}')
 
-        artifact_v2 = openmodal.Artifact("mistral-7b", version="v2")
+        artifact_v2 = fereld.Artifact("mistral-7b", version="v2")
         # Uploading same safetensors file must be deduplicated
         meta = artifact_v2.upload_file(weights_path)
         print(f"✔ Base weights chunk verified and deduplicated (sha256={meta['sha256'][:12]}...)")

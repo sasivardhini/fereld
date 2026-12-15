@@ -91,7 +91,7 @@ def run_cuda_qualification(execute_docker_gpu: bool = True) -> Dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Community NVIDIA GPU qualification for OpenModal")
+    parser = argparse.ArgumentParser(description="Community NVIDIA GPU qualification for Fereld")
     parser.add_argument("--no-docker", action="store_true", help="Skip Docker --gpus container test")
     args = parser.parse_args()
     print(json.dumps(run_cuda_qualification(execute_docker_gpu=not args.no_docker), indent=2))

@@ -11,21 +11,21 @@ if TYPE_CHECKING:
 def enter():
     """Decorator to mark a method to run once when the remote class instance initializes."""
     def decorator(fn: Callable):
-        fn.__openmodal_enter__ = True
+        fn.__fereld_enter__ = True
         return fn
     return decorator
 
 def exit():
     """Decorator to mark a method to run when the remote class instance tears down / finishes."""
     def decorator(fn: Callable):
-        fn.__openmodal_exit__ = True
+        fn.__fereld_exit__ = True
         return fn
     return decorator
 
 def method():
     """Decorator to mark a method on a class as remotely callable."""
     def decorator(fn: Callable):
-        fn.__openmodal_method__ = True
+        fn.__fereld_method__ = True
         return fn
     return decorator
 
@@ -84,8 +84,8 @@ class RemoteClassInstance:
             # Execute all methods decorated with @enter()
             for attr_name in dir(instance):
                 attr = getattr(instance, attr_name)
-                if callable(attr) and getattr(attr, "__openmodal_enter__", False):
-                    print(f"🔥 [OpenModal @enter] Initializing lifecycle: {attr_name}()")
+                if callable(attr) and (getattr(attr, "__fereld_enter__", False) or getattr(attr, "__openmodal_enter__", False)):
+                    print(f"🔥 [Fereld @enter] Initializing lifecycle: {attr_name}()")
                     attr()
 
             try:
@@ -96,8 +96,8 @@ class RemoteClassInstance:
                 # Execute all methods decorated with @exit()
                 for attr_name in dir(instance):
                     attr = getattr(instance, attr_name)
-                    if callable(attr) and getattr(attr, "__openmodal_exit__", False):
-                        print(f"🧹 [OpenModal @exit] Running teardown lifecycle: {attr_name}()")
+                    if callable(attr) and (getattr(attr, "__fereld_exit__", False) or getattr(attr, "__openmodal_exit__", False)):
+                        print(f"🧹 [Fereld @exit] Running teardown lifecycle: {attr_name}()")
                         try:
                             attr()
                         except Exception as e:

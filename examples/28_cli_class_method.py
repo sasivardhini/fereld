@@ -1,24 +1,24 @@
 """
-Example 28: Parameterized Class CLI Runner (openmodal run script.py::Class.method)
+Example 28: Parameterized Class CLI Runner (fereld run script.py::Class.method)
 Demonstrates invoking stateful class methods directly from the CLI with flag type casting,
 automatic @enter() weight initialization, and remote execution.
 """
 
 import sys
 import subprocess
-import openmodal
+import fereld
 
-app = openmodal.App("example-class-cli")
+app = fereld.App("example-class-cli")
 
 @app.cls()
 class SentimentModel:
-    @openmodal.enter()
+    @fereld.enter()
     def load_model(self):
         print("🧠 [SentimentModel @enter] Initializing neural weights into VRAM...", flush=True)
         self.model_loaded = True
 
     def classify(self, text: str, threshold: float = 0.5) -> dict:
-        is_positive = "openmodal" in text.lower() or "rocks" in text.lower()
+        is_positive = "fereld" in text.lower() or "rocks" in text.lower()
         return {
             "text": text,
             "threshold": threshold,
@@ -27,11 +27,11 @@ class SentimentModel:
         }
 
 if __name__ == "__main__":
-    print("🚀 Testing openmodal run script.py::SentimentModel.classify via CLI...")
+    print("🚀 Testing fereld run script.py::SentimentModel.classify via CLI...")
     cmd = [
-        sys.executable, "-m", "openmodal.cli", "run",
+        sys.executable, "-m", "fereld.cli", "run",
         "examples/28_cli_class_method.py::SentimentModel.classify",
-        "--text", "OpenModal rocks",
+        "--text", "Fereld rocks",
         "--threshold", "0.75"
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)

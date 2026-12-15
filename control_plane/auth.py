@@ -8,7 +8,7 @@ from .database import Database
 
 
 def _store_signing_key() -> bytes:
-    seed = f"{config.ADMIN_API_KEY or ''}:{config.CLUSTER_TOKEN or ''}:openmodal-store".encode("utf-8")
+    seed = f"{config.ADMIN_API_KEY or ''}:{config.CLUSTER_TOKEN or ''}:fereld-store".encode("utf-8")
     return hashlib.sha256(seed).digest()
 
 

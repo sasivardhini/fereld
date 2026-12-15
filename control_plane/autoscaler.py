@@ -9,13 +9,13 @@ class CloudBurstAutoscaler:
     """
     Cloud-Bursting BYOC Autoscaler.
 
-    Cloud bursting requires a real configured infrastructure provider (OPENMODAL_CLOUD_PROVIDER).
+    Cloud bursting requires a real configured infrastructure provider (FERELD_CLOUD_PROVIDER).
     Local fake subprocess workers with simulated A100 GPUs are intentionally disabled so capacity
     and hardware failures remain explicit.
     """
 
     def __init__(self):
-        self.provider: str = os.getenv("OPENMODAL_CLOUD_PROVIDER", "unconfigured").strip().lower() or "unconfigured"
+        self.provider: str = os.getenv("FERELD_CLOUD_PROVIDER", "unconfigured").strip().lower() or "unconfigured"
         self.enabled: bool = False
         self.max_cloud_workers: int = 4
         self.scale_up_queue_threshold: int = 1
@@ -82,7 +82,7 @@ class CloudBurstAutoscaler:
             "message": (
                 None
                 if configured
-                else "Cloud-bursting is disabled (no real cloud infrastructure provider configured; set OPENMODAL_CLOUD_PROVIDER or join additional real workers)."
+                else "Cloud-bursting is disabled (no real cloud infrastructure provider configured; set FERELD_CLOUD_PROVIDER or join additional real workers)."
             ),
             "queue_depth": len(state.pending_queue),
             "total_available_capacity": total_capacity,

@@ -1,14 +1,14 @@
 {{/*
 Expand the name of the chart.
 */}}
-{{- define "openmodal.name" -}}
+{{- define "fereld.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
 Create a default fully qualified app name.
 */}}
-{{- define "openmodal.fullname" -}}
+{{- define "fereld.fullname" -}}
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
@@ -24,9 +24,9 @@ Create a default fully qualified app name.
 {{/*
 Common labels
 */}}
-{{- define "openmodal.labels" -}}
+{{- define "fereld.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
-{{ include "openmodal.selectorLabels" . }}
+{{ include "fereld.selectorLabels" . }}
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
@@ -36,30 +36,30 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/*
 Selector labels
 */}}
-{{- define "openmodal.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "openmodal.name" . }}
+{{- define "fereld.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "fereld.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
-Name of the Kubernetes Secret holding OPENMODAL_API_KEY and OPENMODAL_CLUSTER_TOKEN
+Name of the Kubernetes Secret holding FERELD_API_KEY and FERELD_CLUSTER_TOKEN
 */}}
-{{- define "openmodal.authSecretName" -}}
+{{- define "fereld.authSecretName" -}}
 {{- if .Values.auth.existingSecret -}}
 {{- .Values.auth.existingSecret -}}
 {{- else -}}
-{{- printf "%s-auth" (include "openmodal.fullname" .) -}}
+{{- printf "%s-auth" (include "fereld.fullname" .) -}}
 {{- end -}}
 {{- end }}
 
 {{/*
 Name of the PersistentVolumeClaim for control-plane SQLite storage
 */}}
-{{- define "openmodal.pvcName" -}}
+{{- define "fereld.pvcName" -}}
 {{- if .Values.controlPlane.persistence.existingClaim -}}
 {{- .Values.controlPlane.persistence.existingClaim -}}
 {{- else -}}
-{{- printf "%s-data" (include "openmodal.fullname" .) -}}
+{{- printf "%s-data" (include "fereld.fullname" .) -}}
 {{- end -}}
 {{- end }}
 

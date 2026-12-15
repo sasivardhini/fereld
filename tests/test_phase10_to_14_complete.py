@@ -54,30 +54,30 @@ class TestPhase10To14Complete(unittest.TestCase):
         tok = _make_hs256_jwt(
             {
                 "iss": "https://idp.example.com",
-                "aud": "openmodal-api",
+                "aud": "fereld-api",
                 "sub": "usr-123",
                 "email": "eng@example.com",
-                "openmodal_org": "org-sso",
+                "fereld_org": "org-sso",
                 "groups": ["admin"],
                 "exp": now + 300,
             },
             secret,
         )
-        res = verify_oidc_jwt(tok, expected_issuer="https://idp.example.com", expected_audience="openmodal-api", hs256_secret=secret, now=now)
+        res = verify_oidc_jwt(tok, expected_issuer="https://idp.example.com", expected_audience="fereld-api", hs256_secret=secret, now=now)
         self.assertEqual(res["org_id"], "org-sso")
         self.assertEqual(res["role"], "admin")
 
         # Expired token rejected
         expired_tok = _make_hs256_jwt(
-            {"iss": "https://idp.example.com", "aud": "openmodal-api", "exp": now - 10},
+            {"iss": "https://idp.example.com", "aud": "fereld-api", "exp": now - 10},
             secret,
         )
         with self.assertRaises(ValueError):
-            verify_oidc_jwt(expired_tok, expected_issuer="https://idp.example.com", expected_audience="openmodal-api", hs256_secret=secret, now=now)
+            verify_oidc_jwt(expired_tok, expected_issuer="https://idp.example.com", expected_audience="fereld-api", hs256_secret=secret, now=now)
 
         # Bad signature rejected
         with self.assertRaises(ValueError):
-            verify_oidc_jwt(tok, expected_issuer="https://idp.example.com", expected_audience="openmodal-api", hs256_secret="wrong", now=now)
+            verify_oidc_jwt(tok, expected_issuer="https://idp.example.com", expected_audience="fereld-api", hs256_secret="wrong", now=now)
 
     def test_openbao_kv_v2_client(self):
         store = {}
@@ -141,7 +141,7 @@ class TestPhase10To14Complete(unittest.TestCase):
         asyncio.run(_export())
 
     def test_postgres_concurrent_250_task_scale_claim(self):
-        dsn = os.getenv("OPENMODAL_TEST_POSTGRES_URL", "postgresql://sasivardhini@localhost:5432/openmodal_test")
+        dsn = os.getenv("FERELD_TEST_POSTGRES_URL", "postgresql://sasivardhini@localhost:5432/fereld_test")
         try:
             import psycopg
             with psycopg.connect(dsn, connect_timeout=2) as conn:
@@ -211,15 +211,15 @@ class TestPhase10To14Complete(unittest.TestCase):
 
     def test_postgres_1000_workers_and_100k_queued_tasks_scale(self):
         pg_url = (
-            os.environ.get("OPENMODAL_TEST_POSTGRES_URL")
-            or os.environ.get("OPENMODAL_POSTGRES_TEST_URL")
-            or os.environ.get("OPENMODAL_TEST_DATABASE_URL")
+            os.environ.get("FERELD_TEST_POSTGRES_URL")
+            or os.environ.get("FERELD_POSTGRES_TEST_URL")
+            or os.environ.get("FERELD_TEST_DATABASE_URL")
             or ""
         ).strip()
         if not pg_url:
-            if os.environ.get("OPENMODAL_REQUIRE_POSTGRES") == "1":
-                self.fail("OPENMODAL_TEST_POSTGRES_URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
-            self.skipTest("PostgreSQL scale test requires OPENMODAL_TEST_POSTGRES_URL")
+            if os.environ.get("FERELD_REQUIRE_POSTGRES") == "1":
+                self.fail("FERELD_TEST_POSTGRES_URL missing while FERELD_REQUIRE_POSTGRES=1")
+            self.skipTest("PostgreSQL scale test requires FERELD_TEST_POSTGRES_URL")
 
         from control_plane.db_backend import get_db
         from control_plane.durable_scheduler import DurableScheduler
@@ -285,7 +285,7 @@ class TestPhase10To14Complete(unittest.TestCase):
             self.assertEqual(len(claimed_ids), 120)
             self.assertEqual(len(set(claimed_ids)), 120)
 
-            # Cleanup synthetic scale rows so openmodal_test remains fast for other tests
+            # Cleanup synthetic scale rows so fereld_test remains fast for other tests
             conn = get_db()
             cur = conn.cursor()
             try:

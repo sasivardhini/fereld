@@ -27,13 +27,13 @@ class Image:
 
     @classmethod
     def from_dockerfile(cls, path: str) -> "Image":
-        """Builds an OpenModal container image directly from an existing Dockerfile on disk."""
+        """Builds a Fereld container image directly from an existing Dockerfile on disk."""
         with open(path, "r") as f:
             content = f.read()
         digest = hashlib.sha256(content.encode()).hexdigest()[:12]
         img = cls()
         img._custom_dockerfile = content
-        img._custom_tag = f"openmodal-cache:{digest}"
+        img._custom_tag = f"fereld-cache:{digest}"
         return img
 
     def pip_install(self, *packages: str) -> "Image":
@@ -133,7 +133,7 @@ class Image:
             "bf": [f"{bf['name']}_{bf['payload_b64'][:24]}" for bf in self.build_functions]
         }
         digest = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()[:12]
-        return f"openmodal-cache:{digest}"
+        return f"fereld-cache:{digest}"
 
     def to_dockerfile(self) -> str:
         """Generates the Dockerfile instructions to build this layer."""

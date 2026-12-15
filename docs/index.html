@@ -34,12 +34,12 @@
 <pre>git clone https://github.com/sasivardhini/fereld.git
 cd fereld
 ./install.sh
-./openmodal_up.sh</pre>
+./fereld_up.sh</pre>
 
   <p>Then run a function on a worker:</p>
-<pre>import openmodal
+<pre>import fereld
 
-app = openmodal.App("hello")
+app = fereld.App("hello")
 
 @app.function(cpu=1.0, memory=512)
 def square(x: int) -&gt; int:
@@ -48,7 +48,7 @@ def square(x: int) -&gt; int:
 if __name__ == "__main__":
     print(square.remote(12))   # 144</pre>
 
-  <p>On a MacBook with the Docker image already pulled, this returns in under a second. Stop it with <code>./openmodal_down.sh</code>.</p>
+  <p>On a MacBook with the Docker image already pulled, this returns in under a second. Stop it with <code>./fereld_down.sh</code>.</p>
 
   <h2>What else it does</h2>
   <ul>

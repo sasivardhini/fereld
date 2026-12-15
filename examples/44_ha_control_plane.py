@@ -5,8 +5,8 @@ Demonstrates distributed leader election, replica heartbeat sync, and cluster no
 import time
 import json
 import urllib.request
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
 def api_call(path: str, method: str = "GET", data: dict = None):
     url = f"{config.control_plane_url}{path}"
@@ -17,7 +17,7 @@ def api_call(path: str, method: str = "GET", data: dict = None):
         headers={
             "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "OpenModal-SDK"
+            "User-Agent": "Fereld-SDK"
         },
         method=method
     )
@@ -26,7 +26,7 @@ def api_call(path: str, method: str = "GET", data: dict = None):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 44: High-Availability (HA) Control Plane Clustering")
+    print("⚡ Fereld Example 44: High-Availability (HA) Control Plane Clustering")
     print("=" * 70)
 
     # 1. Fetch HA status

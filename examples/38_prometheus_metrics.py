@@ -7,12 +7,12 @@ active container capacities, and cloud cost-savings counters into Prometheus & G
 """
 
 import urllib.request
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("📊 OpenModal: Prometheus & OpenTelemetry Metrics Verification")
+    print("📊 Fereld: Prometheus & OpenTelemetry Metrics Verification")
     print("=" * 70)
 
     # 1. Fetch raw Prometheus metrics from Control Plane
@@ -48,13 +48,13 @@ if __name__ == "__main__":
 
     # Check essential metrics exist
     essential_prefixes = [
-        "openmodal_tasks_total",
-        "openmodal_task_duration_seconds",
-        "openmodal_workers_active",
-        "openmodal_worker_active_containers",
-        "openmodal_worker_max_containers",
-        "openmodal_cost_savings_dollars_total",
-        "openmodal_workflows_total"
+        "fereld_tasks_total",
+        "fereld_task_duration_seconds",
+        "fereld_workers_active",
+        "fereld_worker_active_containers",
+        "fereld_worker_max_containers",
+        "fereld_cost_savings_dollars_total",
+        "fereld_workflows_total"
     ]
 
     for prefix in essential_prefixes:
@@ -63,9 +63,9 @@ if __name__ == "__main__":
         print(f"  • Found: {matching[0]} = {parsed_metrics[matching[0]]}")
 
     # 3. Verify task duration percentiles
-    p50_key = 'openmodal_task_duration_seconds{quantile="0.5"}'
-    p95_key = 'openmodal_task_duration_seconds{quantile="0.95"}'
-    p99_key = 'openmodal_task_duration_seconds{quantile="0.99"}'
+    p50_key = 'fereld_task_duration_seconds{quantile="0.5"}'
+    p95_key = 'fereld_task_duration_seconds{quantile="0.95"}'
+    p99_key = 'fereld_task_duration_seconds{quantile="0.99"}'
     assert p50_key in parsed_metrics
     assert p95_key in parsed_metrics
     assert p99_key in parsed_metrics

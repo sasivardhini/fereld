@@ -1,10 +1,10 @@
 """
-OpenModal Example 13: Custom Dockerfile Images (Image.from_dockerfile)
+Fereld Example 13: Custom Dockerfile Images (Image.from_dockerfile)
 Demonstrates building and caching images directly from an on-disk Dockerfile.
 """
 
 import os
-import openmodal
+import fereld
 
 # 1. Create a custom Dockerfile on disk
 DOCKERFILE_PATH = "Dockerfile.custom_test"
@@ -15,9 +15,9 @@ RUN echo "Hello from custom Dockerfile layer!" > /custom_stamp.txt
 """)
 
 # 2. Reference the Dockerfile via Image.from_dockerfile
-custom_image = openmodal.Image.from_dockerfile(DOCKERFILE_PATH)
+custom_image = fereld.Image.from_dockerfile(DOCKERFILE_PATH)
 
-app = openmodal.App(name="dockerfile-image-app")
+app = fereld.App(name="dockerfile-image-app")
 
 @app.function(image=custom_image)
 def test_dockerfile_env():
@@ -36,7 +36,7 @@ def test_dockerfile_env():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🔨 [OpenModal] Testing Image.from_dockerfile()")
+    print("🔨 [Fereld] Testing Image.from_dockerfile()")
     print("=" * 65)
 
     print("\nCalling test_dockerfile_env.remote()...")

@@ -2,14 +2,14 @@
 Example 22: Ephemeral CLI Runner & @app.local_entrypoint()
 
 Run directly from terminal using:
-    openmodal run examples/22_cli_entrypoint.py --count 5 --tag "AI-Batch"
+    fereld run examples/22_cli_entrypoint.py --count 5 --tag "AI-Batch"
 Or target specific remote function:
-    openmodal run examples/22_cli_entrypoint.py::square_compute --num 9
+    fereld run examples/22_cli_entrypoint.py::square_compute --num 9
 """
 
-import openmodal
+import fereld
 
-app = openmodal.App(name="cli-runner-demo")
+app = fereld.App(name="cli-runner-demo")
 
 @app.function()
 def square_compute(num: int) -> int:

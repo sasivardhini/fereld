@@ -1,12 +1,12 @@
 """
-Example 51: Interactive Remote Post-Mortem Debugger (openmodal debug).
+Example 51: Interactive Remote Post-Mortem Debugger (fereld debug).
 Demonstrates post-mortem exception trapping, remote container state inspection,
 and traceback resolution when tasks fail during development.
 """
 import os
-import openmodal
+import fereld
 
-app = openmodal.App(name="debug-test-app")
+app = fereld.App(name="debug-test-app")
 
 @app.function()
 def faulty_computation(x: int, y: int):
@@ -17,12 +17,12 @@ def faulty_computation(x: int, y: int):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 51: Interactive Remote Post-Mortem Debugger")
+    print("⚡ Fereld Example 51: Interactive Remote Post-Mortem Debugger")
     print("=" * 70)
 
     # 1. Enable Debug Mode
-    os.environ["OPENMODAL_DEBUG"] = "1"
-    print("\n1. Enabled OPENMODAL_DEBUG=1 post-mortem hook.")
+    os.environ["FERELD_DEBUG"] = "1"
+    print("\n1. Enabled FERELD_DEBUG=1 post-mortem hook.")
 
     # 2. Test Successful Remote Call with Debug Enabled
     print("\n2. Calling faulty_computation.remote(100, 5)...")

@@ -1,20 +1,20 @@
 """
-Example 49: Programmatic Agentic Sandboxes (openmodal.Sandbox).
+Example 49: Programmatic Agentic Sandboxes (fereld.Sandbox).
 Demonstrates Modal-style programmatic container creation, live command execution,
 streamed stdout/stderr capture, and clean container termination.
 """
 import time
-import openmodal
+import fereld
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 49: Programmatic Agentic Sandboxes (Sandbox.create)")
+    print("⚡ Fereld Example 49: Programmatic Agentic Sandboxes (Sandbox.create)")
     print("=" * 70)
 
     # 1. Programmatically Create Sandbox Container
     print("\n1. Booting programmatic sandbox container (python:3.10-slim)...")
     start = time.time()
-    sb = openmodal.Sandbox.create(
+    sb = fereld.Sandbox.create(
         image="python:3.10-slim",
         timeout=300,
         cpu=1.0,
@@ -55,7 +55,7 @@ def main():
 
         # 4. Context Manager Verification
         print("\n4. Testing context manager auto-termination...")
-        with openmodal.Sandbox.create(image="python:3.10-slim") as sb2:
+        with fereld.Sandbox.create(image="python:3.10-slim") as sb2:
             proc3 = sb2.exec("python", "-c", "print(42 * 2)")
             val = proc3.stdout.read().strip()
             print(f"✔ Ephemeral sandbox computation: {val}")

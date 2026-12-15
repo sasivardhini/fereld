@@ -50,9 +50,9 @@ async def _asgi_request(app, method: str, path: str, headers=None, body: bytes =
 
 class TestWorkerErrorHandling(unittest.TestCase):
     def test_execute_task_reports_failed_when_container_creation_raises(self):
-        from agent.worker import OpenModalWorker
+        from agent.worker import FereldWorker
 
-        worker = object.__new__(OpenModalWorker)
+        worker = object.__new__(FereldWorker)
         worker.server_url = "http://localhost:8080"
         worker.worker_id = "test-worker"
         worker.specs = {"gpus": []}
@@ -81,9 +81,9 @@ class TestWorkerErrorHandling(unittest.TestCase):
         self.assertIn("Docker daemon socket dropped", failed_msgs[0]["error"])
 
     def test_create_sandbox_applies_cpu_and_memory_limits(self):
-        from agent.worker import OpenModalWorker
+        from agent.worker import FereldWorker
 
-        worker = object.__new__(OpenModalWorker)
+        worker = object.__new__(FereldWorker)
         worker.active_sandboxes = {}
         worker.docker_client = MagicMock()
         fake_container = MagicMock()
@@ -110,7 +110,7 @@ class TestWorkerErrorHandling(unittest.TestCase):
 
 class TestSDKDefaultTimeout(unittest.TestCase):
     def test_function_call_default_timeout_prevents_infinite_hang(self):
-        from openmodal.function import FunctionCall
+        from fereld.function import FunctionCall
 
         call = FunctionCall("task-timeout-1234")
 
@@ -125,7 +125,7 @@ class TestSDKDefaultTimeout(unittest.TestCase):
                 await asyncio.sleep(5)
                 return "{}"
 
-        with patch.dict(os.environ, {"OPENMODAL_TASK_TIMEOUT": "0.1"}):
+        with patch.dict(os.environ, {"FERELD_TASK_TIMEOUT": "0.1"}):
             with patch("websockets.connect", return_value=NeverEndingWS()):
                 with self.assertRaises(TimeoutError):
                     asyncio.run(call.get_async())
@@ -137,13 +137,13 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
 
         expected_root = Path(__file__).resolve().parent.parent
         self.assertEqual(cp_config.BASE_DIR, expected_root)
-        self.assertEqual(cp_config.DB_PATH, expected_root / "openmodal.db")
+        self.assertEqual(cp_config.DB_PATH, expected_root / "fereld.db")
         db_source = (expected_root / "control_plane" / "database.py").read_text(encoding="utf-8")
         self.assertNotIn("/Users/", db_source)
 
     def test_auth_required_on_openai_status_and_cancel(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            temp_db = os.path.join(tmpdir, "test_openmodal.db")
+            temp_db = os.path.join(tmpdir, "test_fereld.db")
             with patch("control_plane.config.DB_PATH", Path(temp_db)):
                 import control_plane.config as cp_config
                 from control_plane.main import app
@@ -234,7 +234,7 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
         self.assertEqual(ctx2.exception.status_code, 400)
 
     def test_snapshot_path_traversal_protection(self):
-        from sdk.openmodal.snapshot import Snapshot
+        from sdk.fereld.snapshot import Snapshot
 
         # Valid snapshot id
         self.assertEqual(Snapshot._validate_snapshot_id("my-model-weights_v1"), "my-model-weights_v1")

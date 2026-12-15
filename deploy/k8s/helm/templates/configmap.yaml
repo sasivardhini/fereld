@@ -1,13 +1,13 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "openmodal.fullname" . }}-config
+  name: {{ include "fereld.fullname" . }}-config
   labels:
-    {{- include "openmodal.labels" . | nindent 4 }}
+    {{- include "fereld.labels" . | nindent 4 }}
 data:
-  OPENMODAL_CLUSTER_NAME: {{ .Values.global.clusterName | quote }}
-  OPENMODAL_PORT: "8080"
-  OPENMODAL_HOST: "0.0.0.0"
+  FERELD_CLUSTER_NAME: {{ .Values.global.clusterName | quote }}
+  FERELD_PORT: "8080"
+  FERELD_HOST: "0.0.0.0"
   {{- range $key, $val := .Values.controlPlane.env }}
   {{ $key }}: {{ $val | quote }}
   {{- end }}

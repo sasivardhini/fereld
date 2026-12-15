@@ -16,7 +16,7 @@ Requirements: Linux or macOS, Python 3.9 or newer, and a running Docker daemon.
 git clone https://github.com/sasivardhini/fereld.git
 cd fereld
 ./install.sh
-./openmodal_up.sh
+./fereld_up.sh
 ```
 
 This starts the control plane and one local worker on `http://127.0.0.1:8080`. The dashboard is at `http://127.0.0.1:8080/dashboard`.
@@ -24,9 +24,9 @@ This starts the control plane and one local worker on `http://127.0.0.1:8080`. T
 Save this as `hello.py` and run it with `.venv/bin/python hello.py`:
 
 ```python
-import openmodal
+import fereld
 
-app = openmodal.App("hello")
+app = fereld.App("hello")
 
 @app.function(cpu=1.0, memory=512)
 def square(x: int) -> int:
@@ -36,16 +36,16 @@ if __name__ == "__main__":
     print(square.remote(12))  # runs in a container on a worker, prints 144
 ```
 
-Stop everything with `./openmodal_down.sh`.
+Stop everything with `./fereld_down.sh`.
 
-On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `openmodal_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
+On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `fereld_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
 
-The project was renamed from OpenModal. The Python import name, CLI command (`openmodal`), scripts and environment variables (`OPENMODAL_*`) still use the old name.
+Fereld used to be called OpenModal. Old setups keep working for now: `import openmodal`, the `openmodal` command, `openmodal_up.sh`, `OPENMODAL_*` environment variables and an existing `~/.openmodal` directory or `openmodal.db` are all still read. These aliases will be removed in a later release.
 
 ## What it does
 
 - Remote Python functions: decorate a function with `@app.function` and call `.remote()`, `.map()` or `.spawn()`. Examples are in [examples/](examples/).
-- Workers: connect another machine with `openmodal worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
+- Workers: connect another machine with `fereld worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
 - Application hosting: deploy a Git repository or Docker Compose project, keep a release history, and roll back to an earlier image digest. See the [hosting guide](docs/hosting.md).
 - Managed services: Postgres, Redis and other templates run as containers next to your apps.
 - Sandboxes: run untrusted code under gVisor (`runsc`) with networking restricted. See [sandbox runtimes](docs/sandbox-runtimes.md).

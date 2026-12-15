@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from .database import Database
 
-VOLUMES_DIR = Path("/tmp/openmodal_volumes")
+VOLUMES_DIR = Path("/tmp/fereld_volumes")
 
 
 def volume_path(name: str, subpath: str = "") -> Path:

@@ -5,7 +5,7 @@ from temporalio import workflow
 
 
 @workflow.defn
-class OpenModalTimerWorkflow:
+class FereldTimerWorkflow:
     @workflow.run
     async def run(self, durations: list[int]) -> list[int]:
         for seconds in durations:

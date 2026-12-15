@@ -6,10 +6,10 @@ per-request adapter swapping on top of a continuous batching base model.
 import time
 import json
 import urllib.request
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App(name="lora-serving-app")
+app = fereld.App(name="lora-serving-app")
 
 
 @app.llm(model="meta-llama/Meta-Llama-3-8B-Instruct", engine="custom", gpu=False)
@@ -29,7 +29,7 @@ def serve_medical(prompt: str):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping")
+    print("⚡ Fereld Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"

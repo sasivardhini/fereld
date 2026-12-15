@@ -1,11 +1,11 @@
 # gVisor sandbox runtime preview
 
-For programmatic CPU sandboxes, OpenModal supports an explicit gVisor execution option on trusted Linux workers with the Docker runsc runtime installed. Follow the official installation instructions at https://gvisor.dev/docs/user_guide/install/ and production guidance. Verify the runtime independently with Docker before joining the worker. The control plane only chooses workers advertising the requested runtime. The worker verifies the runtime again at launch and inspects the created container. No default-runtime fallback is allowed.
+For programmatic CPU sandboxes, Fereld supports an explicit gVisor execution option on trusted Linux workers with the Docker runsc runtime installed. Follow the official installation instructions at https://gvisor.dev/docs/user_guide/install/ and production guidance. Verify the runtime independently with Docker before joining the worker. The control plane only chooses workers advertising the requested runtime. The worker verifies the runtime again at launch and inspects the created container. No default-runtime fallback is allowed.
 
 ```python
-import openmodal
+import fereld
 
-with openmodal.Sandbox.create(runtime="gvisor", image="python:3.10-slim", timeout=90) as sandbox:
+with fereld.Sandbox.create(runtime="gvisor", image="python:3.10-slim", timeout=90) as sandbox:
     result = sandbox.exec("python", "-c", "print(6 * 7)")
     assert result.wait() == 0
     print(result.stdout.read())

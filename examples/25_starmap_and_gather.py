@@ -1,13 +1,13 @@
 """
-Example 25: Starmap & Gather (fn.starmap & openmodal.gather)
+Example 25: Starmap & Gather (fn.starmap & fereld.gather)
 Demonstrates parallel execution with tuple argument unpacking (starmap)
 and blocking on multiple asynchronous FunctionCall handles simultaneously (gather).
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App("example-starmap-gather")
+app = fereld.App("example-starmap-gather")
 
 @app.function()
 def calculate_power(base: int, exponent: int) -> int:
@@ -32,14 +32,14 @@ if __name__ == "__main__":
     print("✔ Starmap (3 args) results ((a * b) + c):", starmap_3_results)
     assert starmap_3_results == [20, 13, 150], f"Unexpected starmap 3-args results: {starmap_3_results}"
 
-    # 3. Test openmodal.gather(*calls)
-    print("\n🚀 Testing openmodal.gather()...")
+    # 3. Test fereld.gather(*calls)
+    print("\n🚀 Testing fereld.gather()...")
     call1 = calculate_power.spawn(2, 8)   # 256
     call2 = calculate_power.spawn(4, 3)   # 64
     call3 = multiply_add.spawn(7, 8, 4)  # 60
 
     print(f"⚡ Spawned calls: {call1.task_id[:8]}, {call2.task_id[:8]}, {call3.task_id[:8]}")
-    gathered_results = openmodal.gather(call1, call2, call3)
+    gathered_results = fereld.gather(call1, call2, call3)
     print("✔ Gathered results:", gathered_results)
     assert gathered_results == [256, 64, 60], f"Unexpected gather results: {gathered_results}"
 

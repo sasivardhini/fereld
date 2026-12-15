@@ -1,7 +1,7 @@
 """
 Durable distributed scheduler, execution leases, fencing tokens, resource reservations,
 fair tenant scheduling, dead-letter queue, transactional outbox, and backup/retention
-for OpenModal (PostgreSQL + SQLite).
+for Fereld (PostgreSQL + SQLite).
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from . import config
 from .db_backend import db_transaction, get_database_url, get_db, is_postgres
 
-DEFAULT_LEASE_TTL_SECONDS = float(os.getenv("OPENMODAL_TASK_LEASE_TTL", "60.0"))
-MAX_GLOBAL_QUEUED_TASKS = int(os.getenv("OPENMODAL_MAX_QUEUED_TASKS", "10000"))
-DEFAULT_RETRY_MAX_BACKOFF = float(os.getenv("OPENMODAL_MAX_RETRY_BACKOFF", "300.0"))
+DEFAULT_LEASE_TTL_SECONDS = float(os.getenv("FERELD_TASK_LEASE_TTL", "60.0"))
+MAX_GLOBAL_QUEUED_TASKS = int(os.getenv("FERELD_MAX_QUEUED_TASKS", "10000"))
+DEFAULT_RETRY_MAX_BACKOFF = float(os.getenv("FERELD_MAX_RETRY_BACKOFF", "300.0"))
 
 
 def parse_memory_gb(mem: Optional[str]) -> float:

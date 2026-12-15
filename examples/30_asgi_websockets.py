@@ -1,21 +1,21 @@
 """
-Example 30: WebSockets in ASGI Web Apps (@openmodal.asgi_app with @web_app.websocket)
-Demonstrates bidirectional WebSocket streaming directly through OpenModal's scale-to-zero
+Example 30: WebSockets in ASGI Web Apps (@fereld.asgi_app with @web_app.websocket)
+Demonstrates bidirectional WebSocket streaming directly through Fereld's scale-to-zero
 ASGI application proxy for real-time chat, LLM live streaming, or collaborative apps.
 """
 
 import asyncio
 import json
 import websockets
-import openmodal
+import fereld
 
-app = openmodal.App("example-asgi-ws")
+app = fereld.App("example-asgi-ws")
 
 # Define the container image with FastAPI installed
-image = openmodal.Image.debian_slim().pip_install("fastapi")
+image = fereld.Image.debian_slim().pip_install("fastapi")
 
 @app.function(image=image)
-@openmodal.asgi_app()
+@fereld.asgi_app()
 def websocket_app():
     from fastapi import FastAPI, WebSocket, WebSocketDisconnect
     web = FastAPI(title="WebSocket Echo API")
@@ -26,7 +26,7 @@ def websocket_app():
         try:
             while True:
                 msg = await ws.receive_text()
-                await ws.send_text(f"ECHO_FROM_OPENMODAL: {msg}")
+                await ws.send_text(f"ECHO_FROM_FERELD: {msg}")
         except WebSocketDisconnect:
             pass
 
@@ -38,12 +38,12 @@ async def test_websocket_client():
 
     async with websockets.connect(ws_url) as ws:
         # Message 1
-        msg1 = "Hello OpenModal WebSocket!"
+        msg1 = "Hello Fereld WebSocket!"
         print(f"📤 Sending: '{msg1}'")
         await ws.send(msg1)
         resp1 = await ws.recv()
         print(f"📥 Received: '{resp1}'")
-        assert resp1 == f"ECHO_FROM_OPENMODAL: {msg1}", f"Unexpected response: {resp1}"
+        assert resp1 == f"ECHO_FROM_FERELD: {msg1}", f"Unexpected response: {resp1}"
 
         # Message 2
         msg2 = "Streaming Bidirectional Test"
@@ -51,7 +51,7 @@ async def test_websocket_client():
         await ws.send(msg2)
         resp2 = await ws.recv()
         print(f"📥 Received: '{resp2}'")
-        assert resp2 == f"ECHO_FROM_OPENMODAL: {msg2}", f"Unexpected response: {resp2}"
+        assert resp2 == f"ECHO_FROM_FERELD: {msg2}", f"Unexpected response: {resp2}"
 
     print("✔ WebSocket Client Session Closed Cleanly.")
 

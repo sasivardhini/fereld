@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from .db_backend import get_db
 
 
-def generate_caddyfile(routes: List[Dict[str, Any]], acme_email: str = "admin@openmodal.local") -> str:
+def generate_caddyfile(routes: List[Dict[str, Any]], acme_email: str = "admin@fereld.local") -> str:
     """Generates a production Caddyfile with automatic HTTPS, HTTP->HTTPS redirects, and SSE/WS streaming."""
     lines = [
         "{",
@@ -60,8 +60,8 @@ def generate_traefik_dynamic_config(routes: List[Dict[str, Any]]) -> Dict[str, A
 
 def compute_domain_verification_token(org_id: str, domain: str) -> str:
     """Deterministic DNS TXT verification record value for domain ownership validation."""
-    digest = hashlib.sha256(f"openmodal-verify:{org_id}:{domain.lower().strip()}".encode("utf-8")).hexdigest()[:32]
-    return f"openmodal-domain-verification={digest}"
+    digest = hashlib.sha256(f"fereld-verify:{org_id}:{domain.lower().strip()}".encode("utf-8")).hexdigest()[:32]
+    return f"fereld-domain-verification={digest}"
 
 
 def resolve_internal_service(org_id: str, service_name: str) -> Optional[Dict[str, Any]]:

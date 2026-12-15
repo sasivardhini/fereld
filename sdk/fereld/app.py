@@ -24,7 +24,7 @@ class App:
 
     def local_entrypoint(self) -> Callable[[Callable], Callable]:
         """
-        Decorator to designate the local entrypoint function executed by `openmodal run script.py`.
+        Decorator to designate the local entrypoint function executed by `fereld run script.py`.
         """
         def decorator(fn: Callable) -> Callable:
             self._local_entrypoint_fn = fn
@@ -60,14 +60,14 @@ class App:
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that marks a Python function for remote serverless execution.
-        Optionally supports scheduled background execution via schedule=openmodal.Cron(...) or Period(...),
+        Optionally supports scheduled background execution via schedule=fereld.Cron(...) or Period(...),
         dynamic micro-batching via batched=True, distributed multi-worker training via workers=N or distributed=True,
         microvm isolation via sandbox="microvm", regional federation via region="us-east",
         container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, port forwarding, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:
-            is_asgi = getattr(fn, "__openmodal_asgi__", False)
-            fn_port = getattr(fn, "__openmodal_port__", None)
+            is_asgi = getattr(fn, "__fereld_asgi__", False)
+            fn_port = getattr(fn, "__fereld_port__", None)
             all_ports = list(ports) if ports else []
             if fn_port and fn_port not in all_ports:
                 all_ports.append(fn_port)
@@ -104,7 +104,7 @@ class App:
 
             self.registered_functions[remote_fn.name] = remote_fn
 
-            # If decorated with @openmodal.asgi_app(), register as ASGI web app
+            # If decorated with @fereld.asgi_app(), register as ASGI web app
             if is_asgi:
                 self._register_web_endpoint(remote_fn, method="*", auth=False, is_asgi=True)
 
@@ -131,7 +131,7 @@ class App:
         mounts: Optional[List[Mount]] = None
     ) -> Callable[[type], RemoteClassWrapper]:
         """
-        Decorator that wraps a Python class for remote stateful execution with @openmodal.enter() and @openmodal.exit() lifecycle.
+        Decorator that wraps a Python class for remote stateful execution with @fereld.enter() and @fereld.exit() lifecycle.
         """
         def decorator(user_cls: type) -> RemoteClassWrapper:
             wrapper = RemoteClassWrapper(
@@ -221,10 +221,10 @@ class App:
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that mounts and exposes a full FastAPI, Starlette, or Quart ASGI web application
-        as a serverless web app on OpenModal with automatic multi-path routing and scale-to-zero.
+        as a serverless web app on Fereld with automatic multi-path routing and scale-to-zero.
         """
         def decorator(fn: Callable) -> RemoteFunction:
-            fn.__openmodal_asgi__ = True
+            fn.__fereld_asgi__ = True
             remote_fn = RemoteFunction(
                 app=self,
                 fn=fn,
@@ -273,7 +273,7 @@ class App:
     ) -> Callable[[Callable], RemoteFunction]:
         """
         Decorator that defines a high-throughput vLLM / continuous batching serving model.
-        Automatically registers the model with OpenModal's OpenAI-compatible gateway (/v1/chat/completions).
+        Automatically registers the model with Fereld's OpenAI-compatible gateway (/v1/chat/completions).
         """
         def decorator(fn: Callable) -> RemoteFunction:
             remote_fn = self.function(
@@ -318,7 +318,7 @@ class App:
                 headers={
                     "Authorization": f"Bearer {config.api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": "OpenModal-SDK"
+                    "User-Agent": "Fereld-SDK"
                 },
                 method="POST"
             )
@@ -369,7 +369,7 @@ class App:
                 headers={
                     "Authorization": f"Bearer {config.api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": "OpenModal-SDK"
+                    "User-Agent": "Fereld-SDK"
                 },
                 method="POST"
             )
@@ -411,7 +411,7 @@ class App:
                 headers={
                     "Authorization": f"Bearer {config.api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": "OpenModal-SDK"
+                    "User-Agent": "Fereld-SDK"
                 },
                 method="POST"
             )
@@ -458,7 +458,7 @@ class App:
                 headers={
                     "Authorization": f"Bearer {config.api_key}",
                     "Content-Type": "application/json",
-                    "User-Agent": "OpenModal-SDK"
+                    "User-Agent": "Fereld-SDK"
                 },
                 method="POST"
             )

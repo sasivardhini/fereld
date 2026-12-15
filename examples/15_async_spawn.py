@@ -9,9 +9,9 @@ Demonstrates Modal-style non-blocking async execution:
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="async-spawn-demo")
+app = fereld.App(name="async-spawn-demo")
 
 @app.function()
 def slow_square(x: int) -> int:
@@ -22,7 +22,7 @@ def slow_square(x: int) -> int:
 
 def main():
     print("=" * 60)
-    print("🚀 OpenModal: Asynchronous Job Spawning (.spawn() & .get())")
+    print("🚀 Fereld: Asynchronous Job Spawning (.spawn() & .get())")
     print("=" * 60)
 
     # 1. Spawn a single job non-blocking

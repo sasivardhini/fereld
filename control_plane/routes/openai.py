@@ -206,8 +206,8 @@ async def _dispatch_llm_task(
     task_id = str(uuid.uuid4())
     task_env = {}
     if req.lora_adapter:
-        task_env["OPENMODAL_LORA_ADAPTER"] = str(req.lora_adapter)
-        task_env["OPENMODAL_LORA_PATH"] = str(lora_path)
+        task_env["FERELD_LORA_ADAPTER"] = str(req.lora_adapter)
+        task_env["FERELD_LORA_PATH"] = str(lora_path)
     task = TaskRecord(
         task_id=task_id,
         org_id=org_id,
@@ -390,7 +390,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request, auth: d
         return StreamingResponse(
             worker_stream_generator(),
             media_type="text/event-stream",
-            headers={"X-OpenModal-Execution": "worker"},
+            headers={"X-Fereld-Execution": "worker"},
         )
 
     try:
@@ -439,5 +439,5 @@ async def chat_completions(req: ChatCompletionRequest, request: Request, auth: d
                 "total_tokens": prompt_tokens + completion_tokens,
             },
         },
-        headers={"X-OpenModal-Execution": "worker"},
+        headers={"X-Fereld-Execution": "worker"},
     )
