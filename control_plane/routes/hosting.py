@@ -162,6 +162,13 @@ async def list_service_templates(auth: dict = Depends(require_role("read_only"))
     return {"templates": SERVICE_TEMPLATES}
 
 
+@router.get("/stacks")
+async def list_stack_templates(auth: dict = Depends(require_role("read_only"))):
+    from ..manifest import STACK_TEMPLATES
+
+    return {"stacks": STACK_TEMPLATES}
+
+
 @router.get("/apps/{app_id}/deployments")
 async def list_app_deployments(app_id: str, auth: dict = Depends(require_role("read_only"))):
     from contextlib import closing

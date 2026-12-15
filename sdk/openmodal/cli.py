@@ -858,8 +858,9 @@ def main():
     run_parser.add_argument("target", help="Script to run (e.g. app.py or app.py::my_func)")
 
     # openmodal deploy
-    deploy_parser = subparsers.add_parser("deploy", help="Deploy an OpenModal app script permanently to the control plane")
-    deploy_parser.add_argument("script", help="Path to Python script containing OpenModal App (e.g. app.py)")
+    deploy_parser = subparsers.add_parser("deploy", help="Deploy an OpenModal app script or openmodal.yaml manifest")
+    deploy_parser.add_argument("script", help="Path to Python script or openmodal.yaml manifest")
+    deploy_parser.add_argument("--dry-run", action="store_true", help="Plan manifest deployment without applying")
 
     # openmodal app
     app_parser = subparsers.add_parser("app", help="Manage deployed OpenModal apps")
@@ -939,7 +940,9 @@ def main():
     # openmodal status
     status_parser = subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
     status_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
-    subparsers.add_parser("init", help="Generate a starter openmodal.yaml universal manifest")
+    init_parser = subparsers.add_parser("init", help="Generate a starter openmodal.yaml universal manifest")
+    init_parser.add_argument("--template", default="", help="Stack template name (e.g. private-rag, nextjs-ai-saas)")
+    init_parser.add_argument("--list", action="store_true", help="List available complete AI stack templates")
     doctor_parser = subparsers.add_parser("doctor", help="Check local environment, Docker, GPU, and control plane")
     doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
 
@@ -1183,7 +1186,16 @@ def main():
         run_script(args.target, unknown)
 
     elif args.command == "deploy":
-        deploy_script(args.script)
+        if str(args.script).endswith((".yaml", ".yml")):
+            with open(args.script, "r", encoding="utf-8") as fh:
+                res = api_request(
+                    "/v1/hosting/manifests/apply",
+                    method="POST",
+                    data={"yaml_content": fh.read(), "dry_run": bool(getattr(args, "dry_run", False))},
+                )
+            print(json.dumps(res, indent=2))
+        else:
+            deploy_script(args.script)
 
     elif args.command == "app":
         if args.app_cmd == "list":
@@ -1249,15 +1261,29 @@ def main():
             print(f"\033[33m✔ Secret '{args.name}' deleted.\033[0m")
 
     elif args.command == "init":
+        from control_plane.manifest import STACK_TEMPLATES
+
+        if getattr(args, "list", False):
+            for k, v in STACK_TEMPLATES.items():
+                print(f"{k:<24} {v['title']} ({v['target_users']})")
+            return
         target = os.path.abspath("openmodal.yaml")
         if os.path.exists(target):
             print(f"openmodal.yaml already exists at {target}")
         else:
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(
+            tpl_key = getattr(args, "template", "").strip()
+            if tpl_key:
+                if tpl_key not in STACK_TEMPLATES:
+                    print(f"Unknown template '{tpl_key}'. Available: {', '.join(STACK_TEMPLATES.keys())}")
+                    sys.exit(2)
+                content = STACK_TEMPLATES[tpl_key]["yaml"]
+            else:
+                content = (
                     "version: '1'\nname: private-ai-app\nservices:\n  database:\n    template: postgres\n"
                     "  backend:\n    port: 8000\n    depends_on: [database]\npolicies:\n  network: private\n  cloud_spending: disabled\n"
                 )
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(content)
             print(f"Created {target}")
 
     elif args.command == "doctor":
