@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional
 from ..database import Database
-from ..auth import verify_token, require_role
+from ..auth import require_role
 
 router = APIRouter(prefix="/v1", tags=["RBAC & Multi-Tenancy"])
 
@@ -42,8 +42,8 @@ async def list_keys(org_id: Optional[str] = None, auth: dict = Depends(require_r
 
 @router.post("/keys")
 async def create_key(req: KeyCreateRequest, auth: dict = Depends(require_role("admin"))):
-    if req.role not in ("admin", "member", "read_only"):
-        raise HTTPException(status_code=400, detail="Invalid role. Must be 'admin', 'member', or 'read_only'")
+    if req.role not in ("admin", "member", "read_only", "agent"):
+        raise HTTPException(status_code=400, detail="Invalid role. Must be 'admin', 'member', 'read_only', or 'agent'")
     caller_org = auth.get("org_id", "default-org")
     target_org = req.org_id or caller_org
     if not auth.get("is_root_admin") and target_org != caller_org:

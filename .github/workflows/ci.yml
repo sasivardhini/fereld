@@ -36,16 +36,24 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage
+          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage temporalio==1.35.0
           pip install -e sdk
       - name: Run Ruff lint on core modules
         run: |
-          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py
+          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py
+      - name: Prepare local Docker integration images
+        run: |
+          docker pull python:3.10-slim
+          docker pull "python:${{ matrix.python-version }}-slim"
+          docker pull caddy:2-alpine
+          docker pull redis:7-alpine
+          docker pull jaegertracing/jaeger:2.23.0
       - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
         env:
           OPENMODAL_TEST_POSTGRES_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
           OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
           OPENMODAL_REQUIRE_POSTGRES: "1"
+          OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
         run: |
           coverage run --source=control_plane -m unittest discover -s tests -v
           coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
@@ -118,7 +126,13 @@ jobs:
         run: |
           python3 -m pip install -r control_plane/requirements.txt playwright
           python3 -m playwright install chromium
-          python3 -m unittest tests.test_dashboard_e2e -v
+          python3 - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_dashboard_e2e")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit("The live dashboard gate must run and pass")
+          PY
 
   docker:
     name: Validate Docker Images
@@ -222,10 +236,10 @@ jobs:
       - name: Verify live gVisor (runsc) Playwright browser sandbox & --internal egress enforcement
         run: |
           docker pull mcr.microsoft.com/playwright/python:v1.50.0-noble
-          docker network create --driver bridge --internal openmodal-browser-egress || true
+          docker network create --driver bridge --internal openmodal-browser-egress
           trap 'docker network rm openmodal-browser-egress >/dev/null 2>&1 || true' EXIT
           python - <<'PY'
-          import os, subprocess
+          import subprocess
           from control_plane.agent_platform import BrowserSandboxRunner
           assert BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor") == "runsc"
           # 1. Verify fail-closed without --internal egress network + filtering proxy
@@ -244,18 +258,20 @@ jobs:
               capture_output=True, text=True, check=True,
           )
           assert int(chk.stdout.strip()) != 0, chk.stdout
-          # 3. Verify real Chromium Playwright execution inside isolated runsc container
-          docker run --rm --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
-            mcr.microsoft.com/playwright/python:v1.50.0-noble \
-            python -c "from playwright.sync_api import sync_playwright
-with sync_playwright() as p:
-    b = p.chromium.launch(headless=True)
-    page = b.new_page()
-    page.goto('data:text/html,<title>openmodal-runsc</title><h1>ok</h1>')
-    assert page.title() == 'openmodal-runsc'
-    assert page.locator('h1').inner_text() == 'ok'
-    b.close()
-print('Verified live runsc Playwright Chromium execution')"
+          PY
+          # Verify Chromium under runsc with networking disabled.
+          docker run --rm -i --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            mcr.microsoft.com/playwright/python:v1.50.0-noble python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              page = browser.new_page()
+              page.goto('data:text/html,<title>openmodal-runsc</title><h1>ok</h1>')
+              assert page.title() == 'openmodal-runsc'
+              assert page.locator('h1').inner_text() == 'ok'
+              browser.close()
+          print('Verified live runsc Playwright Chromium execution')
           PY
 
   postgres:

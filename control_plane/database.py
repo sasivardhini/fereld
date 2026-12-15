@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
-from .migrations import get_schema_status, run_migrations
+from .migrations import run_migrations
 from .security import decrypt_secret_payload, encrypt_secret_payload
 
 def _api_key_digest(token: str) -> str:
@@ -23,10 +23,6 @@ def _begin_serialized_write(conn, key: int):
         conn.execute("SELECT pg_advisory_xact_lock(?)", (key,))
     else:
         conn.execute("BEGIN IMMEDIATE")
-
-
-def _initialize_schema(conn=None):
-    run_migrations()
 
 
 def init_db():
@@ -534,6 +530,28 @@ class Database:
         """, (f"{app_name}/{function_name}",))
         conn.commit()
         conn.close()
+
+    # Control-plane-owned provider resources
+    @staticmethod
+    def save_provider_resource(provider: str, resource_id: str, org_id: str, metadata: dict) -> None:
+        with db_transaction() as (_, cursor):
+            cursor.execute("""
+                INSERT INTO provider_resources (provider, resource_id, org_id, metadata_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (provider, resource_id) DO UPDATE SET metadata_json = EXCLUDED.metadata_json
+                WHERE provider_resources.org_id = EXCLUDED.org_id
+            """, (provider, resource_id, org_id, json.dumps(metadata)))
+            if cursor.rowcount != 1:
+                raise PermissionError("Provider resource already belongs to another organization")
+
+    @staticmethod
+    def get_provider_resource(provider: str, resource_id: str, org_id: str) -> Optional[dict]:
+        with closing(get_db()) as conn:
+            row = conn.execute("""
+                SELECT metadata_json FROM provider_resources
+                WHERE provider = ? AND resource_id = ? AND org_id = ?
+            """, (provider, resource_id, org_id)).fetchone()
+            return json.loads(row["metadata_json"]) if row else None
 
     # KV Store (openmodal.Dict)
     @staticmethod
@@ -1047,29 +1065,37 @@ class Database:
 
     @staticmethod
     def save_workflow(wf: dict):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (workflow_id) DO UPDATE SET
-            org_id = EXCLUDED.org_id,
-            name = EXCLUDED.name,
-            app_name = EXCLUDED.app_name,
-            status = EXCLUDED.status,
-            created_at = EXCLUDED.created_at,
-            completed_at = EXCLUDED.completed_at
-        """, (
-            wf["workflow_id"],
-            wf.get("org_id") or "default-org",
-            wf.get("name", "workflow"),
-            wf.get("app_name", "default"),
-            wf.get("status", "RUNNING"),
-            wf.get("created_at", time.time()),
-            wf.get("completed_at")
-        ))
-        conn.commit()
-        conn.close()
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                INSERT INTO workflows (workflow_id, org_id, name, app_name, status, created_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (workflow_id) DO NOTHING
+            """, (
+                wf["workflow_id"],
+                wf.get("org_id") or "default-org",
+                wf.get("name", "workflow"),
+                wf.get("app_name", "default"),
+                wf.get("status", "RUNNING"),
+                wf.get("created_at", time.time()),
+                wf.get("completed_at"),
+            ))
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow ID already exists")
+
+    @staticmethod
+    def finish_workflow(workflow_id: str, org_id: str, status: str, completed_at: float) -> None:
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                UPDATE workflows SET status = ?, completed_at = ?
+                WHERE workflow_id = ? AND org_id = ? AND status = 'RUNNING'
+                    AND EXISTS (SELECT 1 FROM workflow_steps WHERE workflow_id = ?
+                                AND status = CASE WHEN ? = 'COMPLETED' THEN 'COMPLETED' ELSE 'FAILED' END)
+                    AND (? = 'FAILED' OR NOT EXISTS (
+                        SELECT 1 FROM workflow_steps WHERE workflow_id = ? AND status <> 'COMPLETED'
+                    ))
+            """, (status, completed_at, workflow_id, org_id, workflow_id, status, status, workflow_id))
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow has no matching terminal step state")
 
     @staticmethod
     def update_workflow_step(workflow_id: str, step_name: str, task_id: Optional[str], status: str, duration_seconds: float = 0.0, result_json: str = "", error: Optional[str] = None):
@@ -1096,7 +1122,7 @@ class Database:
     def get_workflow(workflow_id: str):
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ?", (workflow_id,))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()
@@ -1129,7 +1155,7 @@ class Database:
         """Resets failed/interrupted steps of a workflow back to PENDING for server-side recovery."""
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ? OR workflow_id LIKE ? LIMIT 1", (workflow_id, f"{workflow_id}%"))
+        cursor.execute("SELECT * FROM workflows WHERE workflow_id = ?", (workflow_id,))
         wf_row = cursor.fetchone()
         if not wf_row:
             conn.close()
@@ -1227,28 +1253,29 @@ class Database:
         conn.close()
 
     @staticmethod
-    def save_artifact_blob(sha256: str, size_bytes: int, path: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO artifact_blobs (sha256, size_bytes, path, created_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT (sha256) DO UPDATE SET
-            size_bytes = EXCLUDED.size_bytes,
-            path = EXCLUDED.path,
-            created_at = EXCLUDED.created_at
-        """, (sha256, size_bytes, path, time.time()))
-        conn.commit()
-        conn.close()
+    def save_artifact_blob(sha256: str, size_bytes: int, path: str, org_id: str):
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+                INSERT INTO artifact_blobs (sha256, size_bytes, path, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (sha256) DO UPDATE SET
+                    size_bytes = EXCLUDED.size_bytes,
+                    path = EXCLUDED.path
+            """, (sha256, size_bytes, path, time.time()))
+            cursor.execute("""
+                INSERT INTO artifact_blob_owners (sha256, org_id) VALUES (?, ?)
+                ON CONFLICT (sha256, org_id) DO NOTHING
+            """, (sha256, org_id))
 
     @staticmethod
-    def get_artifact_blob(sha256: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM artifact_blobs WHERE sha256 = ?", (sha256,))
-        row = cursor.fetchone()
-        conn.close()
-        return dict(row) if row else None
+    def get_artifact_blob(sha256: str, org_id: str):
+        with closing(get_db()) as conn:
+            row = conn.execute("""
+                SELECT blob.* FROM artifact_blobs AS blob
+                JOIN artifact_blob_owners AS owner ON owner.sha256 = blob.sha256
+                WHERE blob.sha256 = ? AND owner.org_id = ?
+            """, (sha256, org_id)).fetchone()
+            return dict(row) if row else None
 
     # ---------------- HA Cluster Replication Methods ----------------
     @staticmethod

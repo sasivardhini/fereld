@@ -1,5 +1,12 @@
 # OpenModal Master Roadmap (22-Phase Qualification Tracker)
 
+
+For current pass/fail evidence, exact revisions, and blockers, see the [release qualification checklist](docs/RELEASE_QUALIFICATION.md). The phase table below describes historical implementation progress.
+
+## Execution order
+
+Phase 1 remains open at the security and CI gate. Phases 2–10 are queued in this order: installation, universal manifest, runtime integration, agent-native operations, infrastructure optimization, competitive qualification, owner-approved public preview, independent customer validation, and market expansion. See the [Phase 1 evidence and exit gate](docs/RELEASE_QUALIFICATION.md#ordered-execution-plan).
+
 Status legend:
 - `INTEGRATION_VERIFIED` — Implemented and verified against live local PostgreSQL / Docker / HTTP / Playwright tests.
 - `IMPLEMENTED` — Code and unit tests exist; live external runtime/hardware qualification pending.

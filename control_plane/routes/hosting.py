@@ -85,12 +85,12 @@ async def create_app(req: AppCreateReq, auth: dict = Depends(require_role("membe
 
 
 @router.post("/apps/{app_id}/deploy")
-async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member"))):
+async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     import os
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    is_agent = auth.get("is_agent") is True
     require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
@@ -127,12 +127,12 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_r
 
 
 @router.post("/apps/{app_id}/rollback")
-async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member"))):
+async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     import os
     from ..agent_platform import AgentPlatform
 
     org_id = auth.get("org_id", "default-org")
-    is_agent = bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent")
+    is_agent = auth.get("is_agent") is True
     require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
@@ -305,17 +305,17 @@ class ManifestApplyReq(BaseModel):
 
 
 @router.post("/manifests/apply")
-async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(require_role("member"))):
-    from ..manifest import apply_manifest, parse_manifest
+async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(require_role("member", allow_agent=True))):
+    from ..manifest import parse_manifest, plan_manifest
 
-    org_id = auth.get("org_id", "default-org")
-    if bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent") and not req.dry_run:
-        raise HTTPException(status_code=403, detail="Agent identities must use dry_run=true or server-side approval gates")
+    if not req.dry_run:
+        if auth.get("is_agent"):
+            raise HTTPException(status_code=403, detail="Agent credentials may only plan manifests")
+        raise HTTPException(status_code=501, detail="Manifest deployment is unavailable")
     try:
-        manifest = parse_manifest(req.yaml_content)
-        return apply_manifest(org_id, manifest, dry_run=req.dry_run)
+        return {"dry_run": True, "plan": plan_manifest(parse_manifest(req.yaml_content))}
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/manifests/{name}")

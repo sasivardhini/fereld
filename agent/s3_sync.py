@@ -1,11 +1,9 @@
 import os
-import time
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 
 try:
     import boto3
-    from botocore.exceptions import ClientError
     BOTO3_AVAILABLE = True
 except ImportError:
     BOTO3_AVAILABLE = False
@@ -13,7 +11,7 @@ except ImportError:
 def get_s3_client(vol_cfg: Dict[str, Any]):
     if not BOTO3_AVAILABLE:
         return None
-    
+
     endpoint = vol_cfg.get("s3_endpoint") or os.getenv("OPENMODAL_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
     region = vol_cfg.get("s3_region") or os.getenv("AWS_DEFAULT_REGION", "us-east-1")
     access_key = os.getenv("AWS_ACCESS_KEY_ID")
@@ -51,6 +49,7 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
         return 0
 
     downloaded = 0
+    root = Path(local_dir).resolve()
     try:
         paginator = client.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
@@ -62,14 +61,16 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
                 if not rel_path or rel_path.endswith("/"):
                     continue
 
-                local_path = os.path.join(local_dir, rel_path)
-                os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                local_path = (root / rel_path).resolve()
+                if not local_path.is_relative_to(root) or local_path == root:
+                    raise ValueError("Object storage path escapes the volume")
+                local_path.parent.mkdir(parents=True, exist_ok=True)
 
                 # Check if file already exists with same size
                 if os.path.exists(local_path) and os.path.getsize(local_path) == item["Size"]:
                     continue
 
-                client.download_file(bucket, key, local_path)
+                client.download_file(bucket, key, str(local_path))
                 downloaded += 1
 
         if downloaded > 0:
@@ -102,6 +103,8 @@ def sync_volume_up(vol_cfg: Dict[str, Any], local_dir: str) -> int:
         for root, dirs, files in os.walk(local_dir):
             for file in files:
                 full_path = os.path.join(root, file)
+                if os.path.islink(full_path) or not os.path.isfile(full_path):
+                    continue
                 rel_path = os.path.relpath(full_path, local_dir)
                 key = f"{prefix}{rel_path}"
 

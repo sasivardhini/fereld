@@ -48,7 +48,7 @@ def verify_store_or_api_key(required_role: str = "member"):
                 except Exception:
                     pass
             raise HTTPException(status_code=401, detail="Invalid task store token")
-        return verify_token(authorization, required_role)
+        return require_api_access(authorization, required_role)
     return dependency
 
 
@@ -86,7 +86,7 @@ def _resolve_token(token: str, required_role: str = "member") -> dict:
 
     key_info["is_root_admin"] = False
     role = (key_info.get("role") or "").strip().lower()
-    key_info["is_agent"] = (role == "agent") or str(key_info.get("name") or "").lower().startswith("agent")
+    key_info["is_agent"] = role == "agent"
     role_rank = {"read_only": 1, "viewer": 1, "agent": 2, "member": 2, "developer": 2, "admin": 3}
     caller_rank = role_rank.get(role, 0)
     needed_rank = role_rank.get((required_role or "member").strip().lower(), 2)
@@ -114,7 +114,7 @@ def verify_token(authorization: Optional[str] = None, required_role: str = "memb
 def verify_ws_token(token: Optional[str], required_role: str = "member") -> Optional[dict]:
     """Validates a WebSocket query token and returns key metadata or None on failure."""
     try:
-        return _resolve_token((token or "").strip(), required_role=required_role)
+        return require_api_access((token or "").strip(), required_role=required_role)
     except HTTPException:
         return None
 
@@ -138,11 +138,23 @@ def enforce_org_ownership(resource_org_id: Optional[str], auth: dict, resource_n
         )
 
 
+def require_platform_operator(auth: dict) -> None:
+    if auth.get("is_root_admin") is not True:
+        raise HTTPException(status_code=403, detail="Requires platform root administrator")
+
+
+def require_api_access(authorization: Optional[str], required_role: str, *, allow_agent: bool = False) -> dict:
+    auth = verify_token(authorization, required_role)
+    if auth.get("is_agent") and required_role not in {"read_only", "viewer"} and not allow_agent:
+        raise HTTPException(status_code=403, detail="Agent credentials require an authorized operation")
+    return auth
+
+
 def verify_api_key(authorization: Optional[str] = Header(None)) -> dict:
-    return verify_token(authorization, "member")
+    return require_api_access(authorization, "member")
 
 
-def require_role(required_role: str = "member"):
+def require_role(required_role: str = "member", *, allow_agent: bool = False):
     def dependency(authorization: Optional[str] = Header(None)) -> dict:
-        return verify_token(authorization, required_role)
+        return require_api_access(authorization, required_role, allow_agent=allow_agent)
     return dependency

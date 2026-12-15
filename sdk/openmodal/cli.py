@@ -1273,28 +1273,29 @@ def main():
                 print(f"{k:<24} {v['title']} ({v['target_users']})")
             return
         target = os.path.abspath("openmodal.yaml")
-        if os.path.exists(target):
+        tpl_key = getattr(args, "template", "").strip()
+        if tpl_key:
+            if tpl_key not in STACK_TEMPLATES:
+                print(f"Unknown template '{tpl_key}'. Available: {', '.join(STACK_TEMPLATES.keys())}")
+                sys.exit(2)
+            content = STACK_TEMPLATES[tpl_key]["yaml"]
+        else:
+            content = (
+                "version: '1'\nname: private-ai-app\nservices:\n  database:\n    template: postgres\n"
+                "  backend:\n    port: 8000\n    depends_on: [database]\npolicies:\n  network: private\n  cloud_spending: disabled\n"
+            )
+        try:
+            with open(target, "x", encoding="utf-8") as fh:
+                fh.write(content)
+        except FileExistsError:
             print(f"openmodal.yaml already exists at {target}")
         else:
-            tpl_key = getattr(args, "template", "").strip()
-            if tpl_key:
-                if tpl_key not in STACK_TEMPLATES:
-                    print(f"Unknown template '{tpl_key}'. Available: {', '.join(STACK_TEMPLATES.keys())}")
-                    sys.exit(2)
-                content = STACK_TEMPLATES[tpl_key]["yaml"]
-            else:
-                content = (
-                    "version: '1'\nname: private-ai-app\nservices:\n  database:\n    template: postgres\n"
-                    "  backend:\n    port: 8000\n    depends_on: [database]\npolicies:\n  network: private\n  cloud_spending: disabled\n"
-                )
-            with open(target, "w", encoding="utf-8") as fh:
-                fh.write(content)
             print(f"Created {target}")
 
     elif args.command == "doctor":
-        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "doctor.py"))
-        cmd = [sys.executable, script_path] + (["--json"] if getattr(args, "json", False) else [])
-        subprocess.run(cmd, check=False)
+        from .doctor import print_diagnostics
+
+        print_diagnostics(config.control_plane_url, as_json=args.json)
 
     elif args.command == "plan":
         with open(args.manifest, "r", encoding="utf-8") as fh:

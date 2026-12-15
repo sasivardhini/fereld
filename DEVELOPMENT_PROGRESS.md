@@ -1,5 +1,9 @@
 # OpenModal 2.0 — Development Progress
 
+## Current execution gate
+
+Phase 1 hardening is underway on `codex/provider-trust-ci`. Real Docker verification covered file mounts and tenant-scoped warm reuse. PostgreSQL verification covered fencing results after a workflow step is reassigned. The latest code candidate and exact implementation and verification revisions are recorded in [release qualification](docs/RELEASE_QUALIFICATION.md#ordered-execution-plan). The local Python 3.10 and 3.11 suites each passed 153 checks at `637220bab47143bde23f02404f022de1a3c1dd16` with zero skips and 90.74% critical-path coverage. Phase 1 still requires a successful remote CI run before work moves to installation.
+
 ## Phase 0 — Verify Existing Implementation
 - [x] Inspect every module, dependency and database schema ([control_plane/database.py](control_plane/database.py), [control_plane/state.py](control_plane/state.py), [control_plane/routes/](control_plane/routes/), [agent/worker.py](agent/worker.py), [sdk/openmodal/](sdk/openmodal/))
 - [x] Run all existing unit, security and integration tests (`24/24` baseline tests passing via `unittest discover -s tests`)

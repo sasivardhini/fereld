@@ -1,9 +1,10 @@
 import os
+from pathlib import Path
 import hashlib
 import json
 import urllib.request
 import urllib.error
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 from .config import config
 
 class Artifact:
@@ -60,7 +61,7 @@ class Artifact:
             )
             try:
                 with urllib.request.urlopen(req, timeout=30) as res:
-                    resp_data = json.loads(res.read().decode())
+                    json.loads(res.read().decode())
                     print(f"⬆ [Uploaded Blob] {remote_name} ({size_bytes / 1024:.1f} KB, sha256={sha256[:12]}...)")
             except urllib.error.HTTPError as e:
                 raise RuntimeError(f"Failed to upload blob: {e.read().decode()}")
@@ -107,7 +108,7 @@ class Artifact:
             },
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=10) as res:
+        with urllib.request.urlopen(req, timeout=10):
             pass
 
     def manifest(self) -> Dict[str, Any]:
@@ -124,14 +125,17 @@ class Artifact:
 
     def download(self, dest_dir: str):
         """Downloads all artifact files to a local directory verifying checksums."""
-        os.makedirs(dest_dir, exist_ok=True)
+        destination = Path(dest_dir).resolve()
+        destination.mkdir(parents=True, exist_ok=True)
         m = self.manifest()
         file_manifest = m.get("manifest", {})
 
         for filename, meta in file_manifest.items():
             sha256 = meta["sha256"]
-            out_file = os.path.join(dest_dir, filename)
-            os.makedirs(os.path.dirname(out_file), exist_ok=True)
+            out_file = (destination / filename).resolve()
+            if out_file == destination or not out_file.is_relative_to(destination):
+                raise ValueError(f"Artifact path escapes the download destination: {filename}")
+            out_file.parent.mkdir(parents=True, exist_ok=True)
 
             blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
             req = urllib.request.Request(

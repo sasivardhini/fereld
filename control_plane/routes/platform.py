@@ -10,7 +10,7 @@ from ..agent_platform import (
     TemporalWorkflowAdapter,
 )
 from ..durable_scheduler import PersistentWorkflowEngine
-from ..auth import require_role, verify_api_key
+from ..auth import require_platform_operator, require_role, verify_api_key
 from ..gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
 from ..observability import export_diagnostic_bundle
 
@@ -49,7 +49,13 @@ class CloudPlanReq(BaseModel):
 
 @router.get("/v1/gpus")
 async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(require_role("read_only"))):
-    return {"devices": GPUInventoryManager.list_devices(worker_id=worker_id)}
+    if worker_id is not None:
+        require_platform_operator(auth)
+    devices = GPUInventoryManager.list_devices(worker_id=worker_id)
+    if auth.get("is_root_admin") is not True:
+        fields = ("name", "vram_total_mb", "mig_profile")
+        devices = [{field: device[field] for field in fields} for device in devices]
+    return {"devices": devices}
 
 
 @router.post("/v1/cloud/plan")
@@ -139,7 +145,7 @@ async def resume_workspace(workspace_id: str, auth: dict = Depends(verify_api_ke
 
 
 @router.post("/v1/agents/approvals")
-async def request_approval(req: ApprovalCreateReq, auth: dict = Depends(verify_api_key)):
+async def request_approval(req: ApprovalCreateReq, auth: dict = Depends(require_role("member", allow_agent=True))):
     return AgentPlatform.request_approval(
         auth.get("org_id", "default-org"),
         req.action_name,
@@ -184,6 +190,7 @@ async def consume_approval(gate_id: str, req: ApprovalConsumeReq, auth: dict = D
 
 @router.get("/v1/ops/diagnostics")
 async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     return export_diagnostic_bundle()
 
 
@@ -191,15 +198,13 @@ async def get_diagnostics(auth: dict = Depends(require_role("admin"))):
 async def create_dag_workflow(payload: dict, auth: dict = Depends(require_role("member"))):
     try:
         if payload.get("use_temporal") or payload.get("require_temporal"):
+            require_platform_operator(auth)
+            if {"address", "namespace", "task_queue", "payload"} & payload.keys():
+                raise ValueError("Temporal connection settings are operator-managed and timer workflows accept only steps")
             return await TemporalWorkflowAdapter.execute_workflow(
                 org_id=auth["org_id"],
                 workflow_name=payload["workflow_name"],
                 steps=payload["steps"],
-                task_queue=payload.get("task_queue", "openmodal-workflows"),
-                namespace=payload.get("namespace", "default"),
-                address=payload.get("address"),
-                require_temporal=bool(payload.get("require_temporal")),
-                payload=payload.get("payload"),
             )
         return PersistentWorkflowEngine.create_run(
             org_id=auth["org_id"],
@@ -222,10 +227,11 @@ async def get_dag_workflow(run_id: str, auth: dict = Depends(require_role("viewe
 
 
 @router.get("/v1/workflows/temporal/{workflow_id}")
-async def get_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("read_only"))):
+async def get_temporal_workflow(workflow_id: str, auth: dict = Depends(require_role("read_only"))):
+    require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.get_workflow_status(
-            workflow_id, org_id=auth.get("org_id", "default-org"), namespace=namespace
+            workflow_id, org_id=auth["org_id"]
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -234,10 +240,11 @@ async def get_temporal_workflow(workflow_id: str, namespace: str = "default", au
 
 
 @router.post("/v1/workflows/temporal/{workflow_id}/cancel")
-async def cancel_temporal_workflow(workflow_id: str, namespace: str = "default", auth: dict = Depends(require_role("member"))):
+async def cancel_temporal_workflow(workflow_id: str, auth: dict = Depends(require_role("member"))):
+    require_platform_operator(auth)
     try:
         return await TemporalWorkflowAdapter.cancel_workflow(
-            workflow_id, org_id=auth.get("org_id", "default-org"), namespace=namespace
+            workflow_id, org_id=auth["org_id"]
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
@@ -255,8 +262,10 @@ class SkyPilotLaunchReq(BaseModel):
 
 
 @router.post("/v1/gpu/skypilot/launch")
-async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_role("admin"))):
+def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(require_role("admin"))):
     from ..gpu_manager import launch_skypilot_cluster
+
+    require_platform_operator(auth)
 
     try:
         return launch_skypilot_cluster(
@@ -277,8 +286,10 @@ async def api_launch_skypilot(req: SkyPilotLaunchReq, auth: dict = Depends(requi
 
 
 @router.get("/v1/gpu/skypilot/{cluster_name}/status")
-async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("read_only"))):
+def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_role("read_only"))):
     from ..gpu_manager import get_skypilot_cluster_status
+
+    require_platform_operator(auth)
 
     try:
         return get_skypilot_cluster_status(cluster_name, org_id=auth.get("org_id", "default-org"))
@@ -289,8 +300,10 @@ async def api_skypilot_status(cluster_name: str, auth: dict = Depends(require_ro
 
 
 @router.post("/v1/gpu/skypilot/{cluster_name}/terminate")
-async def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require_role("admin"))):
+def api_skypilot_terminate(cluster_name: str, auth: dict = Depends(require_role("admin"))):
     from ..gpu_manager import terminate_skypilot_cluster
+
+    require_platform_operator(auth)
 
     try:
         return terminate_skypilot_cluster(cluster_name, org_id=auth.get("org_id", "default-org"))

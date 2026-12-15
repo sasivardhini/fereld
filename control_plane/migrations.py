@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import Callable, Iterator, List, Optional
 
 from .db_backend import UnifiedConnection, UnifiedCursor, db_transaction, get_db
 
@@ -1069,6 +1070,47 @@ def _migration_0011_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     cur.execute("DROP INDEX IF EXISTS idx_payment_bindings_pi")
 
 
+def _migration_0012_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS provider_resources (
+            provider TEXT NOT NULL,
+            resource_id TEXT NOT NULL,
+            org_id TEXT NOT NULL,
+            metadata_json TEXT NOT NULL,
+            PRIMARY KEY (provider, resource_id)
+        )
+    """)
+
+
+def _migration_0012_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS provider_resources")
+
+
+def _migration_0013_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    _ensure_column(conn, cur, "worker_identities", "issuer_key_id", "TEXT")
+    # Preserve the authorization of keys recognized as agents before explicit roles.
+    cur.execute("UPDATE api_keys SET role = 'agent' WHERE LOWER(SUBSTR(name, 1, 5)) = 'agent'")
+
+
+def _migration_0013_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Agent roles stay restricted even if the worker issuer column is rolled back.
+    cur.execute("ALTER TABLE worker_identities DROP COLUMN issuer_key_id")
+
+
+def _migration_0014_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS artifact_blob_owners (
+            sha256 TEXT NOT NULL REFERENCES artifact_blobs(sha256),
+            org_id TEXT NOT NULL,
+            PRIMARY KEY (sha256, org_id)
+        )
+    """)
+
+
+def _migration_0014_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS artifact_blob_owners")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1081,6 +1123,9 @@ MIGRATIONS: List[Migration] = [
     Migration(version=9, name="0009_workflow_dag_state", up=_migration_0009_up, down=_migration_0009_down),
     Migration(version=10, name="0010_payment_bindings", up=_migration_0010_up, down=_migration_0010_down),
     Migration(version=11, name="0011_payment_intent_mapping", up=_migration_0011_up, down=_migration_0011_down),
+    Migration(version=12, name="0012_provider_resources", up=_migration_0012_up, down=_migration_0012_down),
+    Migration(version=13, name="0013_explicit_agent_and_worker_authority", up=_migration_0013_up, down=_migration_0013_down),
+    Migration(version=14, name="0014_artifact_blob_ownership", up=_migration_0014_up, down=_migration_0014_down),
 ]
 
 
@@ -1098,50 +1143,54 @@ def _ensure_migrations_table(conn: UnifiedConnection, cur: UnifiedCursor) -> Non
     )
 
 
-def run_migrations(target_version: Optional[int] = None) -> dict:
-    """
-    Applies all pending schema migrations transactionally.
-    Validates checksums of already-applied migrations to detect drift.
-    """
-    applied_now: List[str] = []
+@contextmanager
+def schema_transaction() -> Iterator[tuple[UnifiedConnection, UnifiedCursor]]:
+    """Serialize schema writers across both processes and migration commands."""
     with db_transaction(immediate=True) as (conn, cur):
-        _ensure_migrations_table(conn, cur)
-        cur.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version ASC")
-        existing = {row["version"]: dict(row) for row in cur.fetchall()}
+        if conn.is_postgres:
+            cur.execute("SELECT pg_advisory_xact_lock(?)", (761001,))
+        yield conn, cur
 
+
+def apply_migrations(conn: UnifiedConnection, cur: UnifiedCursor, target_version: Optional[int] = None) -> dict:
+    """Apply the requested migrations inside a schema transaction."""
+    _ensure_migrations_table(conn, cur)
+    cur.execute("SELECT version, checksum FROM schema_migrations")
+    existing = {row["version"]: row["checksum"] for row in cur.fetchall()}
+    applied_now: List[str] = []
+    current_version = max(existing, default=0)
     for mig in MIGRATIONS:
         if target_version is not None and mig.version > target_version:
             continue
         if mig.version in existing:
-            if existing[mig.version]["checksum"] != mig.checksum:
+            if existing[mig.version] != mig.checksum:
                 raise RuntimeError(
                     f"Schema migration checksum mismatch for v{mig.version} ({mig.name}): "
-                    f"expected {mig.checksum}, found {existing[mig.version]['checksum']}"
+                    f"expected {mig.checksum}, found {existing[mig.version]}"
                 )
             continue
 
-        with db_transaction(immediate=True) as (conn, cur):
-            _ensure_migrations_table(conn, cur)
-            mig.up(conn, cur)
-            cur.execute(
-                """
-                INSERT INTO schema_migrations (version, name, checksum, applied_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (version) DO NOTHING
-                """,
-                (mig.version, mig.name, mig.checksum, time.time()),
-            )
-            applied_now.append(mig.name)
+        mig.up(conn, cur)
+        cur.execute(
+            "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+            (mig.version, mig.name, mig.checksum, time.time()),
+        )
+        applied_now.append(mig.name)
+        current_version = max(current_version, mig.version)
 
-    return {"applied": applied_now, "current_version": get_schema_version()}
+    return {"applied": applied_now, "current_version": current_version}
+
+
+def run_migrations(target_version: Optional[int] = None) -> dict:
+    with schema_transaction() as (conn, cur):
+        return apply_migrations(conn, cur, target_version)
 
 
 def rollback_migration(version: int) -> bool:
-    """Rolls back a specific migration version if it defines a `down` handler."""
     mig = next((m for m in MIGRATIONS if m.version == version), None)
     if not mig or not mig.down:
         return False
-    with db_transaction(immediate=True) as (conn, cur):
+    with schema_transaction() as (conn, cur):
         _ensure_migrations_table(conn, cur)
         mig.down(conn, cur)
         cur.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
@@ -1166,8 +1215,6 @@ def get_schema_status() -> dict:
     conn = get_db()
     cur = conn.cursor()
     try:
-        _ensure_migrations_table(conn, cur)
-        conn.commit()
         cur.execute("SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version ASC")
         applied = [dict(r) for r in cur.fetchall()]
         applied_versions = {r["version"] for r in applied}

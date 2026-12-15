@@ -205,7 +205,7 @@ class WorkerIdentityManager:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def mint_enrollment_token(org_id: str = "default-org", created_by: str = "admin", ttl_seconds: float = 300.0, max_uses: int = 1) -> Dict[str, Any]:
+    def mint_enrollment_token(org_id: str = "default-org", created_by: str = "root-admin", ttl_seconds: float = 300.0, max_uses: int = 1) -> Dict[str, Any]:
         raw = f"om_enroll_{secrets.token_urlsafe(24)}"
         tok_hash = WorkerIdentityManager._hash_token(raw)
         now = time.time()
@@ -230,7 +230,7 @@ class WorkerIdentityManager:
                 (tok_hash,),
             )
             row = cur.fetchone()
-            if not row:
+            if not row or row["created_by"] != "root-admin":
                 return None
             if float(row["expires_at"]) < now or int(row["uses_count"]) >= int(row["max_uses"]):
                 return None
@@ -247,17 +247,18 @@ class WorkerIdentityManager:
             org_id = row["org_id"]
             cur.execute(
                 """
-                INSERT INTO worker_identities (worker_id, org_id, credential_hash, cert_fingerprint, status, enrolled_at, revoked_at)
-                VALUES (?, ?, ?, ?, 'ACTIVE', ?, NULL)
+                INSERT INTO worker_identities (worker_id, org_id, credential_hash, cert_fingerprint, status, enrolled_at, revoked_at, issuer_key_id)
+                VALUES (?, ?, ?, ?, 'ACTIVE', ?, NULL, ?)
                 ON CONFLICT (worker_id) DO UPDATE SET
                     org_id = EXCLUDED.org_id,
                     credential_hash = EXCLUDED.credential_hash,
                     cert_fingerprint = EXCLUDED.cert_fingerprint,
                     status = 'ACTIVE',
                     enrolled_at = EXCLUDED.enrolled_at,
-                    revoked_at = NULL
+                    revoked_at = NULL,
+                    issuer_key_id = EXCLUDED.issuer_key_id
                 """,
-                (worker_id, org_id, cred_hash, cert_fingerprint, now),
+                (worker_id, org_id, cred_hash, cert_fingerprint, now, row["created_by"]),
             )
             return {"worker_id": worker_id, "org_id": org_id, "worker_credential": worker_cred, "enrolled_at": now}
 
@@ -271,12 +272,12 @@ class WorkerIdentityManager:
         try:
             if worker_id:
                 cur.execute(
-                    "SELECT * FROM worker_identities WHERE worker_id = ? AND credential_hash = ? AND status = 'ACTIVE'",
+                    "SELECT * FROM worker_identities WHERE worker_id = ? AND credential_hash = ? AND status = 'ACTIVE' AND issuer_key_id = 'root-admin'",
                     (worker_id, cred_hash),
                 )
             else:
                 cur.execute(
-                    "SELECT * FROM worker_identities WHERE credential_hash = ? AND status = 'ACTIVE'",
+                    "SELECT * FROM worker_identities WHERE credential_hash = ? AND status = 'ACTIVE' AND issuer_key_id = 'root-admin'",
                     (cred_hash,),
                 )
             row = cur.fetchone()

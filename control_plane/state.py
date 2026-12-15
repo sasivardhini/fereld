@@ -2,9 +2,10 @@ import asyncio
 import json
 import time
 from typing import Dict, List, Optional, Any, Union
-from fastapi import WebSocket
+from fastapi import HTTPException, WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
+from .volume_access import authorize_volume_mounts
 from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
 from .ha_coordinator import HACoordinator
 
@@ -450,6 +451,14 @@ class SystemState:
                     print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {tid[:8]} to worker {worker.worker_id} (fence={task.fencing_token})")
 
         for task, worker, ws, msg in dispatched_payloads:
+            try:
+                authorize_volume_mounts(task.volumes, task.org_id)
+            except HTTPException as exc:
+                await self.notify_task_failed(
+                    task.task_id, str(exc.detail), worker_id=worker.worker_id,
+                    attempt_id=task.attempt_id, fencing_token=task.fencing_token,
+                )
+                continue
             try:
                 await ws.send_json(msg)
             except Exception as e:
