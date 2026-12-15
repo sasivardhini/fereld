@@ -850,7 +850,7 @@ def run_debug(target: str, unknown_args: list):
     run_script(target, unknown_args)
 
 def main():
-    parser = argparse.ArgumentParser(prog="openmodal", description="OpenModal CLI - Serverless Compute")
+    parser = argparse.ArgumentParser(prog="fereld", description="Fereld CLI - Self-hosted AI & Serverless Compute")
     subparsers = parser.add_subparsers(dest="command")
 
     # openmodal run <script.py> [--args...]
@@ -858,7 +858,7 @@ def main():
     run_parser.add_argument("target", help="Script to run (e.g. app.py or app.py::my_func)")
 
     # openmodal deploy
-    deploy_parser = subparsers.add_parser("deploy", help="Deploy an OpenModal app script or openmodal.yaml manifest")
+    deploy_parser = subparsers.add_parser("deploy", help="Deploy a Fereld app script or openmodal.yaml manifest")
     deploy_parser.add_argument("script", help="Path to Python script or openmodal.yaml manifest")
     deploy_parser.add_argument("--dry-run", action="store_true", help="Plan manifest deployment without applying")
 
@@ -906,7 +906,7 @@ def main():
     # openmodal worker join
     worker_parser = subparsers.add_parser("worker", help="Worker agent cluster management")
     worker_sub = worker_parser.add_subparsers(dest="worker_cmd")
-    w_join = worker_sub.add_parser("join", help="Connect this machine to an OpenModal control plane as a worker node")
+    w_join = worker_sub.add_parser("join", help="Connect this machine to a Fereld control plane as a worker node")
     w_join.add_argument("--server", default=os.getenv("OPENMODAL_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
     w_join.add_argument("--token", default="", help="Cluster authentication token (or set OPENMODAL_CLUSTER_TOKEN)")
     w_join.add_argument("--max-containers", type=int, default=4, help="Max concurrent container executions")

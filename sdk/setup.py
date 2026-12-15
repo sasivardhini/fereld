@@ -2,8 +2,8 @@ from setuptools import setup, find_packages
 
 setup(
     name="fereld",
-    version="1.6.0",
-    description="Open-source serverless Python compute platform for any GPU or CPU node",
+    version="1.6.1",
+    description="Fereld - Self-hosted AI & serverless compute platform for any GPU or CPU node",
     author="OpenModal Contributors",
     packages=find_packages(),
     install_requires=[

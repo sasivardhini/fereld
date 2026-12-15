@@ -136,22 +136,22 @@ async def dashboard_ui():
     <header class="border-b border-slate-800 bg-slate-900/60 backdrop-blur sticky top-0 z-50 px-6 py-4 flex items-center justify-between">
         <div class="flex items-center space-x-3">
             <div class="w-8 h-8 rounded-lg bg-gradient-to-tr from-cyan-500 to-blue-600 flex items-center justify-center font-bold text-white shadow-lg shadow-cyan-500/20">
-                ⚡
+                F
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    OpenModal <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.6.0</span>
+                    Fereld <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.6.1</span>
                 </h1>
-                <p class="text-xs text-slate-400">BYOC Serverless Python • Agentic Sandboxes • Dynamic LoRA • Custom Domains & TLS • OpenAI Gateway • DAG Workflows</p>
+                <p class="text-xs text-slate-400">Self-hosted Serverless Python • Agent Sandboxes • Dynamic LoRA • Custom Domains & TLS • OpenAI Gateway • DAG Workflows</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
             <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-400 border border-emerald-800">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                Wallet: <span id="header-wallet-balance" class="font-bold ml-1">$50.00</span>
+                Wallet: <span id="header-wallet-balance" class="font-bold ml-1">—</span>
             </span>
             <div class="flex items-center gap-2 text-xs text-slate-400 border-l border-slate-800 pl-4">
-                <span id="auth-indicator" class="text-amber-400">🔒 Locked</span>
+                <span id="auth-indicator" class="text-amber-400">Locked</span>
                 <input id="api-key-input" type="password" placeholder="API Key..." class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white font-mono w-32 focus:outline-none focus:border-cyan-500">
                 <button onclick="saveApiKey()" class="px-2 py-1 bg-cyan-700 hover:bg-cyan-600 text-white rounded text-xs font-semibold">Unlock</button>
             </div>
@@ -163,13 +163,13 @@ async def dashboard_ui():
         <div class="bg-gradient-to-r from-slate-900 to-slate-950 border border-slate-800 rounded-xl p-5 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
                 <h3 class="font-semibold text-white text-sm flex items-center gap-2">
-                    <span>🔌 Connect Compute Node</span>
+                    <span>Connect Compute Node</span>
                 </h3>
-                <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into an OpenModal compute node:</p>
+                <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into a Fereld compute node:</p>
             </div>
             <div class="bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs font-mono text-cyan-300 flex items-center gap-3">
                 <code>python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN</code>
-                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN'); alert('Copied!');" class="text-slate-400 hover:text-white">📋</button>
+                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN'); alert('Copied!');" class="text-slate-400 hover:text-white">Copy</button>
             </div>
         </div>
 
@@ -207,23 +207,23 @@ async def dashboard_ui():
             </div>
         </div>
 
-        <!-- Compute Telemetry & Cost Savings Meter -->
+        <!-- Compute Telemetry -->
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div class="bg-gradient-to-br from-emerald-950/40 to-slate-900 border border-emerald-900/60 rounded-xl p-5 shadow-sm">
+            <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 shadow-sm">
                 <div class="flex items-center justify-between">
-                    <span class="text-xs uppercase font-medium text-emerald-400">💵 Estimated Cloud Savings</span>
-                    <span class="text-xs bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded-full font-mono">BYOC Savings</span>
+                    <span class="text-xs uppercase font-medium text-emerald-400">Task Throughput</span>
+                    <span class="text-xs bg-emerald-950 text-emerald-300 border border-emerald-800 px-2 py-0.5 rounded-full font-mono">Live</span>
                 </div>
-                <div class="text-3xl font-extrabold text-white mt-2" id="stat-savings">$0.00</div>
-                <div class="text-xs text-slate-400 mt-1">Saved vs commercial cloud compute (AWS / Modal)</div>
+                <div class="text-3xl font-extrabold text-white mt-2" id="stat-recorded-tasks">0</div>
+                <div class="text-xs text-slate-400 mt-1">Persisted tasks recorded in database</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 shadow-sm">
-                <div class="text-xs uppercase font-medium text-slate-400">⚡ CPU Compute Consumed</div>
+                <div class="text-xs uppercase font-medium text-slate-400">CPU Compute Consumed</div>
                 <div class="text-3xl font-extrabold text-cyan-400 mt-2" id="stat-cpu-time">0.0s</div>
                 <div class="text-xs text-slate-500 mt-1">Cumulative CPU core-seconds tracked</div>
             </div>
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-5 shadow-sm">
-                <div class="text-xs uppercase font-medium text-slate-400">🔥 GPU Hardware Runtime</div>
+                <div class="text-xs uppercase font-medium text-slate-400">GPU Hardware Runtime</div>
                 <div class="text-3xl font-extrabold text-amber-400 mt-2" id="stat-gpu-time">0.0s</div>
                 <div class="text-xs text-slate-500 mt-1">Apple Metal MPS / NVIDIA tensor core runtime</div>
             </div>
@@ -705,7 +705,8 @@ async def dashboard_ui():
 
           // Telemetry
           if (data.telemetry) {
-            document.getElementById('stat-savings').innerText = `$${(data.telemetry.estimated_cloud_savings_usd || 0).toFixed(2)}`;
+            const rtEl = document.getElementById('stat-recorded-tasks');
+            if (rtEl) rtEl.innerText = String((data.tasks || []).length);
             document.getElementById('stat-cpu-time').innerText = `${(data.telemetry.total_cpu_seconds || 0).toFixed(1)}s`;
             document.getElementById('stat-gpu-time').innerText = `${(data.telemetry.total_gpu_seconds || 0).toFixed(1)}s`;
           }
