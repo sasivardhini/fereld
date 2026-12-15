@@ -29,7 +29,7 @@ async def lifespan(app: FastAPI):
         dev_note = f"\n   [Local Dev Mode] Ephemeral loopback credentials stored in: {DEV_SECRETS_FILE}"
     banner = f"""
     ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ OpenModal Control Plane v1.6.0 - Online & Ready           ║
+    ║       ⚡ Fereld Control Plane v1.6.0 - Online & Ready              ║
     ║                                                                    ║
     ║   • Web Dashboard:    http://{HOST}:{PORT}/dashboard
     ║   • API Documentation: http://{HOST}:{PORT}/docs
@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI):
         await scheduler.drain(timeout=10.0)
 
 app = FastAPI(
-    title="OpenModal Control Plane",
+    title="Fereld Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
     version="1.6.0",
     lifespan=lifespan,

@@ -156,7 +156,7 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.on("pageerror", lambda err: page_errors.append(str(err)))
                         page.goto(f"http://127.0.0.1:{ui_port}/", wait_until="networkidle", timeout=15000)
 
-                        self.assertIn("OpenModal 2.0 Control Plane", page.text_content("h1"))
+                        self.assertIn("Fereld Control Plane", page.text_content("h1"))
                         page.fill('input[aria-label="API Key"]', api_key)
                         page.wait_for_function("document.body.innerText.includes('Connected Workers: 0')", timeout=10000)
 

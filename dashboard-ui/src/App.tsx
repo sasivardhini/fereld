@@ -60,7 +60,7 @@ export function App(): React.ReactElement {
   return (
     <div style={{ minHeight: "100vh", background: bg, color: fg, fontFamily: "system-ui, sans-serif", padding: "1.5rem" }}>
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem", marginBottom: "1.5rem" }}>
-        <h1 style={{ margin: 0, fontSize: "1.5rem" }}>OpenModal 2.0 Control Plane</h1>
+        <h1 style={{ margin: 0, fontSize: "1.5rem" }}>Fereld Control Plane</h1>
         <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
           <input
             aria-label="API Key"

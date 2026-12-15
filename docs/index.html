@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenModal — Your servers. Your GPUs. Your AI cloud.</title>
+  <title>Fereld — Your servers. Your GPUs. Your AI cloud.</title>
   <style>
     :root { --bg: #0b0f17; --card: #121826; --fg: #e6edf3; --muted: #94a3b8; --accent: #38bdf8; --border: #1e293b; }
     * { box-sizing: border-box; }
@@ -24,13 +24,17 @@
 <body>
   <main class="wrap">
     <span class="badge">Apache-2.0 · Trusted-Workload Preview</span>
-    <h1>OpenModal</h1>
+    <h1>Fereld</h1>
     <p class="lead">Your servers. Your GPUs. Your AI cloud. Deploy apps, run Python workloads, serve private LLMs, and operate sandboxes via code, dashboard, or MCP coding agents.</p>
 
     <h2>30-Second Quickstart</h2>
-    <pre><code>git clone https://github.com/sasivardhini/openmodal.git &amp;&amp; cd openmodal
+    <pre><code>git clone https://github.com/sasivardhini/fereld.git &amp;&amp; cd fereld
 ./install.sh
-./openmodal_up.sh</code></pre>
+./openmodal_up.sh
+
+# Or install the SDKs directly:
+pip install fereld
+npm install fereld</code></pre>
 
     <div class="grid">
       <div class="card">
@@ -43,7 +47,7 @@
       </div>
       <div class="card">
         <h3>Agent-Native MCP</h3>
-        <p>Standalone <code>openmodal-mcp</code> server with server-side, action-bound, single-use human approvals for Claude Code, Cursor, Codex, and Antigravity.</p>
+        <p>Standalone <code>fereld-mcp</code> server with server-side, action-bound, single-use human approvals for Claude Code, Cursor, Codex, and Antigravity.</p>
       </div>
     </div>
 
@@ -55,7 +59,7 @@
       <a href="COMMUNITY_HARDWARE_PROGRAM.html">Community GPU Program</a>
     </p>
 
-    <footer>OpenModal · Apache-2.0 License · Bring-Your-Own-Compute AI Infrastructure</footer>
+    <footer>Fereld · Apache-2.0 License · Bring-Your-Own-Compute AI Infrastructure</footer>
   </main>
 </body>
 </html>

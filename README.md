@@ -1,4 +1,4 @@
-# ⚡ Fereld (OpenModal)
+# ⚡ Fereld
 
 **Your servers. Your GPUs. Your AI cloud.**
 
@@ -7,7 +7,7 @@ Deploy full-stack web apps, execute Python CPU/GPU workloads, serve private LLMs
 - **PyPI**: `pip install fereld` ([pypi.org/project/fereld](https://pypi.org/project/fereld/))
 - **npm**: `npm install fereld` ([npmjs.com/package/fereld](https://www.npmjs.com/package/fereld))
 
-> **Preview Security Notice:** Fereld / OpenModal is currently a self-hosted preview for trusted teams, homelabs, and private clusters. Run trusted workloads only. Live public ACME TLS, multi-node cloud bursting, and 7-day 1,000-worker soak qualification are still in progress; see [docs/RELEASE_QUALIFICATION.md](docs/RELEASE_QUALIFICATION.md) and [SECURITY.md](SECURITY.md).
+> **Preview Security Notice:** Fereld is currently a self-hosted preview for trusted teams, homelabs, and private clusters. Run trusted workloads only. Live public ACME TLS, multi-node cloud bursting, and 7-day 1,000-worker soak qualification are still in progress; see [docs/RELEASE_QUALIFICATION.md](docs/RELEASE_QUALIFICATION.md) and [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -52,7 +52,7 @@ For production PostgreSQL + Docker Compose setup, see [docs/DEPLOYMENT_PROFILES.
 - Run `@app.function`, `@app.workflow` DAGs, cron jobs, distributed KV/queues, and OpenAI-compatible inference forwarding (`/v1/inference/chat/completions`, JSON + SSE streaming with per-org token metering).
 
 ### 3. Operate Infrastructure Safely via Coding Agents (MCP)
-OpenModal ships an official stdio Model Context Protocol server (`python -m openmodal.mcp_server`) for Claude Code, Cursor, Codex, and Antigravity with dry-run planning (`openmodal_plan_deploy`) and explicit human-approval gating (`openmodal_execute_deploy`).
+Fereld ships an official stdio Model Context Protocol server (`fereld-mcp` / `python -m openmodal.mcp_server`) for Claude Code, Cursor, Codex, and Antigravity with dry-run planning (`openmodal_plan_deploy`) and explicit human-approval gating (`openmodal_execute_deploy`).
 
 ```json
 {
