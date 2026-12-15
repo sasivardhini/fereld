@@ -3065,6 +3065,55 @@ policies:
             with self.assertRaises(ValueError):
                 parse_manifest(bad_yaml)
 
+    def test_enterprise_auth_gpu_and_build_runner_negative_branches(self):
+        import base64
+        import hashlib
+        import hmac
+        import time as _t
+        from control_plane.build_runner import _terminate_process_group
+        from control_plane.enterprise_auth import verify_oidc_jwt
+        from control_plane.gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
+
+        def _make_jwt(hdr: dict, claims: dict, secret: str = "s") -> str:
+            b64 = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+            signing = f"{b64(hdr)}.{b64(claims)}"
+            sig = base64.urlsafe_b64encode(hmac.new(secret.encode(), signing.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+            return f"{signing}.{sig}"
+
+        with self.assertRaises(ValueError):
+            verify_oidc_jwt("bad", expected_issuer="iss", expected_audience="aud")
+        with self.assertRaises(ValueError):
+            verify_oidc_jwt(_make_jwt({"alg": "RS256"}, {"iss": "iss", "aud": "aud", "exp": _t.time() + 60}), expected_issuer="iss", expected_audience="aud", hs256_secret="s")
+        with self.assertRaises(ValueError):
+            verify_oidc_jwt(_make_jwt({"alg": "HS256"}, {"iss": "other", "aud": "aud", "exp": _t.time() + 60}), expected_issuer="iss", expected_audience="aud", hs256_secret="s")
+        with self.assertRaises(ValueError):
+            verify_oidc_jwt(_make_jwt({"alg": "HS256"}, {"iss": "iss", "aud": ["x"], "exp": _t.time() + 60}), expected_issuer="iss", expected_audience="aud", hs256_secret="s")
+        with self.assertRaises(ValueError):
+            verify_oidc_jwt(_make_jwt({"alg": "HS256"}, {"iss": "iss", "aud": "x", "exp": _t.time() + 60}), expected_issuer="iss", expected_audience="aud", hs256_secret="s")
+
+        GPUInventoryManager.register_worker_gpus("gpu-cov-w1", [{"uuid": "GPU-COV-1", "name": "Tesla T4", "vram_total_mb": 15360, "vram_free_mb": 15360}])
+        self.assertGreaterEqual(len(GPUInventoryManager.list_devices("gpu-cov-w1")), 1)
+        self.assertGreaterEqual(len(GPUInventoryManager.list_devices()), 1)
+        with self.assertRaises(ValueError):
+            GPUInventoryManager.allocate_gpu("t1", count=0)
+        with self.assertRaises(ValueError):
+            GPUInventoryManager.allocate_gpu("t1", required_vram_mb=-1)
+        for kw in (
+            {"provider": "unknown", "gpu_type": "T4"},
+            {"provider": "aws", "gpu_type": "BADGPU"},
+            {"provider": "aws", "gpu_type": "T4", "count": 0},
+            {"provider": "aws", "gpu_type": "T4", "max_hourly_usd": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                build_skypilot_task_yaml(**kw)
+
+        fake_p = MagicMock(pid=999999)
+        fake_p.wait.side_effect = [subprocess.TimeoutExpired("cmd", 2), 0]
+        with patch("os.killpg", side_effect=OSError("no pg")):
+            _terminate_process_group(fake_p)
+        fake_p.terminate.assert_called_once()
+        fake_p.kill.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
