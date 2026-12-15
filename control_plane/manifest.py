@@ -116,8 +116,8 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
         if action["kind"] == "app":
             if not action.get("image"):
                 raise NotImplementedError(f"App service '{action['service']}' requires an explicit 'image' for live manifest reconciliation")
-            if os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower() != "docker":
-                raise NotImplementedError("OPENMODAL_HOSTING_RUNTIME=docker is required for live app manifest deployment")
+            if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() != "docker":
+                raise NotImplementedError("FERELD_HOSTING_RUNTIME=docker is required for live app manifest deployment")
 
     proj_key = f"manifest:{manifest['name']}"
     existing = Database.kv_get("manifests", proj_key, org_id) or {}

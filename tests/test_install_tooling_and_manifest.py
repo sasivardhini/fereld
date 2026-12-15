@@ -161,7 +161,7 @@ services:
         self.assertEqual(ctx_disabled.exception.status_code, 501)
 
         with (
-            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+            patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}),
             patch.object(HostingPlatform, "provision_managed_service", return_value={"service_id": "svc-1", "status": "RUNNING"}) as m_svc,
             patch.object(HostingPlatform, "deploy_app", side_effect=[
                 {"deployment_id": "dep-1", "status": "ACTIVE"},
