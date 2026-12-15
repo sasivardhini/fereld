@@ -1,7 +1,7 @@
 """Universal `openmodal.yaml` application manifest parser and dependency planner."""
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 import yaml
 
@@ -95,62 +95,6 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "order": order,
         "actions": actions,
     }
-
-
-def apply_manifest(org_id: str, manifest: Dict[str, Any], *, dry_run: bool = False) -> Dict[str, Any]:
-    """Idempotently reconciles an `openmodal.yaml` stack into OpenModal HostingPlatform resources."""
-    from .database import Database
-    from .hosting import HostingPlatform
-
-    plan = plan_manifest(manifest)
-    if dry_run:
-        return {"dry_run": True, "plan": plan}
-
-    proj_key = f"manifest:{manifest['name']}"
-    existing = Database.kv_get("manifests", proj_key, org_id)
-    if existing and existing.get("project_id"):
-        project_id = existing["project_id"]
-        env_id = existing["env_id"]
-    else:
-        proj = HostingPlatform.create_project(org_id, manifest["name"], description="Managed by openmodal.yaml")
-        project_id = proj["project_id"]
-        env_id = proj["default_env_id"]
-
-    created_services: Dict[str, Any] = dict((existing or {}).get("services") or {})
-    for action in plan["actions"]:
-        sname = action["service"]
-        if sname in created_services:
-            continue
-        if action["kind"] == "managed_service":
-            res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
-            created_services[sname] = {"kind": "managed_service", "service_id": res["service_id"], "status": res["status"]}
-        elif action["kind"] == "app":
-            res = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=int(action["port"]))
-            created_services[sname] = {"kind": "app", "app_id": res["app_id"], "name": sname}
-        else:
-            created_services[sname] = {"kind": action["kind"], "status": "CONFIGURED", **action}
-
-    state = {
-        "name": manifest["name"],
-        "project_id": project_id,
-        "env_id": env_id,
-        "policies": manifest["policies"],
-        "services": created_services,
-        "order": plan["order"],
-    }
-    Database.kv_set("manifests", proj_key, state, org_id)
-    return {"dry_run": False, **state}
-
-
-def teardown_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
-    from .database import Database
-
-    proj_key = f"manifest:{name}"
-    existing = Database.kv_get("manifests", proj_key, org_id)
-    if not existing:
-        return None
-    Database.kv_set("manifests", proj_key, {**existing, "status": "TORN_DOWN"}, org_id)
-    return {"name": name, "status": "TORN_DOWN"}
 
 
 STACK_TEMPLATES: Dict[str, Dict[str, Any]] = {

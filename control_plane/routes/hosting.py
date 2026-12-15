@@ -316,28 +316,3 @@ async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(requi
         return {"dry_run": True, "plan": plan_manifest(parse_manifest(req.yaml_content))}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/manifests/{name}")
-async def get_manifest_state(name: str, auth: dict = Depends(require_role("read_only"))):
-    from ..database import Database
-
-    org_id = auth.get("org_id", "default-org")
-    rec = Database.kv_get("manifests", f"manifest:{name}", org_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Manifest deployment not found")
-    return rec
-
-
-@router.delete("/manifests/{name}")
-async def destroy_manifest_route(name: str, confirm: bool = False, auth: dict = Depends(require_role("member"))):
-    from ..manifest import teardown_manifest
-
-    if bool(auth.get("is_agent") or str(auth.get("role") or "").lower() == "agent"):
-        raise HTTPException(status_code=403, detail="Agent identities cannot destroy manifest stacks directly")
-    if not confirm:
-        raise HTTPException(status_code=400, detail="Explicit confirmation (?confirm=true) required to destroy manifest stack")
-    res = teardown_manifest(auth.get("org_id", "default-org"), name)
-    if not res:
-        raise HTTPException(status_code=404, detail="Manifest deployment not found")
-    return res

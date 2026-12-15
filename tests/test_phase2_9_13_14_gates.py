@@ -3044,24 +3044,16 @@ policies:
                 asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=invalid, dry_run=True), auth=agent))
             self.assertEqual(error.exception.status_code, 400)
 
-        # All 10 complete AI application stack templates parse, plan, and dry-run cleanly
-        from control_plane.manifest import apply_manifest, parse_manifest
+        # All 10 complete AI application stack templates parse and plan cleanly without claiming live deployment
+        from control_plane.manifest import parse_manifest, plan_manifest
         from control_plane.routes.hosting import list_stack_templates
         stacks = asyncio.run(list_stack_templates(auth={"org_id": org, "role": "read_only"}))["stacks"]
         self.assertEqual(len(stacks), 10)
         for s_name, s_info in stacks.items():
             parsed = parse_manifest(s_info["yaml"])
-            planned = apply_manifest(org, parsed, dry_run=True)
-            self.assertTrue(planned["dry_run"], s_name)
-            self.assertGreaterEqual(len(planned["plan"]["actions"]), 2, s_name)
+            planned = plan_manifest(parsed)
+            self.assertGreaterEqual(len(planned["actions"]), 2, s_name)
 
-        from control_plane.manifest import teardown_manifest
-        from control_plane.routes.hosting import destroy_manifest_route, get_manifest_state
-        applied = apply_manifest(org, parse_manifest(raw), dry_run=False)
-        self.assertEqual(applied["name"], "private-ai-app")
-        reapplied = apply_manifest(org, parse_manifest(raw), dry_run=False)
-        self.assertEqual(reapplied["project_id"], applied["project_id"])
-        self.assertIsNone(teardown_manifest(org, "nonexistent-stack"))
         for bad_yaml in (
             "- list-not-dict",
             "version: '1'\nname: 123\nservices:\n  a:\n    port: 80\n",
@@ -3072,13 +3064,6 @@ policies:
         ):
             with self.assertRaises(ValueError):
                 parse_manifest(bad_yaml)
-        state = asyncio.run(get_manifest_state("private-ai-app", auth={"org_id": org, "role": "read_only"}))
-        self.assertEqual(state["name"], "private-ai-app")
-        with self.assertRaises(HTTPException) as ctx_d:
-            asyncio.run(destroy_manifest_route("private-ai-app", confirm=True, auth={"org_id": org, "role": "agent", "is_agent": True}))
-        self.assertEqual(ctx_d.exception.status_code, 403)
-        destroyed = asyncio.run(destroy_manifest_route("private-ai-app", confirm=True, auth={"org_id": org, "role": "member"}))
-        self.assertEqual(destroyed["status"], "TORN_DOWN")
 
 
 if __name__ == "__main__":
