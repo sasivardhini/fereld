@@ -1,12 +1,12 @@
 """
-OpenModal Example 08: Real-Time LLM Token Streaming via remote_gen()
+Fereld Example 08: Real-Time LLM Token Streaming via remote_gen()
 Demonstrates streaming yielded tokens in real time from a remote serverless container over WebSockets.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="llm-streaming-app")
+app = fereld.App(name="llm-streaming-app")
 
 @app.function(image="python:3.10-slim")
 def generate_llm_response(prompt: str):
@@ -16,7 +16,7 @@ def generate_llm_response(prompt: str):
     """
     print(f"🤖 [Remote Container] Generating completion for prompt: '{prompt}'...")
     tokens = [
-        "OpenModal ", "is ", "a ", "lightning-fast, ", "zero-cost, ", 
+        "Fereld ", "is ", "a ", "lightning-fast, ", "zero-cost, ", 
         "bring-your-own-hardware ", "serverless ", "cloud ", "platform!\n",
         "It ", "supports ", "real-time ", "token ", "streaming, ",
         "warm ", "containers, ", "and ", "distributed ", "volumes."
@@ -28,10 +28,10 @@ def generate_llm_response(prompt: str):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🚀 [OpenModal] Testing Real-Time LLM Token Streaming (.remote_gen)")
+    print("🚀 [Fereld] Testing Real-Time LLM Token Streaming (.remote_gen)")
     print("=" * 65)
 
-    prompt = "Why choose OpenModal?"
+    prompt = "Why choose Fereld?"
     print(f"User Prompt: {prompt}\n")
     print("Streaming Response: ", end="", flush=True)
 

@@ -170,7 +170,7 @@ def build_skypilot_task_yaml(
     suffix = uuid.uuid4().hex[:12]
     job_id = f"sky_{suffix}"
     spec = {
-        "name": f"openmodal-{suffix}",
+        "name": f"fereld-{suffix}",
         "resources": {
             "cloud": prov,
             "region": region,
@@ -192,7 +192,7 @@ def launch_skypilot_cluster(
     max_hourly_usd: float = 5.0,
     estimated_hourly_usd: float = 1.5,
 ) -> Dict[str, Any]:
-    """Launches a SkyPilot cluster ONLY when explicitly authorized (`OPENMODAL_ALLOW_CLOUD_PROVISION=1`) and `sky` is installed."""
+    """Launches a SkyPilot cluster ONLY when explicitly authorized (`FERELD_ALLOW_CLOUD_PROVISION=1`) and `sky` is installed."""
     import json
     import os
     import shutil
@@ -209,8 +209,8 @@ def launch_skypilot_cluster(
         max_hourly_usd=max_hourly_usd,
         estimated_hourly_usd=estimated_hourly_usd,
     )
-    if os.getenv("OPENMODAL_ALLOW_CLOUD_PROVISION", "").strip() != "1":
-        raise PermissionError("Cloud provisioning disabled: set OPENMODAL_ALLOW_CLOUD_PROVISION=1 to authorize billable SkyPilot launches")
+    if os.getenv("FERELD_ALLOW_CLOUD_PROVISION", "").strip() != "1":
+        raise PermissionError("Cloud provisioning disabled: set FERELD_ALLOW_CLOUD_PROVISION=1 to authorize billable SkyPilot launches")
     sky_bin = shutil.which("sky")
     if not sky_bin:
         raise RuntimeError("SkyPilot CLI ('sky') is not installed")

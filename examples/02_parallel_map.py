@@ -1,7 +1,7 @@
-import openmodal
+import fereld
 import time
 
-app = openmodal.App("batch-pipeline")
+app = fereld.App("batch-pipeline")
 
 @app.function(image="python:3.10-slim")
 def process_number(n: int):

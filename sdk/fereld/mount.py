@@ -27,7 +27,7 @@ class Mount:
         """
         local_path = os.path.abspath(os.path.expanduser(local_path))
         if not os.path.isdir(local_path):
-            raise FileNotFoundError(f"[OpenModal Mount] Directory does not exist: {local_path}")
+            raise FileNotFoundError(f"[Fereld Mount] Directory does not exist: {local_path}")
 
         tar_buf = io.BytesIO()
         count = 0
@@ -54,7 +54,7 @@ class Mount:
         """
         local_path = os.path.abspath(os.path.expanduser(local_path))
         if not os.path.isfile(local_path):
-            raise FileNotFoundError(f"[OpenModal Mount] File does not exist: {local_path}")
+            raise FileNotFoundError(f"[Fereld Mount] File does not exist: {local_path}")
 
         tar_buf = io.BytesIO()
         file_name = os.path.basename(local_path)

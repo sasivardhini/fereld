@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a consistent SQLite backup without stopping OpenModal."""
+"""Create a consistent SQLite backup without stopping Fereld."""
 import argparse
 from contextlib import closing
 import os
@@ -18,7 +18,7 @@ def backup_database(source: Path, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     # mkstemp creates a private file (0600 on POSIX). Publish only a verified
     # snapshot, and never overwrite an existing backup.
-    fd, name = tempfile.mkstemp(prefix=".openmodal-backup-", dir=destination.parent)
+    fd, name = tempfile.mkstemp(prefix=".fereld-backup-", dir=destination.parent)
     os.close(fd)
     temp = Path(name)
     try:

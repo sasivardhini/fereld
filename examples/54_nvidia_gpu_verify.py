@@ -1,15 +1,15 @@
 """
-OpenModal Example 54: Inside-Container NVIDIA GPU & CUDA Verification.
+Fereld Example 54: Inside-Container NVIDIA GPU & CUDA Verification.
 Proves that a containerized task sees and can use an NVIDIA GPU via Docker
 --gpus / DeviceRequest passthrough (nvidia-smi and PyTorch CUDA when present).
 """
 
 import os
 import sys
-import openmodal
+import fereld
 
-app = openmodal.App(name="nvidia-gpu-verify")
-GPU_TYPE = os.environ.get("OPENMODAL_GPU_TYPE", "nvidia")
+app = fereld.App(name="nvidia-gpu-verify")
+GPU_TYPE = os.environ.get("FERELD_GPU_TYPE", "nvidia")
 
 
 @app.function(image="python:3.10-slim", gpu=GPU_TYPE, timeout=120)
@@ -58,7 +58,7 @@ def verify_cuda_inside_container() -> dict:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print(f"OpenModal Example 54: Inside-Container NVIDIA GPU Verification (gpu={GPU_TYPE!r})")
+    print(f"Fereld Example 54: Inside-Container NVIDIA GPU Verification (gpu={GPU_TYPE!r})")
     print("=" * 70)
     try:
         result = verify_cuda_inside_container.remote()
@@ -67,8 +67,8 @@ if __name__ == "__main__":
         print(
             "To run this check on an NVIDIA host:\n"
             "  1. Start an NVIDIA Linux worker with Docker + NVIDIA Container Toolkit.\n"
-            "  2. Run `openmodal worker join --server http://<control-plane>:8080 --token <cluster-token>`.\n"
-            "  3. Re-run `python examples/54_nvidia_gpu_verify.py` (or set OPENMODAL_GPU_TYPE=any)."
+            "  2. Run `fereld worker join --server http://<control-plane>:8080 --token <cluster-token>`.\n"
+            "  3. Re-run `python examples/54_nvidia_gpu_verify.py` (or set FERELD_GPU_TYPE=any)."
         )
         sys.exit(1)
 

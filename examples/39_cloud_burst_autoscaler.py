@@ -10,10 +10,10 @@ import time
 import urllib.request
 import urllib.error
 import json
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App("example-cloud-burst")
+app = fereld.App("example-cloud-burst")
 
 # Define a task that simulates compute work
 @app.function(timeout=60)
@@ -40,7 +40,7 @@ def api_call(path: str, method: str = "GET", data: dict = None) -> dict:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🚀 OpenModal: Cloud-Bursting Autoscaler Engine Verification")
+    print("🚀 Fereld: Cloud-Bursting Autoscaler Engine Verification")
     print("=" * 70)
 
     # 1. Query initial Autoscaler status

@@ -15,7 +15,7 @@ from control_plane.migrations import get_schema_status, rollback_migration, run_
 
 
 def _pg_dsn_available() -> str:
-    dsn = os.getenv("OPENMODAL_TEST_POSTGRES_URL", "postgresql://sasivardhini@localhost:5432/openmodal_test")
+    dsn = os.getenv("FERELD_TEST_POSTGRES_URL", "postgresql://sasivardhini@localhost:5432/fereld_test")
     try:
         import psycopg
         with psycopg.connect(dsn, connect_timeout=2) as conn:

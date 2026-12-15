@@ -103,9 +103,9 @@ class TestPhase4SecurityAndIsolation(unittest.TestCase):
                 safe_join_path(tmp, "../../etc/passwd")
 
     def test_fail_closed_unsupported_isolation_and_rate_limiter(self):
-        from agent.worker import OpenModalWorker
+        from agent.worker import FereldWorker
 
-        agent = OpenModalWorker.__new__(OpenModalWorker)
+        agent = FereldWorker.__new__(FereldWorker)
         agent.server_url = "http://127.0.0.1:8080"
         agent.docker_client = MagicMock()
         agent.docker_client.info.return_value = {"Runtimes": {"runc": {"path": "runc"}}}

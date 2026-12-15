@@ -263,7 +263,7 @@ class CronScheduler:
                 Database.expire_stale_ha_nodes(ttl_seconds=15.0)
 
                 # 3b. Execute queued GitHub webhook deployment jobs non-blockingly in background thread executor
-                if os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower() == "docker":
+                if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() == "docker":
                     from .hosting import HostingPlatform
                     if not getattr(self, "_webhook_task", None) or self._webhook_task.done():
                         self._webhook_task = asyncio.create_task(
@@ -280,14 +280,14 @@ class CronScheduler:
                     if now >= next_run:
                         await self._trigger_job(job)
 
-                # 5. Scheduled backups when OPENMODAL_BACKUP_DIR is configured
-                bkp_dir = os.getenv("OPENMODAL_BACKUP_DIR", "").strip()
+                # 5. Scheduled backups when FERELD_BACKUP_DIR is configured
+                bkp_dir = os.getenv("FERELD_BACKUP_DIR", "").strip()
                 if bkp_dir:
-                    interval = float(os.getenv("OPENMODAL_BACKUP_INTERVAL_SECONDS", "3600"))
+                    interval = float(os.getenv("FERELD_BACKUP_INTERVAL_SECONDS", "3600"))
                     if (now - self._last_backup_at) >= interval:
                         self._last_backup_at = now
-                        ext = "dump" if os.getenv("OPENMODAL_DATABASE_URL", "").startswith("postgres") else "db"
-                        DurableScheduler.backup_database(os.path.join(bkp_dir, f"openmodal_{int(now)}.{ext}"))
+                        ext = "dump" if os.getenv("FERELD_DATABASE_URL", "").startswith("postgres") else "db"
+                        DurableScheduler.backup_database(os.path.join(bkp_dir, f"fereld_{int(now)}.{ext}"))
             except Exception as e:
                 print(f"Error in scheduler loop: {e}")
 

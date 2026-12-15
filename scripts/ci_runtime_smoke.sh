@@ -17,24 +17,24 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-export OPENMODAL_HOST=127.0.0.1
-export OPENMODAL_PORT=18080
-export OPENMODAL_CONTROL_PLANE_URL=http://127.0.0.1:18080
-export OPENMODAL_DB_PATH="$work/openmodal.db"
-if [ "${OPENMODAL_TEST_POSTGRES:-0}" != "1" ]; then unset OPENMODAL_DATABASE_URL; fi
-export OPENMODAL_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-export OPENMODAL_CLUSTER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-echo "::add-mask::$OPENMODAL_API_KEY"
-echo "::add-mask::$OPENMODAL_CLUSTER_TOKEN"
+export FERELD_HOST=127.0.0.1
+export FERELD_PORT=18080
+export FERELD_CONTROL_PLANE_URL=http://127.0.0.1:18080
+export FERELD_DB_PATH="$work/fereld.db"
+if [ "${FERELD_TEST_POSTGRES:-0}" != "1" ]; then unset FERELD_DATABASE_URL; fi
+export FERELD_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export FERELD_CLUSTER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+echo "::add-mask::$FERELD_API_KEY"
+echo "::add-mask::$FERELD_CLUSTER_TOKEN"
 export PYTHONPATH=.
 docker info >/dev/null
-export OPENMODAL_SMOKE_IMAGE="$(python -c 'import sys; print(f"python:{sys.version_info.major}.{sys.version_info.minor}-slim")')"
-docker pull "$OPENMODAL_SMOKE_IMAGE"
-python -m uvicorn control_plane.main:app --host "$OPENMODAL_HOST" --port "$OPENMODAL_PORT" >"$work/control-plane.log" 2>&1 &
+export FERELD_SMOKE_IMAGE="$(python -c 'import sys; print(f"python:{sys.version_info.major}.{sys.version_info.minor}-slim")')"
+docker pull "$FERELD_SMOKE_IMAGE"
+python -m uvicorn control_plane.main:app --host "$FERELD_HOST" --port "$FERELD_PORT" >"$work/control-plane.log" 2>&1 &
 cp_pid=$!
 python - <<'PY'
 import os, time, requests
-url = os.environ["OPENMODAL_CONTROL_PLANE_URL"] + "/health/ready"
+url = os.environ["FERELD_CONTROL_PLANE_URL"] + "/health/ready"
 deadline = time.monotonic() + 30
 while time.monotonic() < deadline:
     try:
@@ -46,12 +46,12 @@ while time.monotonic() < deadline:
 else:
     raise RuntimeError("Control plane never became ready")
 PY
-python -u agent/worker.py --server "$OPENMODAL_CONTROL_PLANE_URL" --region ci-smoke --max-containers 1 >"$work/worker.log" 2>&1 &
+python -u agent/worker.py --server "$FERELD_CONTROL_PLANE_URL" --region ci-smoke --max-containers 1 >"$work/worker.log" 2>&1 &
 worker_pid=$!
 python - <<'PY'
 import os, time, requests
-url = os.environ["OPENMODAL_CONTROL_PLANE_URL"] + "/api/status"
-headers = {"Authorization": "Bearer " + os.environ["OPENMODAL_API_KEY"]}
+url = os.environ["FERELD_CONTROL_PLANE_URL"] + "/api/status"
+headers = {"Authorization": "Bearer " + os.environ["FERELD_API_KEY"]}
 deadline = time.monotonic() + 45
 while time.monotonic() < deadline:
     try:
@@ -66,9 +66,9 @@ else:
 PY
 timeout 120s python - <<'PY'
 import os
-import openmodal
-app = openmodal.App("ci-real-docker")
-@app.function(image=os.environ["OPENMODAL_SMOKE_IMAGE"], region="ci-smoke", timeout=60)
+import fereld
+app = fereld.App("ci-real-docker")
+@app.function(image=os.environ["FERELD_SMOKE_IMAGE"], region="ci-smoke", timeout=60)
 def compute(value):
     import os
     return {"answer": value * value, "container": os.path.exists("/.dockerenv")}
@@ -77,16 +77,16 @@ assert result == {"answer": 49, "container": True}, result
 print("Verified real Docker task result:", result)
 PY
 
-if [ "${OPENMODAL_TEST_GVISOR:-0}" = "1" ]; then
+if [ "${FERELD_TEST_GVISOR:-0}" = "1" ]; then
 timeout 120s python - <<'PY'
 import json
 import os
 import subprocess
-import openmodal
+import fereld
 import requests
-from openmodal.config import config
+from fereld.config import config
 
-with openmodal.Sandbox.create(runtime="gvisor", image="python:3.10-slim", timeout=90, memory="512MiB") as sb:
+with fereld.Sandbox.create(runtime="gvisor", image="python:3.10-slim", timeout=90, memory="512MiB") as sb:
     info = requests.get(config.control_plane_url + "/v1/sandboxes/" + sb.sandbox_id, headers={"Authorization": "Bearer " + config.api_key}, timeout=5)
     info.raise_for_status()
     assert info.json()["sandbox"]["runtime"] == "gvisor"

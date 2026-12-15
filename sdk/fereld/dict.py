@@ -14,7 +14,7 @@ class DistributedDict:
 
     def _auth_headers(self, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         tok = config.store_token or config.api_key
-        h = {"User-Agent": "OpenModal-SDK"}
+        h = {"User-Agent": "Fereld-SDK"}
         if tok:
             h["Authorization"] = f"Bearer {tok}"
         if extra:
@@ -84,6 +84,6 @@ class DistributedDict:
         return self.to_dict().items()
 
     def __repr__(self) -> str:
-        return f"<openmodal.Dict name='{self.name}' items={self.to_dict()}>"
+        return f"<fereld.Dict name='{self.name}' items={self.to_dict()}>"
 
 Dict = DistributedDict

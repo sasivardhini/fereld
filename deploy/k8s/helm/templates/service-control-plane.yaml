@@ -1,9 +1,9 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "openmodal.fullname" . }}-control-plane
+  name: {{ include "fereld.fullname" . }}-control-plane
   labels:
-    {{- include "openmodal.labels" . | nindent 4 }}
+    {{- include "fereld.labels" . | nindent 4 }}
     app.kubernetes.io/component: control-plane
 spec:
   type: {{ .Values.controlPlane.service.type }}
@@ -13,6 +13,6 @@ spec:
       protocol: TCP
       name: http
   selector:
-    {{- include "openmodal.selectorLabels" . | nindent 4 }}
+    {{- include "fereld.selectorLabels" . | nindent 4 }}
     app.kubernetes.io/component: control-plane
 

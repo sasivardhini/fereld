@@ -1,12 +1,12 @@
-# OpenModal Helm Values Configuration
+# Fereld Helm Values Configuration
 global:
-  clusterName: "openmodal-prod"
+  clusterName: "fereld-prod"
 
 controlPlane:
   # Single control plane replica with durable SQLite storage is supported in v1.6.
   replicaCount: 1
   image:
-    repository: "openmodal/control-plane"
+    repository: "fereld/control-plane"
     tag: "1.6.0"
     pullPolicy: "IfNotPresent"
   service:
@@ -16,7 +16,7 @@ controlPlane:
     enabled: true
     className: "nginx"
     hosts:
-      - host: "openmodal.internal"
+      - host: "fereld.internal"
         paths:
           - path: "/"
             pathType: "Prefix"
@@ -35,11 +35,11 @@ controlPlane:
       cpu: "500m"
       memory: "1Gi"
   env:
-    OPENMODAL_DB_PATH: "/data/openmodal.db"
-    OPENMODAL_DATABASE_URL: "sqlite:////data/openmodal.db"
+    FERELD_DB_PATH: "/data/fereld.db"
+    FERELD_DATABASE_URL: "sqlite:////data/fereld.db"
 
 # Required credentials for non-loopback Kubernetes deployment:
-# Provide an existingSecret containing OPENMODAL_API_KEY and OPENMODAL_CLUSTER_TOKEN,
+# Provide an existingSecret containing FERELD_API_KEY and FERELD_CLUSTER_TOKEN,
 # OR pass --set auth.apiKey=... --set auth.clusterToken=... during helm install.
 auth:
   existingSecret: ""
@@ -49,7 +49,7 @@ auth:
 workerDaemonSet:
   enabled: true
   image:
-    repository: "openmodal/worker-agent"
+    repository: "fereld/worker-agent"
     tag: "1.6.0"
   resources:
     limits:

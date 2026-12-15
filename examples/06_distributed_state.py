@@ -1,20 +1,20 @@
-import openmodal
+import fereld
 import time
 
-app = openmodal.App("distributed-pipeline")
+app = fereld.App("distributed-pipeline")
 
 # 1. Distributed Queue & Dict
-task_queue = openmodal.Queue.from_name("processing-queue")
-results_dict = openmodal.Dict.from_name("metrics-store")
+task_queue = fereld.Queue.from_name("processing-queue")
+results_dict = fereld.Dict.from_name("metrics-store")
 
 @app.function()
 def worker_task(batch_id: int):
     # Remote function reads from Queue and writes to Dict!
-    import openmodal
+    import fereld
     import time
     
-    q = openmodal.Queue.from_name("processing-queue")
-    d = openmodal.Dict.from_name("metrics-store")
+    q = fereld.Queue.from_name("processing-queue")
+    d = fereld.Dict.from_name("metrics-store")
 
     item = q.get(timeout=3)
     print(f"📦 Container retrieved from distributed queue: {item}")
@@ -26,7 +26,7 @@ def worker_task(batch_id: int):
     return {"status": "success", "item": item, "batch_id": batch_id}
 
 if __name__ == "__main__":
-    print("1. Pushing 3 items into the OpenModal Distributed Queue...")
+    print("1. Pushing 3 items into the Fereld Distributed Queue...")
     task_queue.put(101)
     task_queue.put(102)
     task_queue.put(103)

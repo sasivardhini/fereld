@@ -1,6 +1,6 @@
 # Production operations (trusted teams)
 
-OpenModal 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL is an opt-in persistence backend; real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
+Fereld 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL is an opt-in persistence backend; real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
 
 ## Health checks
 
@@ -13,12 +13,12 @@ OpenModal 1.6 remains a single-control-plane BYOC preview. Do not expose it as a
 Run from the repository root on the machine that owns the database:
 
 ```sh
-python scripts/backup_sqlite.py /path/to/openmodal.db /secure/backups/openmodal-2026-12-12.db
+python scripts/backup_sqlite.py /path/to/fereld.db /secure/backups/fereld-2026-12-12.db
 ```
 
 Use a unique destination name on each invocation. The script takes a SQLite online backup, checks integrity and refuses to overwrite an existing file. Store copies off-host, encrypted, with restricted access. The database contains sensitive information.
 
-Back up worker volumes, artifacts and secrets configuration separately. Test restoration on an isolated instance before relying on these backups. Stop the control plane before replacing its database; preserve the old database and its sidecars as a unit and restore into a fresh directory without stale WAL files. Point OPENMODAL_DB_PATH to the restored database (unset OPENMODAL_DATABASE_URL if set). Restart and check readiness and task recovery. Do not allow two control planes to schedule from the same restored state.
+Back up worker volumes, artifacts and secrets configuration separately. Test restoration on an isolated instance before relying on these backups. Stop the control plane before replacing its database; preserve the old database and its sidecars as a unit and restore into a fresh directory without stale WAL files. Point FERELD_DB_PATH to the restored database (unset FERELD_DATABASE_URL if set). Restart and check readiness and task recovery. Do not allow two control planes to schedule from the same restored state.
 
 ## Public HTTPS via an external reverse proxy
 
@@ -52,7 +52,7 @@ Before upgrading, take a restricted, encrypted backup and test the migration on 
 
 ## PostgreSQL persistence (preview)
 
-The default database remains SQLite. To start a new single-control-plane installation using PostgreSQL 17, install the control-plane requirements, create an empty database and dedicated database account, then configure the service environment with OPENMODAL_DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DB. Use a securely stored credential and TLS with certificate verification for remote PostgreSQL connections; never commit the connection string. Schema initialization is transactional and uses PostgreSQL advisory locks to serialize schema changes, wallet writes, queue pops and volume claims. Runtime SQL uses bound parameters and explicit conflict handling. PostgreSQL uses 64-bit integers and double precision for the shared schema's SQLite numeric fields.
+The default database remains SQLite. To start a new single-control-plane installation using PostgreSQL 17, install the control-plane requirements, create an empty database and dedicated database account, then configure the service environment with FERELD_DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DB. Use a securely stored credential and TLS with certificate verification for remote PostgreSQL connections; never commit the connection string. Schema initialization is transactional and uses PostgreSQL advisory locks to serialize schema changes, wallet writes, queue pops and volume claims. Runtime SQL uses bound parameters and explicit conflict handling. PostgreSQL uses 64-bit integers and double precision for the shared schema's SQLite numeric fields.
 
 An unreachable or invalid PostgreSQL configuration fails instead of falling back to SQLite. Readiness checks the configured database, and the HA status reports the actual backend, not an active-active cluster.
 
@@ -62,11 +62,11 @@ Existing SQLite deployments are not automatically migrated; changing the environ
 
 1. Stop submissions, drain running tasks, and stop the control plane and workers. Keep the target service stopped.
 2. Make a verified SQLite backup with the existing backup tool. If it uses an older schema, upgrade a copy using the current SQLite release before migration.
-3. Create a dedicated, empty PostgreSQL database/schema with a suitably scoped role and configure its URL securely in OPENMODAL_DATABASE_URL. Preserve the existing control-plane credentials.
+3. Create a dedicated, empty PostgreSQL database/schema with a suitably scoped role and configure its URL securely in FERELD_DATABASE_URL. Preserve the existing control-plane credentials.
 4. From the repository root, run:
 
 ```sh
-python -m scripts.migrate_sqlite_to_postgres /secure/backups/openmodal.db --confirm-offline
+python -m scripts.migrate_sqlite_to_postgres /secure/backups/fereld.db --confirm-offline
 ```
 
 The migration reads a consistent SQLite snapshot, checks integrity and schema, refuses a nonempty target, copies all known tables in foreign-key order in one transaction, checks row counts and advances identity sequences. A failure rolls back the target transaction. It will refuse incompatible schemas, orphan foreign keys, or unknown tables rather than silently discarding data. It does not modify the source. Backups and migrated rows include secrets; protect access to both.

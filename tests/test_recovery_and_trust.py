@@ -64,7 +64,7 @@ async def _asgi_websocket_exchange(app, path: str, query_string: str, incoming_f
 class TestRecoveryAndTrustBoundary(unittest.TestCase):
     def setUp(self):
         self._tmp_dir = tempfile.mkdtemp(prefix="om_m1_test_")
-        self._db_file = Path(self._tmp_dir) / "test_openmodal.db"
+        self._db_file = Path(self._tmp_dir) / "test_fereld.db"
         import control_plane.config as cp_config
         import control_plane.database as cp_db
         from control_plane.state import state
@@ -358,7 +358,7 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
             self.assertEqual(st, 403)
 
             vol_name = f"vol-a-{os.getpid()}-{int(time.time() * 1000)}"
-            shutil.rmtree(f"/tmp/openmodal_volumes/{vol_name}", ignore_errors=True)
+            shutil.rmtree(f"/tmp/fereld_volumes/{vol_name}", ignore_errors=True)
             try:
                 st, _ = await _asgi_request(
                     app, "POST", f"/v1/volumes/{vol_name}/upload?path=test.txt",
@@ -383,7 +383,7 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
                 self.assertEqual(status_b["total_volumes"], 0)
                 self.assertEqual(status_b["apps"], [])
             finally:
-                shutil.rmtree(f"/tmp/openmodal_volumes/{vol_name}", ignore_errors=True)
+                shutil.rmtree(f"/tmp/fereld_volumes/{vol_name}", ignore_errors=True)
 
         asyncio.run(_check())
 
@@ -407,11 +407,11 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
             ("dev-secret-key", "strong-cls-token"),
             ("strong-api-key", "cluster-secret-token"),
         ):
-            with patch.dict(os.environ, {"OPENMODAL_API_KEY": bad_api, "OPENMODAL_CLUSTER_TOKEN": bad_cls}):
+            with patch.dict(os.environ, {"FERELD_API_KEY": bad_api, "FERELD_CLUSTER_TOKEN": bad_cls}):
                 with self.assertRaises(RuntimeError):
                     cp_config.validate_startup_credentials("0.0.0.0")
 
-        with patch.dict(os.environ, {"OPENMODAL_API_KEY": "strong-api-key", "OPENMODAL_CLUSTER_TOKEN": "strong-cls-token"}):
+        with patch.dict(os.environ, {"FERELD_API_KEY": "strong-api-key", "FERELD_CLUSTER_TOKEN": "strong-cls-token"}):
             cp_config.validate_startup_credentials("0.0.0.0")
 
         # Explicit gateway / autoscaler / webhook failure contracts
@@ -446,7 +446,7 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
         from control_plane.main import app
         from control_plane.state import state, WorkerInfo, TaskRecord
         from control_plane.database import Database
-        from openmodal.function import FunctionCall
+        from fereld.function import FunctionCall
 
         headers = {
             "Authorization": f"Bearer {cp_config.ADMIN_API_KEY}",
@@ -560,39 +560,39 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
             self.assertEqual(res, "recovered-result")
 
     def test_worker_nvidia_gpu_device_request_passthrough_and_token_resolution(self):
-        from agent.worker import OpenModalWorker, _resolve_worker_cluster_token
-        from openmodal.config import Config
+        from agent.worker import FereldWorker, _resolve_worker_cluster_token
+        from fereld.config import Config
 
         # NVIDIA worker receives Docker DeviceRequest(count=-1, capabilities=[['gpu']])
-        reqs = OpenModalWorker._build_gpu_device_requests(True, {"gpus": [{"name": "NVIDIA RTX 4090"}]})
+        reqs = FereldWorker._build_gpu_device_requests(True, {"gpus": [{"name": "NVIDIA RTX 4090"}]})
         self.assertEqual(len(reqs), 1)
         self.assertEqual(reqs[0].count, -1)
         self.assertEqual(reqs[0].capabilities, [["gpu"]])
 
-        reqs_named = OpenModalWorker._build_gpu_device_requests("4090", {"gpus": [{"name": "NVIDIA RTX 4090"}]})
+        reqs_named = FereldWorker._build_gpu_device_requests("4090", {"gpus": [{"name": "NVIDIA RTX 4090"}]})
         self.assertEqual(len(reqs_named), 1)
 
         # Apple MPS / CPU workers do NOT emit NVIDIA DeviceRequests
-        self.assertEqual(OpenModalWorker._build_gpu_device_requests("apple", {"gpus": [{"name": "Apple M5 (Metal/MPS)"}]}), [])
-        self.assertEqual(OpenModalWorker._build_gpu_device_requests(False, {"gpus": [{"name": "NVIDIA RTX 4090"}]}), [])
+        self.assertEqual(FereldWorker._build_gpu_device_requests("apple", {"gpus": [{"name": "Apple M5 (Metal/MPS)"}]}), [])
+        self.assertEqual(FereldWorker._build_gpu_device_requests(False, {"gpus": [{"name": "NVIDIA RTX 4090"}]}), [])
 
         # Worker cluster token resolution: remote fails without token, loopback uses dev-secrets.json
-        with patch.dict(os.environ, {"OPENMODAL_CLUSTER_TOKEN": ""}):
+        with patch.dict(os.environ, {"FERELD_CLUSTER_TOKEN": ""}):
             with self.assertRaises(SystemExit):
                 _resolve_worker_cluster_token("http://192.168.1.50:8080", "")
 
             fake_home = Path(self._tmp_dir)
-            secrets_path = fake_home / ".openmodal" / "dev-secrets.json"
+            secrets_path = fake_home / ".fereld" / "dev-secrets.json"
             secrets_path.parent.mkdir(parents=True, exist_ok=True)
             secrets_path.write_text(json.dumps({"cluster_token": "om_cluster_local_123", "api_key": "om_dev_local_123"}), encoding="utf-8")
-            # Even if legacy ~/.openmodal/config.json holds deprecated dev-secret-key, loopback SDK falls back to dev-secrets.json
-            (fake_home / ".openmodal" / "config.json").write_text(
+            # Even if legacy ~/.fereld/config.json holds deprecated dev-secret-key, loopback SDK falls back to dev-secrets.json
+            (fake_home / ".fereld" / "config.json").write_text(
                 json.dumps({"control_plane_url": "http://localhost:8080", "api_key": "dev-secret-key"}),
                 encoding="utf-8",
             )
             with patch("pathlib.Path.home", return_value=fake_home):
                 self.assertEqual(_resolve_worker_cluster_token("http://127.0.0.1:8080", ""), "om_cluster_local_123")
-                with patch.dict(os.environ, {"OPENMODAL_API_KEY": "", "OPENMODAL_STORE_TOKEN": "", "OPENMODAL_CONTROL_PLANE_URL": ""}):
+                with patch.dict(os.environ, {"FERELD_API_KEY": "", "FERELD_STORE_TOKEN": "", "FERELD_CONTROL_PLANE_URL": ""}):
                     cfg = Config()
                     self.assertEqual(cfg.api_key, "om_dev_local_123")
 

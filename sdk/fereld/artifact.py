@@ -9,7 +9,7 @@ from .config import config
 
 class Artifact:
     """
-    OpenModal Content-Addressable Model Artifact Hub.
+    Fereld Content-Addressable Model Artifact Hub.
     Provides versioned storage, chunk-level deduplication, SHA-256 integrity verification,
     and fast direct filesystem mounting for machine learning model weights, checkpoints, and tokenizers.
     """
@@ -34,7 +34,7 @@ class Artifact:
         check_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}/check"
         check_req = urllib.request.Request(
             check_url,
-            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
         )
         blob_exists = False
         try:
@@ -55,7 +55,7 @@ class Artifact:
                 headers={
                     "Authorization": f"Bearer {config.api_key}",
                     "Content-Type": "application/octet-stream",
-                    "User-Agent": "OpenModal-SDK"
+                    "User-Agent": "Fereld-SDK"
                 },
                 method="POST"
             )
@@ -104,7 +104,7 @@ class Artifact:
             headers={
                 "Authorization": f"Bearer {config.api_key}",
                 "Content-Type": "application/json",
-                "User-Agent": "OpenModal-SDK"
+                "User-Agent": "Fereld-SDK"
             },
             method="POST"
         )
@@ -116,7 +116,7 @@ class Artifact:
         url = f"{config.control_plane_url}/v1/artifacts/{self.name}/{self.version}"
         req = urllib.request.Request(
             url,
-            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"}
+            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"}
         )
         with urllib.request.urlopen(req, timeout=10) as res:
             data = json.loads(res.read().decode())
@@ -140,7 +140,7 @@ class Artifact:
             blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
             req = urllib.request.Request(
                 blob_url,
-                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "OpenModal-SDK"},
+                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
             )
             with urllib.request.urlopen(req, timeout=30) as res:
                 content = res.read()
@@ -155,12 +155,12 @@ class Artifact:
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:
         """
-        Generates an OpenModal Volume-compatible mount definition for mounting
+        Generates a Fereld Volume-compatible mount definition for mounting
         the materialized artifact directly into a container's filesystem.
         """
         # Materialize files in a shared local volume directory
         vol_name = f"artifact-{self.name}-{self.version}"
-        vol_dir = f"/tmp/openmodal_volumes/{vol_name}"
+        vol_dir = f"/tmp/fereld_volumes/{vol_name}"
         os.makedirs(vol_dir, exist_ok=True)
         self.download(vol_dir)
         from .volume import Volume

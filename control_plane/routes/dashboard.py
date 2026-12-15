@@ -38,7 +38,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         desc = f"every {c['schedule_expr']}s" if c["schedule_type"] == "PERIOD" else f"cron({c['schedule_expr']})"
         apps_map[name]["crons"].append(f"{c['function_name']} ({desc})")
 
-    vol_base = "/tmp/openmodal_volumes"
+    vol_base = "/tmp/fereld_volumes"
     volumes_list = []
     if os.path.exists(vol_base):
         for vname in os.listdir(vol_base):
@@ -107,7 +107,7 @@ async def dashboard_ui():
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenModal - Serverless Compute Control Plane</title>
+    <title>Fereld - Serverless Compute Control Plane</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
       tailwind.config = {
@@ -140,7 +140,7 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                    Fereld <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.6.1</span>
+                    Fereld <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.7.0</span>
                 </h1>
                 <p class="text-xs text-slate-400">Self-hosted Serverless Python • Agent Sandboxes • Dynamic LoRA • Custom Domains & TLS • OpenAI Gateway • DAG Workflows</p>
             </div>
@@ -168,8 +168,8 @@ async def dashboard_ui():
                 <p class="text-xs text-slate-400 mt-1">Run this command on any machine with Docker to turn it into a Fereld compute node:</p>
             </div>
             <div class="bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-xs font-mono text-cyan-300 flex items-center gap-3">
-                <code>python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN</code>
-                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN'); alert('Copied!');" class="text-slate-400 hover:text-white">Copy</button>
+                <code>python agent/worker.py --token=$FERELD_CLUSTER_TOKEN</code>
+                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$FERELD_CLUSTER_TOKEN'); alert('Copied!');" class="text-slate-400 hover:text-white">Copy</button>
             </div>
         </div>
 
@@ -233,7 +233,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📦 Deployed Applications (`openmodal deploy`)
+                    📦 Deployed Applications (`fereld deploy`)
                 </h2>
                 <span id="apps-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 apps</span>
             </div>
@@ -251,7 +251,7 @@ async def dashboard_ui():
                     <tbody id="apps-tbody" class="divide-y divide-slate-800/40">
                         <tr>
                             <td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">
-                                No production apps deployed yet. Run <code>openmodal deploy script.py</code> to launch one!
+                                No production apps deployed yet. Run <code>fereld deploy script.py</code> to launch one!
                             </td>
                         </tr>
                     </tbody>
@@ -263,7 +263,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🌐 Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @openmodal.asgi_app)
+                    🌐 Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @fereld.asgi_app)
                 </h2>
                 <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 live</span>
             </div>
@@ -282,7 +282,7 @@ async def dashboard_ui():
                     <tbody id="endpoints-tbody" class="divide-y divide-slate-800/40">
                         <tr>
                             <td colspan="6" class="px-5 py-6 text-center text-slate-500">
-                                No web endpoints registered yet. Use <code>@app.web_endpoint()</code> or <code>@openmodal.asgi_app()</code>!
+                                No web endpoints registered yet. Use <code>@app.web_endpoint()</code> or <code>@fereld.asgi_app()</code>!
                             </td>
                         </tr>
                     </tbody>
@@ -314,7 +314,7 @@ async def dashboard_ui():
                     <tbody id="cron-tbody" class="divide-y divide-slate-800/40">
                         <tr>
                             <td colspan="7" class="px-5 py-6 text-center text-slate-500">
-                                No scheduled jobs registered yet. Use <code>@app.function(schedule=openmodal.Period(...))</code> in your code!
+                                No scheduled jobs registered yet. Use <code>@app.function(schedule=fereld.Period(...))</code> in your code!
                             </td>
                         </tr>
                     </tbody>
@@ -326,7 +326,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    💾 Persistent Volumes & S3 Storage (`openmodal.Volume`)
+                    💾 Persistent Volumes & S3 Storage (`fereld.Volume`)
                 </h2>
                 <span id="volumes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 volumes</span>
             </div>
@@ -343,7 +343,7 @@ async def dashboard_ui():
                     <tbody id="volumes-tbody" class="divide-y divide-slate-800/40">
                         <tr>
                             <td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">
-                                No volumes found yet. Use <code>openmodal.Volume.persisted('name')</code> in your code!
+                                No volumes found yet. Use <code>fereld.Volume.persisted('name')</code> in your code!
                             </td>
                         </tr>
                     </tbody>
@@ -443,7 +443,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📦 Content-Addressable Model Artifact Registry (openmodal.Artifact)
+                    📦 Content-Addressable Model Artifact Registry (fereld.Artifact)
                 </h2>
                 <span id="artifacts-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 artifacts</span>
             </div>
@@ -461,7 +461,7 @@ async def dashboard_ui():
                     <tbody id="artifacts-tbody" class="divide-y divide-slate-800/40 font-mono">
                         <tr>
                             <td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">
-                                No model artifacts registered yet. Upload weights with <code>openmodal.Artifact("name").upload_file(...)</code>!
+                                No model artifacts registered yet. Upload weights with <code>fereld.Artifact("name").upload_file(...)</code>!
                             </td>
                         </tr>
                     </tbody>
@@ -473,7 +473,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🤖 Programmatic Agentic Sandboxes (openmodal.Sandbox)
+                    🤖 Programmatic Agentic Sandboxes (fereld.Sandbox)
                 </h2>
                 <span id="sandboxes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 sandboxes</span>
             </div>
@@ -491,7 +491,7 @@ async def dashboard_ui():
                     <tbody id="sandboxes-tbody" class="divide-y divide-slate-800/40 font-mono">
                         <tr>
                             <td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">
-                                No active sandboxes. Launch one with <code>openmodal.Sandbox.create()</code>!
+                                No active sandboxes. Launch one with <code>fereld.Sandbox.create()</code>!
                             </td>
                         </tr>
                     </tbody>
@@ -503,7 +503,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🌍 Custom Vanity Domains & Automated TLS (openmodal domain)
+                    🌍 Custom Vanity Domains & Automated TLS (fereld domain)
                 </h2>
                 <span id="domains-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 domains</span>
             </div>
@@ -519,7 +519,7 @@ async def dashboard_ui():
                     <tbody id="domains-tbody" class="divide-y divide-slate-800/40 font-mono">
                         <tr>
                             <td colspan="3" class="px-5 py-6 text-center text-slate-500 font-sans">
-                                No custom domains configured yet. Connect one with <code>openmodal domain add</code>!
+                                No custom domains configured yet. Connect one with <code>fereld domain add</code>!
                             </td>
                         </tr>
                     </tbody>
@@ -560,7 +560,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    💻 In-Browser Interactive Remote Shell (openmodal shell)
+                    💻 In-Browser Interactive Remote Shell (fereld shell)
                 </h2>
                 <div class="flex items-center gap-2">
                     <span id="shell-status-badge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">Online</span>
@@ -569,11 +569,11 @@ async def dashboard_ui():
             </div>
             <div class="p-5 space-y-3 bg-slate-950">
                 <div id="shell-output" class="w-full h-40 bg-slate-900/90 text-slate-300 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-slate-800">
-                    <span class="text-emerald-400 font-bold">OpenModal Shell v1.6.0</span><br>
+                    <span class="text-emerald-400 font-bold">Fereld Shell v1.7.0</span><br>
                     Connecting interactive container PTY via WebSocket (/ws/shell)... Enter a command below.
                 </div>
                 <div class="flex gap-2">
-                    <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from OpenModal Shell!' or uname -a"
+                    <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from Fereld Shell!' or uname -a"
                            class="flex-1 bg-slate-900 border border-slate-800 text-xs text-white font-mono rounded-lg px-4 py-2 focus:outline-none focus:border-cyan-500"
                            onkeydown="if(event.key === 'Enter') runShellCommand();">
                     <button onclick="runShellCommand()" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold rounded-lg">Execute</button>
@@ -616,13 +616,13 @@ async def dashboard_ui():
 
     <script>
       function getApiKey() {
-        return localStorage.getItem('openmodal_api_key') || '';
+        return localStorage.getItem('fereld_api_key') || '';
       }
 
       function saveApiKey() {
         const val = document.getElementById('api-key-input').value.trim();
         if (val) {
-          localStorage.setItem('openmodal_api_key', val);
+          localStorage.setItem('fereld_api_key', val);
           document.getElementById('api-key-input').value = '';
           refresh();
         }
@@ -744,7 +744,7 @@ async def dashboard_ui():
           // Apps table
           const appsBody = document.getElementById('apps-tbody');
           if (!data.apps || data.apps.length === 0) {
-            appsBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No production apps deployed yet. Run <code>openmodal deploy script.py</code> to launch one!</td></tr>';
+            appsBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No production apps deployed yet. Run <code>fereld deploy script.py</code> to launch one!</td></tr>';
           } else {
             appsBody.innerHTML = data.apps.map(a => `
               <tr class="hover:bg-slate-800/30">
@@ -767,7 +767,7 @@ async def dashboard_ui():
           // Volumes table
           const volBody = document.getElementById('volumes-tbody');
           if (!data.volumes || data.volumes.length === 0) {
-            volBody.innerHTML = '<tr><td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">No persistent volumes mounted yet. Use <code>openmodal.Volume.persisted("name")</code> in your code!</td></tr>';
+            volBody.innerHTML = '<tr><td colspan="4" class="px-5 py-6 text-center text-slate-500 font-sans">No persistent volumes mounted yet. Use <code>fereld.Volume.persisted("name")</code> in your code!</td></tr>';
           } else {
             volBody.innerHTML = data.volumes.map(v => `
               <tr class="hover:bg-slate-800/30">
@@ -775,7 +775,7 @@ async def dashboard_ui():
                 <td class="px-5 py-3 font-mono text-slate-300">${v.file_count} file(s)</td>
                 <td class="px-5 py-3 font-mono text-slate-400 text-[11px]">${v.path}</td>
                 <td class="px-5 py-3 text-right font-mono text-[11px] text-slate-400">
-                  <code>openmodal volume ls ${v.name}</code>
+                  <code>fereld volume ls ${v.name}</code>
                 </td>
               </tr>
             `).join('');
@@ -784,7 +784,7 @@ async def dashboard_ui():
           // Cron table
           const cronBody = document.getElementById('cron-tbody');
           if (!data.cron_jobs || data.cron_jobs.length === 0) {
-            cronBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No scheduled jobs registered yet. Use <code>@app.function(schedule=openmodal.Period(...))</code></td></tr>';
+            cronBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-slate-500 font-sans">No scheduled jobs registered yet. Use <code>@app.function(schedule=fereld.Period(...))</code></td></tr>';
           } else {
             cronBody.innerHTML = data.cron_jobs.map(j => {
               const now = Date.now() / 1000;
@@ -831,7 +831,7 @@ async def dashboard_ui():
           // Workers table
           const wBody = document.getElementById('workers-tbody');
           if (data.workers.length === 0) {
-            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=$OPENMODAL_CLUSTER_TOKEN</code></td></tr>';
+            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-slate-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=$FERELD_CLUSTER_TOKEN</code></td></tr>';
           } else {
             wBody.innerHTML = data.workers.map(w => `
               <tr class="hover:bg-slate-800/30">
@@ -930,7 +930,7 @@ async def dashboard_ui():
           const artBody = document.getElementById('artifacts-tbody');
           if (artBody) {
             if (!data.artifacts || data.artifacts.length === 0) {
-              artBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No model artifacts registered yet. Upload weights with <code>openmodal.Artifact("name").upload_file(...)</code>!</td></tr>';
+              artBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No model artifacts registered yet. Upload weights with <code>fereld.Artifact("name").upload_file(...)</code>!</td></tr>';
             } else {
               artBody.innerHTML = data.artifacts.map(a => {
                 const mb = (a.total_bytes / (1024 * 1024)).toFixed(2);
@@ -944,7 +944,7 @@ async def dashboard_ui():
                     <td class="px-5 py-3 text-slate-300 font-mono">${mb} MB</td>
                     <td class="px-5 py-3 text-slate-400 text-[11px] font-sans">${dStr}</td>
                     <td class="px-5 py-3 text-right font-mono text-[11px] text-slate-400">
-                      <code>openmodal artifact show ${a.name}</code>
+                      <code>fereld artifact show ${a.name}</code>
                     </td>
                   </tr>
                 `;
@@ -958,7 +958,7 @@ async def dashboard_ui():
           const sbBody = document.getElementById('sandboxes-tbody');
           if (sbBody) {
             if (!data.sandboxes || data.sandboxes.length === 0) {
-              sbBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No active sandboxes. Launch one with <code>openmodal.Sandbox.create()</code>!</td></tr>';
+              sbBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-slate-500 font-sans">No active sandboxes. Launch one with <code>fereld.Sandbox.create()</code>!</td></tr>';
             } else {
               sbBody.innerHTML = data.sandboxes.map(sb => `
                 <tr class="hover:bg-slate-800/30">
@@ -997,7 +997,7 @@ async def dashboard_ui():
           const domBody = document.getElementById('domains-tbody');
           if (domBody) {
             if (!data.domains || data.domains.length === 0) {
-              domBody.innerHTML = '<tr><td colspan="3" class="px-5 py-6 text-center text-slate-500 font-sans">No custom domains configured yet. Connect one with <code>openmodal domain add</code>!</td></tr>';
+              domBody.innerHTML = '<tr><td colspan="3" class="px-5 py-6 text-center text-slate-500 font-sans">No custom domains configured yet. Connect one with <code>fereld domain add</code>!</td></tr>';
             } else {
               domBody.innerHTML = data.domains.map(d => `
                 <tr class="hover:bg-slate-800/30">

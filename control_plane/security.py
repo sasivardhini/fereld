@@ -1,5 +1,5 @@
 """
-Phase 4 Security & Isolation Services for OpenModal:
+Phase 4 Security & Isolation Services for Fereld:
 - Authenticated encryption at rest for secrets (`enc_v1:...`)
 - Tamper-resistant hash-chained audit logs (`audit_logs`)
 - Short-lived worker enrollment credentials & per-worker identity/revocation
@@ -30,12 +30,12 @@ from .db_backend import db_transaction, get_db
 
 def _master_key_bytes() -> bytes:
     raw = (
-        os.getenv("OPENMODAL_MASTER_KEY", "").strip()
+        os.getenv("FERELD_MASTER_KEY", "").strip()
         or getattr(config, "ADMIN_API_KEY", "")
         or getattr(config, "CLUSTER_TOKEN", "")
-        or "openmodal-ephemeral-master-key"
+        or "fereld-ephemeral-master-key"
     )
-    return hashlib.sha256(f"openmodal-secrets-v1:{raw}".encode("utf-8")).digest()
+    return hashlib.sha256(f"fereld-secrets-v1:{raw}".encode("utf-8")).digest()
 
 
 def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:

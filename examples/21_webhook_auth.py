@@ -9,9 +9,9 @@ Demonstrates securing serverless HTTP webhooks with Bearer token authentication:
 import json
 import urllib.request
 import urllib.error
-import openmodal
+import fereld
 
-app = openmodal.App(name="auth-demo")
+app = fereld.App(name="auth-demo")
 
 @app.web_endpoint(method="POST", auth=False)
 def public_api(data: dict) -> dict:
@@ -23,10 +23,10 @@ def protected_api(data: dict) -> dict:
 
 def main():
     print("=" * 60)
-    print("🔐 OpenModal: Webhook Authentication & Bearer Protection")
+    print("🔐 Fereld: Webhook Authentication & Bearer Protection")
     print("=" * 60)
 
-    base_url = openmodal.config.control_plane_url
+    base_url = fereld.config.control_plane_url
     public_url = f"{base_url}/web/auth-demo/public_api"
     protected_url = f"{base_url}/web/auth-demo/protected_api"
 
@@ -63,7 +63,7 @@ def main():
         data=json.dumps({"action": "secret_task"}).encode(),
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {openmodal.config.api_key}"
+            "Authorization": f"Bearer {fereld.config.api_key}"
         }
     )
     with urllib.request.urlopen(req, timeout=10) as res:

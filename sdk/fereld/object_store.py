@@ -5,12 +5,12 @@ import cloudpickle
 from multiprocessing import shared_memory
 from typing import Any, Optional, Tuple, Union, Dict
 
-SHM_DIR = os.getenv("OPENMODAL_SHM_DIR", "/tmp/openmodal_shm")
+SHM_DIR = os.getenv("FERELD_SHM_DIR", "/tmp/fereld_shm")
 os.makedirs(SHM_DIR, exist_ok=True)
 
 class ObjectRef:
     """
-    Handle to an immutable shared-memory object in OpenModal's Plasma-grade Object Store.
+    Handle to an immutable shared-memory object in Fereld's Plasma-grade Object Store.
     Enables zero-copy sharing of multi-gigabyte numpy arrays, PyTorch tensors, and dataframes
     between functions and worker processes via /dev/shm.
     """
@@ -77,7 +77,7 @@ class ObjectRef:
 
 def put(obj: Any) -> ObjectRef:
     """
-    Puts an object into the OpenModal shared-memory object store.
+    Puts an object into the Fereld shared-memory object store.
     Returns an ObjectRef that can be passed to remote functions for zero-copy access.
     """
     obj_id = f"om_shm_{uuid.uuid4().hex[:12]}"

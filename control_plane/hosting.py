@@ -226,7 +226,7 @@ class HostingPlatform:
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return
-        prefix = f"openmodal-app-{app_id}-"
+        prefix = f"fereld-app-{app_id}-"
         ps = subprocess.run([docker_bin, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=False, timeout=10)
         if ps.returncode != 0:
             return
@@ -334,11 +334,11 @@ class HostingPlatform:
         from .ha_coordinator import HACoordinator
         from .networking import generate_caddyfile
 
-        domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.openmodal.local"
-        cfg_path_str = os.getenv("OPENMODAL_GATEWAY_CONFIG_PATH", "").strip()
+        domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.fereld.local"
+        cfg_path_str = os.getenv("FERELD_GATEWAY_CONFIG_PATH", "").strip()
         if not cfg_path_str:
-            if os.getenv("OPENMODAL_GATEWAY_REQUIRE", "").strip() == "1":
-                raise RuntimeError("OPENMODAL_GATEWAY_CONFIG_PATH is required when OPENMODAL_GATEWAY_REQUIRE=1")
+            if os.getenv("FERELD_GATEWAY_REQUIRE", "").strip() == "1":
+                raise RuntimeError("FERELD_GATEWAY_CONFIG_PATH is required when FERELD_GATEWAY_REQUIRE=1")
             return
 
         gw_holder = f"gw:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
@@ -396,7 +396,7 @@ class HostingPlatform:
                         _restore_prev_cfg()
                         raise RuntimeError(f"Caddy validation failed: {val.stderr.strip()}")
 
-                reload_cmd = os.getenv("OPENMODAL_GATEWAY_RELOAD_CMD", "").strip()
+                reload_cmd = os.getenv("FERELD_GATEWAY_RELOAD_CMD", "").strip()
                 if reload_cmd:
                     try:
                         proc = subprocess.run(reload_cmd.split(), capture_output=True, text=True, check=False, timeout=15)
@@ -409,7 +409,7 @@ class HostingPlatform:
                         _restore_prev_cfg()
                         raise RuntimeError(f"Gateway reload failed (rc={rc}): {err}")
 
-                probe_base = os.getenv("OPENMODAL_GATEWAY_PROBE_URL", "").strip().rstrip("/")
+                probe_base = os.getenv("FERELD_GATEWAY_PROBE_URL", "").strip().rstrip("/")
                 if probe_base:
                     class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
                         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -420,14 +420,14 @@ class HostingPlatform:
                         hc_path = f"/{hc_path}"
                     domain_hdr = str(domain or "localhost")
                     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
-                    expect_dep = os.getenv("OPENMODAL_GATEWAY_PROBE_EXPECT_DEPLOYMENT", "").strip() == "1"
+                    expect_dep = os.getenv("FERELD_GATEWAY_PROBE_EXPECT_DEPLOYMENT", "").strip() == "1"
                     probe_ok = False
                     last_err = ""
                     for _ in range(10):
                         try:
                             req = urllib.request.Request(f"{probe_base}{hc_path}", headers={"Host": domain_hdr})
                             with opener.open(req, timeout=2.5) as r:
-                                resp_dep = r.headers.get("X-OpenModal-Deployment")
+                                resp_dep = r.headers.get("X-Fereld-Deployment")
                                 dep_match = True
                                 if deployment_id and (expect_dep or resp_dep is not None):
                                     dep_match = resp_dep == deployment_id
@@ -545,8 +545,8 @@ class HostingPlatform:
                 (dep_id, app_id, org_id, commit_sha, branch, image_tag, digest, 1 if is_preview else 0, pr_number, now),
             )
 
-        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
-        candidate_name = f"openmodal-app-{app_id}-{dep_id}"
+        runtime_mode = os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower()
+        candidate_name = f"fereld-app-{app_id}-{dep_id}"
         launched = False
         healthy = False
 
@@ -590,7 +590,7 @@ class HostingPlatform:
         with db_transaction(immediate=True) as (conn, cur):
             if not healthy:
                 if not launched and deploy_runner is None and runtime_mode != "docker":
-                    reason = "Runtime unavailable: configure OPENMODAL_HOSTING_RUNTIME=docker or supply deploy_runner"
+                    reason = "Runtime unavailable: configure FERELD_HOSTING_RUNTIME=docker or supply deploy_runner"
                 elif not launched:
                     reason = "Container launch failed; active deployment preserved"
                 else:
@@ -679,8 +679,8 @@ class HostingPlatform:
             app = dict(cur.fetchone())
 
         rb_id = f"dep_{uuid.uuid4().hex[:10]}"
-        candidate_name = f"openmodal-app-{app_id}-{rb_id}"
-        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        candidate_name = f"fereld-app-{app_id}-{rb_id}"
+        runtime_mode = os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower()
         redeployed = False
 
         if deploy_runner is not None:
@@ -859,26 +859,26 @@ class HostingPlatform:
         sid = f"svc_{uuid.uuid4().hex[:10]}"
         pwd = secrets.token_urlsafe(16)
         internal_host = f"{name}.{org_id}.internal"
-        uri = f"{tpl['scheme']}://openmodal:{pwd}@{internal_host}:{tpl['port']}/{name}"
+        uri = f"{tpl['scheme']}://fereld:{pwd}@{internal_host}:{tpl['port']}/{name}"
         enc_uri = encrypt_secret_payload({"uri": uri, "password": pwd})
         now = time.time()
 
-        runtime_mode = os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower()
+        runtime_mode = os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower()
         svc_type = template_type.lower()
         svc_env: Dict[str, str] = {}
         svc_cmd: Optional[List[str]] = None
         vol_target = "/data"
         if svc_type == "postgres":
-            svc_env = {"POSTGRES_USER": "openmodal", "POSTGRES_PASSWORD": pwd, "POSTGRES_DB": name}
+            svc_env = {"POSTGRES_USER": "fereld", "POSTGRES_PASSWORD": pwd, "POSTGRES_DB": name}
             vol_target = "/var/lib/postgresql/data"
         elif svc_type == "mysql":
             svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name}
             vol_target = "/var/lib/mysql"
         elif svc_type == "mongodb":
-            svc_env = {"MONGO_INITDB_ROOT_USERNAME": "openmodal", "MONGO_INITDB_ROOT_PASSWORD": pwd}
+            svc_env = {"MONGO_INITDB_ROOT_USERNAME": "fereld", "MONGO_INITDB_ROOT_PASSWORD": pwd}
             vol_target = "/data/db"
         elif svc_type == "minio":
-            svc_env = {"MINIO_ROOT_USER": "openmodal", "MINIO_ROOT_PASSWORD": pwd}
+            svc_env = {"MINIO_ROOT_USER": "fereld", "MINIO_ROOT_PASSWORD": pwd}
             svc_cmd = ["server", "/data"]
         elif svc_type == "redis":
             svc_cmd = ["redis-server", "--requirepass", pwd]
@@ -888,11 +888,11 @@ class HostingPlatform:
             status = "RUNNING" if ok else "FAILED"
         elif runtime_mode == "docker":
             run_res = cls._run_docker_container(
-                f"openmodal-svc-{sid}",
+                f"fereld-svc-{sid}",
                 tpl["image"],
                 int(tpl["port"]),
                 env_vars=svc_env,
-                volume_mount=f"openmodal-svc-{sid}-data:{vol_target}",
+                volume_mount=f"fereld-svc-{sid}-data:{vol_target}",
                 command_args=svc_cmd,
             )
             ok = bool(run_res.get("ok")) and cls._verify_container_health(run_res.get("host_port"), healthcheck_path="", timeout=10.0)
@@ -949,28 +949,28 @@ class HostingPlatform:
         commit_sha = str(payload.get("commit_sha") or "").strip()
         branch = str(payload.get("branch") or app.get("git_branch") or "main")
         tag_ref = (commit_sha[:12] if commit_sha and commit_sha != "HEAD" else branch) or "latest"
-        image_tag = f"openmodal/{app['name']}:{tag_ref}"
+        image_tag = f"fereld/{app['name']}:{tag_ref}"
         with tempfile.TemporaryDirectory() as tmpdir:
             if app.get("git_url"):
                 from .database import Database
 
                 git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
                 creds = Database.get_secret("git-credentials", org_id) or {}
-                http_tok = str(creds.get("token") or os.getenv("OPENMODAL_GIT_HTTP_TOKEN", "")).strip()
-                ssh_key_path = str(creds.get("ssh_key_path") or os.getenv("OPENMODAL_GIT_SSH_KEY_PATH", "")).strip()
+                http_tok = str(creds.get("token") or os.getenv("FERELD_GIT_HTTP_TOKEN", "")).strip()
+                ssh_key_path = str(creds.get("ssh_key_path") or os.getenv("FERELD_GIT_SSH_KEY_PATH", "")).strip()
                 askpass_file: Optional[str] = None
                 if http_tok and str(app["git_url"]).startswith("http"):
                     fd, askpass_file = tempfile.mkstemp(prefix="om_git_askpass_", suffix=".sh")
                     try:
                         os.write(
                             fd,
-                            b'#!/bin/sh\ncase "$1" in\n  *Username*|*username*) printf "%s\\n" "x-access-token" ;;\n  *) printf "%s\\n" "$OPENMODAL_GIT_ASKPASS_TOKEN" ;;\nesac\n',
+                            b'#!/bin/sh\ncase "$1" in\n  *Username*|*username*) printf "%s\\n" "x-access-token" ;;\n  *) printf "%s\\n" "$FERELD_GIT_ASKPASS_TOKEN" ;;\nesac\n',
                         )
                     finally:
                         os.close(fd)
                     os.chmod(askpass_file, 0o700)
                     git_env["GIT_ASKPASS"] = askpass_file
-                    git_env["OPENMODAL_GIT_ASKPASS_TOKEN"] = http_tok
+                    git_env["FERELD_GIT_ASKPASS_TOKEN"] = http_tok
                 if ssh_key_path and os.path.exists(ssh_key_path):
                     git_env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 

@@ -3,11 +3,11 @@ import time
 import cloudpickle
 from typing import Any, Dict, List
 
-SNAPSHOT_DIR = os.getenv("OPENMODAL_SNAPSHOT_DIR", "/tmp/openmodal_snapshots")
+SNAPSHOT_DIR = os.getenv("FERELD_SNAPSHOT_DIR", "/tmp/fereld_snapshots")
 
 class Snapshot:
     """
-    OpenModal Memory State Snapshotting Engine.
+    Fereld Memory State Snapshotting Engine.
     Provides sub-millisecond cold start acceleration by checkpointing initialized
     process state, neural network weights, or model pipelines to high-speed disk memory dumps.
     """

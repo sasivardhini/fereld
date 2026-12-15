@@ -1,5 +1,5 @@
 """
-OpenModal Example 55: Live Two-Worker Loss & Bounded Recovery Demo.
+Fereld Example 55: Live Two-Worker Loss & Bounded Recovery Demo.
 
 Connects two real workers pinned to an isolated region ("recovery-demo"),
 submits a remote function that reports its worker hostname and PID, terminates
@@ -15,11 +15,11 @@ import time
 import urllib.request
 import uuid
 
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
 REGION = f"recovery-demo-{uuid.uuid4().hex[:6]}"
-app = openmodal.App(name="worker-loss-recovery-demo")
+app = fereld.App(name="worker-loss-recovery-demo")
 
 
 @app.function(region=REGION, image="python:3.10-slim", timeout=90)
@@ -58,7 +58,7 @@ def _spawn_worker(region: str, log_file: str) -> subprocess.Popen:
         "--max-containers",
         "1",
     ]
-    tok = os.environ.get("OPENMODAL_CLUSTER_TOKEN", "")
+    tok = os.environ.get("FERELD_CLUSTER_TOKEN", "")
     if tok:
         cmd.extend(["--token", tok])
     fh = open(log_file, "w")
@@ -67,11 +67,11 @@ def _spawn_worker(region: str, log_file: str) -> subprocess.Popen:
 
 def main():
     print("=" * 70)
-    print(f"OpenModal Example 55: Two-Worker Loss Recovery Demo (region={REGION})")
+    print(f"Fereld Example 55: Two-Worker Loss Recovery Demo (region={REGION})")
     print("=" * 70)
 
-    log_a = f"/tmp/openmodal_recovery_a_{REGION}.log"
-    log_b = f"/tmp/openmodal_recovery_b_{REGION}.log"
+    log_a = f"/tmp/fereld_recovery_a_{REGION}.log"
+    log_b = f"/tmp/fereld_recovery_b_{REGION}.log"
     worker_a = _spawn_worker(REGION, log_a)
     worker_b = None
 

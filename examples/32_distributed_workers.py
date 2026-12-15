@@ -6,9 +6,9 @@ data-parallel model training, PyTorch DDP coordination, or distributed parameter
 """
 
 import os
-import openmodal
+import fereld
 
-app = openmodal.App("example-distributed-training")
+app = fereld.App("example-distributed-training")
 
 # Function coordinates 2 worker nodes simultaneously with auto-injected RANK & WORLD_SIZE
 @app.function(workers=2)
@@ -42,7 +42,7 @@ def distributed_trainer(epoch: int, base_learning_rate: float):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🌐 OpenModal: Multi-Worker Distributed Coordination")
+    print("🌐 Fereld: Multi-Worker Distributed Coordination")
     print("=" * 70)
 
     print("👉 Launching coordinated 2-worker distributed training...")

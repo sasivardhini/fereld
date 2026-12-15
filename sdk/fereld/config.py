@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
+from ._compat import home_dir
+
 DEFAULT_CONTROL_PLANE_URL = "http://localhost:8080"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _LEGACY_PLACEHOLDERS = {"dev-secret-key", "cluster-secret-token"}
@@ -21,21 +23,21 @@ class Config:
         self.reload()
 
     def reload(self):
-        self.control_plane_url = os.getenv("OPENMODAL_CONTROL_PLANE_URL", DEFAULT_CONTROL_PLANE_URL).rstrip("/")
-        self.api_key = os.getenv("OPENMODAL_API_KEY", "").strip()
-        self.store_token = os.getenv("OPENMODAL_STORE_TOKEN", "").strip()
+        self.control_plane_url = os.getenv("FERELD_CONTROL_PLANE_URL", DEFAULT_CONTROL_PLANE_URL).rstrip("/")
+        self.api_key = os.getenv("FERELD_API_KEY", "").strip()
+        self.store_token = os.getenv("FERELD_STORE_TOKEN", "").strip()
         self.load_from_disk()
         if not self.api_key and not self.store_token and _is_loopback_url(self.control_plane_url):
             self._load_local_dev_secret()
 
     def load_from_disk(self):
-        config_file = Path.home() / ".openmodal" / "config.json"
+        config_file = home_dir() / "config.json"
         if config_file.exists():
             try:
                 data = json.loads(config_file.read_text())
-                if not os.getenv("OPENMODAL_CONTROL_PLANE_URL") and data.get("control_plane_url"):
+                if not os.getenv("FERELD_CONTROL_PLANE_URL") and data.get("control_plane_url"):
                     self.control_plane_url = str(data["control_plane_url"]).rstrip("/")
-                if not os.getenv("OPENMODAL_API_KEY") and data.get("api_key"):
+                if not os.getenv("FERELD_API_KEY") and data.get("api_key"):
                     disk_key = str(data["api_key"]).strip()
                     if disk_key not in _LEGACY_PLACEHOLDERS:
                         self.api_key = disk_key
@@ -43,7 +45,7 @@ class Config:
                 pass
 
     def _load_local_dev_secret(self):
-        dev_file = Path.home() / ".openmodal" / "dev-secrets.json"
+        dev_file = home_dir() / "dev-secrets.json"
         if dev_file.exists():
             try:
                 data = json.loads(dev_file.read_text())

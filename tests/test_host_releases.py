@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from openmodal.hosting import add_host_parser, run_host
-from openmodal import releases
+from fereld.hosting import add_host_parser, run_host
+from fereld import releases
 
 
 class ReleaseTests(unittest.TestCase):

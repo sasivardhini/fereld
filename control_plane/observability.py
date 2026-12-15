@@ -111,7 +111,7 @@ def export_otlp_span(
     payload = {
         "resourceSpans": [
             {
-                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "openmodal-control-plane"}}]},
+                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "fereld-control-plane"}}]},
                 "scopeSpans": [
                     {
                         "spans": [

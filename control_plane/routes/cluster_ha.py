@@ -10,7 +10,7 @@ from ..ha_coordinator import HACoordinator
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
-CURRENT_NODE_ID = os.getenv("OPENMODAL_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
+CURRENT_NODE_ID = os.getenv("FERELD_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
 
 # Auto-register this control plane instance as leader or follower
 try:

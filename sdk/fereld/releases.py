@@ -30,7 +30,7 @@ def _project_dir(project):
     endpoint = _output(["docker", "context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"])
     identity = json.dumps([context, endpoint, os.getenv("DOCKER_HOST"), os.getenv("DOCKER_CONTEXT")])
     scope = hashlib.sha256(identity.encode()).hexdigest()[:24]
-    root = Path(os.environ.get("OPENMODAL_HOST_STATE_DIR", str(Path.home() / ".local/state/openmodal/hosting"))).expanduser().resolve()
+    root = Path(os.environ.get("FERELD_HOST_STATE_DIR", str(Path.home() / ".local/state/fereld/hosting"))).expanduser().resolve()
     directory = root / scope / project
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     return directory
@@ -153,5 +153,5 @@ def run_release(args):
             print(json.dumps(release))
         return 0
     except (OSError, ValueError, ImportError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
-        print(f"OpenModal release failed: {exc}. Inspect history and actual Compose state before retrying.", file=sys.stderr)
+        print(f"Fereld release failed: {exc}. Inspect history and actual Compose state before retrying.", file=sys.stderr)
         return 1

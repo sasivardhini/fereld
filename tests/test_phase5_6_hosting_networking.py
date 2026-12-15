@@ -101,4 +101,4 @@ class TestPhase5And6HostingNetworking(unittest.TestCase):
         self.assertIn("Host(`app.example.com`)", traefik["http"]["routers"]["app-0"]["rule"])
 
         txt = compute_domain_verification_token("org-net-a", "app.example.com")
-        self.assertTrue(txt.startswith("openmodal-domain-verification="))
+        self.assertTrue(txt.startswith("fereld-domain-verification="))

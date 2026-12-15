@@ -6,6 +6,6 @@ if [ -d ".venv" ]; then
     source .venv/bin/activate
 fi
 
-echo "🔌 Starting OpenModal Worker Agent connecting to http://localhost:8080 ..."
-python3 agent/worker.py --server http://localhost:8080 ${OPENMODAL_CLUSTER_TOKEN:+--token "$OPENMODAL_CLUSTER_TOKEN"}
+echo "🔌 Starting Fereld Worker Agent connecting to http://localhost:8080 ..."
+python3 agent/worker.py --server http://localhost:8080 ${FERELD_CLUSTER_TOKEN:+--token "$FERELD_CLUSTER_TOKEN"}
 

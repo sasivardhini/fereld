@@ -15,9 +15,16 @@ import time
 import psutil
 import requests
 
+# Accept the old OPENMODAL_* variable names; FERELD_* wins when both are set.
+for _k, _v in list(os.environ.items()):
+    if _k.startswith("OPENMODAL_"):
+        os.environ.setdefault("FERELD_" + _k[len("OPENMODAL_"):], _v)
+
 
 ROOT = Path(__file__).resolve().parent.parent
-STATE = ROOT / ".openmodal.pids"
+STATE = ROOT / ".fereld.pids"
+if not STATE.exists() and (ROOT / ".openmodal.pids").exists():
+    STATE = ROOT / ".openmodal.pids"  # services started before the rename
 LOGS = ROOT / "logs"
 
 
@@ -76,7 +83,7 @@ def wait_until_ready(proc: subprocess.Popen, check, name: str) -> None:
 
 def start() -> None:
     if load_processes():
-        raise RuntimeError("This checkout already has running OpenModal services")
+        raise RuntimeError("This checkout already has running Fereld services")
 
     sys.path.insert(0, str(ROOT))
     from control_plane import config
@@ -87,7 +94,7 @@ def start() -> None:
     if ":" in probe_host:
         probe_host = f"[{probe_host}]"
     worker_id = f"local-{secrets.token_hex(8)}"
-    env = {**os.environ, "OPENMODAL_CLUSTER_TOKEN": config.CLUSTER_TOKEN}
+    env = {**os.environ, "FERELD_CLUSTER_TOKEN": config.CLUSTER_TOKEN}
     session = requests.Session()
     session.trust_env = False
     records = []
@@ -120,7 +127,7 @@ def start() -> None:
         with socket.create_server((host, config.PORT), family=family) as listener:
             port = listener.getsockname()[1]
             base_url = f"http://{probe_host}:{port}"
-            env["OPENMODAL_PORT"] = str(port)
+            env["FERELD_PORT"] = str(port)
             fd = listener.fileno()
             control = launch("control_plane", ["-m", "uvicorn", "control_plane.main:app",
                                               "--fd", str(fd)], pass_fds=(fd,))
@@ -141,7 +148,7 @@ def start() -> None:
         raise
     finally:
         session.close()
-    print(f"OpenModal control plane and worker ready at {base_url}")
+    print(f"Fereld control plane and worker ready at {base_url}")
     print(f"Dashboard at {base_url}/dashboard. Logs in {LOGS}")
 
 
@@ -161,4 +168,4 @@ if __name__ == "__main__":
             else:
                 stop()
     except (RuntimeError, OSError, KeyboardInterrupt) as exc:
-        raise SystemExit(str(exc) or "OpenModal startup interrupted") from None
+        raise SystemExit(str(exc) or "Fereld startup interrupted") from None

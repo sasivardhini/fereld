@@ -12,7 +12,7 @@ def get_s3_client(vol_cfg: Dict[str, Any]):
     if not BOTO3_AVAILABLE:
         return None
 
-    endpoint = vol_cfg.get("s3_endpoint") or os.getenv("OPENMODAL_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
+    endpoint = vol_cfg.get("s3_endpoint") or os.getenv("FERELD_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
     region = vol_cfg.get("s3_region") or os.getenv("AWS_DEFAULT_REGION", "us-east-1")
     access_key = os.getenv("AWS_ACCESS_KEY_ID")
     secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
@@ -35,7 +35,7 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
     Syncs objects from S3 bucket/prefix down to local volume directory before container starts.
     Returns number of files downloaded.
     """
-    bucket = vol_cfg.get("s3_bucket") or os.getenv("OPENMODAL_S3_BUCKET")
+    bucket = vol_cfg.get("s3_bucket") or os.getenv("FERELD_S3_BUCKET")
     if not bucket:
         return 0
 
@@ -85,7 +85,7 @@ def sync_volume_up(vol_cfg: Dict[str, Any], local_dir: str) -> int:
     Syncs modified or new files from local volume directory up to S3 bucket after container finishes.
     Returns number of files uploaded.
     """
-    bucket = vol_cfg.get("s3_bucket") or os.getenv("OPENMODAL_S3_BUCKET")
+    bucket = vol_cfg.get("s3_bucket") or os.getenv("FERELD_S3_BUCKET")
     if not bucket:
         return 0
 

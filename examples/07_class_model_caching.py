@@ -1,16 +1,16 @@
-import openmodal
+import fereld
 import time
 
-app = openmodal.App("model-serving")
+app = fereld.App("model-serving")
 
-# Stateful class with @openmodal.enter() lifecycle initialization
+# Stateful class with @fereld.enter() lifecycle initialization
 @app.cls(image="python:3.10-slim", gpu=False)
 class LLMModel:
     def __init__(self, model_name: str = "Meta-Llama-3"):
         self.model_name = model_name
         self.weights_loaded = False
 
-    @openmodal.enter()
+    @fereld.enter()
     def load_heavy_weights(self):
         """Simulates loading 15GB model weights into GPU memory once."""
         print(f"🧠 Loading heavy weights for '{self.model_name}'...")
@@ -18,7 +18,7 @@ class LLMModel:
         self.weights_loaded = True
         print(f"✔ Weights successfully loaded in GPU memory!")
 
-    @openmodal.method()
+    @fereld.method()
     def generate(self, prompt: str, max_tokens: int = 50):
         print(f"⚡ Generating response for prompt: '{prompt}'...")
         return {
@@ -29,7 +29,7 @@ class LLMModel:
         }
 
 if __name__ == "__main__":
-    print("Testing Stateful Class Model with @openmodal.enter()...")
+    print("Testing Stateful Class Model with @fereld.enter()...")
     model = LLMModel(model_name="Qwen-2.5-7B")
 
     # Invocations run the enter() lifecycle on initialization

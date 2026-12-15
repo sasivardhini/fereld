@@ -1,16 +1,16 @@
-import openmodal
+import fereld
 import time
 
-app = openmodal.App("volume-pipeline")
+app = fereld.App("volume-pipeline")
 
 # 1. Custom Image defined purely in Python (installs pip package on demand)
 custom_image = (
-    openmodal.Image.debian_slim(python_version="3.10")
+    fereld.Image.debian_slim(python_version="3.10")
     .pip_install("cowsay")
 )
 
 # 2. Persistent Volume mounted to container
-weights_volume = openmodal.Volume.persisted("checkpoint-storage")
+weights_volume = fereld.Volume.persisted("checkpoint-storage")
 
 @app.function(image=custom_image, volumes={"/weights": weights_volume})
 def train_and_cache(epoch: int):
@@ -18,7 +18,7 @@ def train_and_cache(epoch: int):
     import cowsay
 
     # Verify custom pip package works inside container
-    cowsay.cow(f"OpenModal running epoch {epoch}!")
+    cowsay.cow(f"Fereld running epoch {epoch}!")
 
     # Check volume persistence
     state_file = "/weights/run_history.txt"

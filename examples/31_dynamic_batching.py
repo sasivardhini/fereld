@@ -7,9 +7,9 @@ efficient batch executions for deep learning, embedding models, and LLM inferenc
 
 import time
 import concurrent.futures
-import openmodal
+import fereld
 
-app = openmodal.App("example-dynamic-batching")
+app = fereld.App("example-dynamic-batching")
 
 # Define a batched function: accepts a batch (list) and returns a list of results
 @app.function(batched=True, max_batch_size=4, wait_ms=100)
@@ -22,7 +22,7 @@ def embed_batch(texts: list) -> list:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("⚡ OpenModal: Dynamic Micro-Batching Verification")
+    print("⚡ Fereld: Dynamic Micro-Batching Verification")
     print("=" * 70)
 
     # 1. Test concurrent individual callers coalescing into micro-batches

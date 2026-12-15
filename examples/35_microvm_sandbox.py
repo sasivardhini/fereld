@@ -8,9 +8,9 @@ restricted in-memory tmpfs (/tmp).
 """
 
 import os
-import openmodal
+import fereld
 
-app = openmodal.App("example-microvm-sandbox")
+app = fereld.App("example-microvm-sandbox")
 
 # Define a function explicitly isolated in the MicroVM sandbox
 @app.function(sandbox="microvm", memory="512MiB", timeout=30)
@@ -46,7 +46,7 @@ def standard_workload(name: str) -> str:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🔒 OpenModal: MicroVM Hardened Sandbox Isolation Verification")
+    print("🔒 Fereld: MicroVM Hardened Sandbox Isolation Verification")
     print("=" * 70)
 
     # 1. Execute untrusted workload in MicroVM sandbox

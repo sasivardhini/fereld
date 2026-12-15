@@ -1,4 +1,4 @@
-"""Interactive / non-interactive secure credential setup wizard for OpenModal."""
+"""Interactive / non-interactive secure credential setup wizard for Fereld."""
 from __future__ import annotations
 
 import argparse
@@ -18,13 +18,13 @@ def generate_env_file(output_path: Path, *, host: str = "127.0.0.1", database_ur
     secret_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")
 
     lines = [
-        f"OPENMODAL_HOST={host}",
-        f"OPENMODAL_API_KEY={api_key}",
-        f"OPENMODAL_CLUSTER_TOKEN={cluster_token}",
-        f"OPENMODAL_SECRET_KEY={secret_key}",
+        f"FERELD_HOST={host}",
+        f"FERELD_API_KEY={api_key}",
+        f"FERELD_CLUSTER_TOKEN={cluster_token}",
+        f"FERELD_SECRET_KEY={secret_key}",
     ]
     if database_url.strip():
-        lines.append(f"OPENMODAL_DATABASE_URL={database_url.strip()}")
+        lines.append(f"FERELD_DATABASE_URL={database_url.strip()}")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(output_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -36,8 +36,8 @@ def generate_env_file(output_path: Path, *, host: str = "127.0.0.1", database_ur
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate secure OpenModal environment credentials")
-    parser.add_argument("--output", default=".env.openmodal", help="Output env file path")
+    parser = argparse.ArgumentParser(description="Generate secure Fereld environment credentials")
+    parser.add_argument("--output", default=".env.fereld", help="Output env file path")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (127.0.0.1 or 0.0.0.0)")
     parser.add_argument("--database-url", default="", help="Optional PostgreSQL DSN")
     parser.add_argument("--force", action="store_true", help="Overwrite existing file")

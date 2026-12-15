@@ -24,14 +24,14 @@ async def shell_websocket(
 
     worker = state.find_available_worker(require_gpu=req_gpu)
     if not worker or worker.worker_id not in state.worker_sockets:
-        await websocket.send_text("\033[31m[OpenModal] No available worker found for interactive shell.\033[0m\r\n")
+        await websocket.send_text("\033[31m[Fereld] No available worker found for interactive shell.\033[0m\r\n")
         await websocket.close(code=4004)
         return
 
     session_id = f"shell-{uuid.uuid4().hex[:8]}"
     worker_ws = state.worker_sockets[worker.worker_id]
 
-    await websocket.send_text(f"\033[36m⚡ [OpenModal Shell]\033[0m Spawning session on worker \033[33m{worker.worker_id}\033[0m ({worker.hostname})...\r\n")
+    await websocket.send_text(f"\033[36m⚡ [Fereld Shell]\033[0m Spawning session on worker \033[33m{worker.worker_id}\033[0m ({worker.hostname})...\r\n")
 
     # Register active client subscriber before spawning
     state.client_subscribers[session_id] = [websocket]

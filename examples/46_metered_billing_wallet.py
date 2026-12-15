@@ -8,13 +8,13 @@ import json
 import uuid
 import urllib.request
 import urllib.error
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App(name="billing-demo-app")
+app = fereld.App(name="billing-demo-app")
 
 
-@app.llm(model="openmodal-billing/test-llm", engine="custom", gpu=False)
+@app.llm(model="fereld-billing/test-llm", engine="custom", gpu=False)
 def serve_billing_test(prompt: str):
     return f"Billed completion: {prompt}"
 
@@ -34,7 +34,7 @@ def api_call(path: str, method: str = "GET", data: dict = None, api_key: str = N
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 46: Automated Metered Billing & Stripe Wallet")
+    print("⚡ Fereld Example 46: Automated Metered Billing & Stripe Wallet")
     print("=" * 70)
 
     # 1. Fetch current default-org wallet
@@ -59,7 +59,7 @@ def main():
             "object": {
                 "amount": 2500,  # 2500 cents = $25.00
                 "currency": "usd",
-                "customer_email": "developer@openmodal.com",
+                "customer_email": "developer@fereld.com",
                 "client_reference_id": "default-org"
             }
         }
@@ -96,7 +96,7 @@ def main():
     import base64
     import cloudpickle
 
-    tenant_model = f"openmodal-billing/tenant-llm-{broke_org[-6:]}"
+    tenant_model = f"fereld-billing/tenant-llm-{broke_org[-6:]}"
 
     def _tenant_llm(prompt: str):
         return f"Billed completion: {prompt}"

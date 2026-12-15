@@ -58,7 +58,7 @@ async def _asgi_stream_request(app, method: str, path: str, headers=None, body: 
 class TestV16CompleteFeatures(unittest.TestCase):
     def setUp(self):
         self._tmp_dir = tempfile.mkdtemp(prefix="om_v16_test_")
-        self._db_file = Path(self._tmp_dir) / "test_openmodal.db"
+        self._db_file = Path(self._tmp_dir) / "test_fereld.db"
         import control_plane.config as cp_config
         import control_plane.database as cp_db
 
@@ -227,13 +227,13 @@ class TestV16CompleteFeatures(unittest.TestCase):
                 state.worker_sockets[wid] = orig_ws
 
     def test_sandbox_hardening_and_ttl_reaping(self):
-        from agent.worker import OpenModalWorker
+        from agent.worker import FereldWorker
         from control_plane.database import Database
         from control_plane.scheduler import CronScheduler
         from control_plane.main import app
         import control_plane.config as cp_config
 
-        worker = object.__new__(OpenModalWorker)
+        worker = object.__new__(FereldWorker)
         worker.active_sandboxes = {}
         worker.warm_pool = {}
         worker.held_debug_sessions = {}
@@ -396,10 +396,10 @@ class TestV16CompleteFeatures(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_k8s_operator_yaml_and_dashboard_live_ws(self):
-        from deploy.k8s.operator import OpenModalK8sOperator
+        from deploy.k8s.operator import FereldK8sOperator
         from control_plane.main import app
 
-        op = OpenModalK8sOperator(namespace="openmodal-test")
+        op = FereldK8sOperator(namespace="fereld-test")
         op.reconcile_function({"appName": "demo", "functionName": "fn", "image": "python:3.10-slim", "gpu": False})
         op.reconcile_service("demo", "fn")
         op.reconcile_hpa("demo", "fn", min_replicas=2, max_replicas=8)

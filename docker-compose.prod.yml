@@ -5,18 +5,18 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.control-plane
-    image: openmodal/control-plane:1.6.0
+    image: fereld/control-plane:1.6.0
     restart: unless-stopped
     working_dir: /app
     volumes:
-      - openmodal-data:/tmp/openmodal_runs
-      - openmodal-volumes:/tmp/openmodal_volumes
+      - fereld-data:/tmp/fereld_runs
+      - fereld-volumes:/tmp/fereld_volumes
     environment:
-      - OPENMODAL_PORT=8080
-      - OPENMODAL_HOST=0.0.0.0
-      - OPENMODAL_API_KEY=${OPENMODAL_API_KEY:?Set OPENMODAL_API_KEY in your environment before starting}
-      - OPENMODAL_CLUSTER_TOKEN=${OPENMODAL_CLUSTER_TOKEN:?Set OPENMODAL_CLUSTER_TOKEN in your environment before starting}
-      - OPENMODAL_DB_PATH=/tmp/openmodal_runs/openmodal.db
+      - FERELD_PORT=8080
+      - FERELD_HOST=0.0.0.0
+      - FERELD_API_KEY=${FERELD_API_KEY:?Set FERELD_API_KEY in your environment before starting}
+      - FERELD_CLUSTER_TOKEN=${FERELD_CLUSTER_TOKEN:?Set FERELD_CLUSTER_TOKEN in your environment before starting}
+      - FERELD_DB_PATH=/tmp/fereld_runs/fereld.db
     ports:
       - "8080:8080"
     healthcheck:
@@ -29,20 +29,20 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.worker
-    image: openmodal/worker-agent:1.6.0
+    image: fereld/worker-agent:1.6.0
     restart: unless-stopped
     working_dir: /app
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - openmodal-volumes:/tmp/openmodal_volumes
-      - openmodal-data:/tmp/openmodal_runs
+      - fereld-volumes:/tmp/fereld_volumes
+      - fereld-data:/tmp/fereld_runs
     depends_on:
       - control-plane
     environment:
-      - OPENMODAL_CLUSTER_TOKEN=${OPENMODAL_CLUSTER_TOKEN:?Set OPENMODAL_CLUSTER_TOKEN in your environment before starting}
-      - OPENMODAL_PRECACHE_IMAGES=python:3.10-slim
+      - FERELD_CLUSTER_TOKEN=${FERELD_CLUSTER_TOKEN:?Set FERELD_CLUSTER_TOKEN in your environment before starting}
+      - FERELD_PRECACHE_IMAGES=python:3.10-slim
     command: ["--server", "http://control-plane:8080", "--region", "cloud"]
 
 volumes:
-  openmodal-data:
-  openmodal-volumes:
+  fereld-data:
+  fereld-volumes:

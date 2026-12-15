@@ -310,7 +310,7 @@ class TemporalWorkflowAdapter:
     async def _connect(cls, namespace: str) -> Any:
         import os
 
-        address = os.getenv("OPENMODAL_TEMPORAL_ADDRESS", "").strip()
+        address = os.getenv("FERELD_TEMPORAL_ADDRESS", "").strip()
         if not (address and cls.is_temporal_available()):
             raise RuntimeError("Temporal service address and temporalio SDK are required")
         from temporalio.client import Client
@@ -345,19 +345,19 @@ class TemporalWorkflowAdapter:
                 raise ValueError("Temporal sleep duration must be an integer from 1 to 86400 seconds")
             durations.append(duration)
 
-        namespace = os.getenv("OPENMODAL_TEMPORAL_NAMESPACE", "default")
-        task_queue = os.getenv("OPENMODAL_TEMPORAL_TASK_QUEUE", "openmodal-workflows")
+        namespace = os.getenv("FERELD_TEMPORAL_NAMESPACE", "default")
+        task_queue = os.getenv("FERELD_TEMPORAL_TASK_QUEUE", "fereld-workflows")
         client = await cls._connect(namespace)
         from temporalio.common import WorkflowIDReusePolicy
         from temporalio.service import RPCError
-        from .temporal_workflows import OpenModalTimerWorkflow
+        from .temporal_workflows import FereldTimerWorkflow
 
         workflow_id = f"om-wf-{uuid.uuid4().hex}"
         resource = {"namespace": namespace, "task_queue": task_queue, "workflow_name": workflow_name}
         Database.save_provider_resource("temporal", workflow_id, org_id, resource)
         try:
             handle = await client.start_workflow(
-                OpenModalTimerWorkflow.run,
+                FereldTimerWorkflow.run,
                 durations,
                 id=workflow_id,
                 task_queue=task_queue,
@@ -379,15 +379,15 @@ class TemporalWorkflowAdapter:
     async def create_temporal_worker(cls) -> Any:
         import os
 
-        namespace = os.getenv("OPENMODAL_TEMPORAL_NAMESPACE", "default")
+        namespace = os.getenv("FERELD_TEMPORAL_NAMESPACE", "default")
         client = await cls._connect(namespace)
         from temporalio.worker import Worker
-        from .temporal_workflows import OpenModalTimerWorkflow
+        from .temporal_workflows import FereldTimerWorkflow
 
         return Worker(
             client,
-            task_queue=os.getenv("OPENMODAL_TEMPORAL_TASK_QUEUE", "openmodal-workflows"),
-            workflows=[OpenModalTimerWorkflow],
+            task_queue=os.getenv("FERELD_TEMPORAL_TASK_QUEUE", "fereld-workflows"),
+            workflows=[FereldTimerWorkflow],
         )
 
     @classmethod
@@ -448,19 +448,19 @@ class InferenceEngineAdapter:
         return {
             "vllm": {
                 "installed": importlib.util.find_spec("vllm") is not None,
-                "endpoint": cls._managed_endpoint("vllm") or os.getenv("OPENMODAL_VLLM_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("vllm") or os.getenv("FERELD_VLLM_URL", "").strip() or None,
             },
             "sglang": {
                 "installed": importlib.util.find_spec("sglang") is not None,
-                "endpoint": cls._managed_endpoint("sglang") or os.getenv("OPENMODAL_SGLANG_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("sglang") or os.getenv("FERELD_SGLANG_URL", "").strip() or None,
             },
             "llama_cpp": {
                 "installed": (importlib.util.find_spec("llama_cpp") is not None) or bool(shutil.which("llama-server")),
-                "endpoint": cls._managed_endpoint("llama_cpp") or os.getenv("OPENMODAL_LLAMA_CPP_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("llama_cpp") or os.getenv("FERELD_LLAMA_CPP_URL", "").strip() or None,
             },
             "ollama": {
                 "installed": bool(shutil.which("ollama")),
-                "endpoint": cls._managed_endpoint("ollama") or os.getenv("OPENMODAL_OLLAMA_URL", "").strip() or None,
+                "endpoint": cls._managed_endpoint("ollama") or os.getenv("FERELD_OLLAMA_URL", "").strip() or None,
             },
         }
 
@@ -582,7 +582,7 @@ class InferenceEngineAdapter:
 
     @staticmethod
     def _is_expected_inference_pid(pid: int, engine: str) -> bool:
-        """Verifies a persisted PID still belongs to an OpenModal-managed inference binary before signaling."""
+        """Verifies a persisted PID still belongs to a Fereld-managed inference binary before signaling."""
         import subprocess
 
         if pid <= 1:
@@ -686,8 +686,8 @@ class InferenceEngineAdapter:
             return key
         env_prefix = engine.strip().upper().replace(".", "_")
         return (
-            os.getenv(f"OPENMODAL_{env_prefix}_API_KEY", "").strip()
-            or os.getenv("OPENMODAL_INFERENCE_API_KEY", "").strip()
+            os.getenv(f"FERELD_{env_prefix}_API_KEY", "").strip()
+            or os.getenv("FERELD_INFERENCE_API_KEY", "").strip()
         )
 
     @classmethod
@@ -1007,7 +1007,7 @@ class BrowserSandboxRunner:
         )
         isolated_runtime = cls._resolve_isolated_docker_runtime(spec["runtime"])
         docker_bin = shutil.which("docker") or "docker"
-        image = os.getenv("OPENMODAL_BROWSER_SANDBOX_IMAGE", "mcr.microsoft.com/playwright/python:v1.50.0-noble").strip()
+        image = os.getenv("FERELD_BROWSER_SANDBOX_IMAGE", "mcr.microsoft.com/playwright/python:v1.50.0-noble").strip()
         script = cls._build_sandbox_browser_script(
             spec["target_url"],
             selector,
@@ -1019,14 +1019,14 @@ class BrowserSandboxRunner:
         if mode == "none":
             net_flags.append("--network=none")
         elif mode == "restricted":
-            egress_net = os.getenv("OPENMODAL_BROWSER_EGRESS_NETWORK", "").strip()
-            egress_proxy = os.getenv("OPENMODAL_BROWSER_EGRESS_PROXY", "").strip()
-            allow_unfiltered = os.getenv("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", "").strip() == "1"
+            egress_net = os.getenv("FERELD_BROWSER_EGRESS_NETWORK", "").strip()
+            egress_proxy = os.getenv("FERELD_BROWSER_EGRESS_PROXY", "").strip()
+            allow_unfiltered = os.getenv("FERELD_ALLOW_UNFILTERED_SANDBOX_EGRESS", "").strip() == "1"
             if not allow_unfiltered:
                 if not egress_net or not egress_proxy:
                     raise RuntimeError(
                         "Isolation policy fail-closed: genuine network-level egress policy required "
-                        "(configure --internal OPENMODAL_BROWSER_EGRESS_NETWORK + OPENMODAL_BROWSER_EGRESS_PROXY, or network_mode='none')"
+                        "(configure --internal FERELD_BROWSER_EGRESS_NETWORK + FERELD_BROWSER_EGRESS_PROXY, or network_mode='none')"
                     )
                 net_chk = subprocess.run(
                     [docker_bin, "network", "inspect", egress_net, "--format", "{{.Internal}}"],

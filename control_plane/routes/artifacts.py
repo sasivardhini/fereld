@@ -20,7 +20,7 @@ def _validate_sha256(sha256: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid SHA-256 digest format")
     return clean
 
-ARTIFACTS_DIR = os.getenv("OPENMODAL_ARTIFACTS_DIR", "/tmp/openmodal_artifacts")
+ARTIFACTS_DIR = os.getenv("FERELD_ARTIFACTS_DIR", "/tmp/fereld_artifacts")
 BLOBS_DIR = os.path.join(ARTIFACTS_DIR, "blobs")
 os.makedirs(BLOBS_DIR, exist_ok=True)
 

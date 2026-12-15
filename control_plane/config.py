@@ -4,18 +4,24 @@ import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATABASE_URL = os.getenv("OPENMODAL_DATABASE_URL", "")
+DATABASE_URL = os.getenv("FERELD_DATABASE_URL", "")
 
 if DATABASE_URL.startswith("sqlite:////"):
     DB_PATH = Path("/" + DATABASE_URL[len("sqlite:////"):].lstrip("/"))
 elif DATABASE_URL.startswith("sqlite:///"):
     DB_PATH = Path(DATABASE_URL[len("sqlite:///"):])
 else:
-    DB_PATH = Path(os.getenv("OPENMODAL_DB_PATH", str(BASE_DIR / "openmodal.db")))
+    _default_db = BASE_DIR / "fereld.db"
+    if not _default_db.exists() and (BASE_DIR / "openmodal.db").exists():
+        _default_db = BASE_DIR / "openmodal.db"  # database created before the rename
+    DB_PATH = Path(os.getenv("FERELD_DB_PATH", str(_default_db)))
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 INSECURE_DEFAULT_KEYS = {"dev-secret-key", "cluster-secret-token", "changeme", "secret", ""}
-DEV_SECRETS_FILE = Path(os.getenv("OPENMODAL_DEV_SECRETS_FILE", Path.home() / ".openmodal" / "dev-secrets.json"))
+_home = Path.home() / ".fereld"
+if not _home.exists() and (Path.home() / ".openmodal").exists():
+    _home = Path.home() / ".openmodal"  # directory created before the rename
+DEV_SECRETS_FILE = Path(os.getenv("FERELD_DEV_SECRETS_FILE", _home / "dev-secrets.json"))
 
 
 def is_loopback_host(host: str) -> bool:
@@ -46,9 +52,9 @@ def _load_or_create_loopback_dev_secrets() -> tuple[str, str]:
 
 
 def _resolve_initial_credentials() -> tuple[str, str]:
-    env_api = os.getenv("OPENMODAL_API_KEY", "").strip()
-    env_cluster = os.getenv("OPENMODAL_CLUSTER_TOKEN", "").strip()
-    host = os.getenv("OPENMODAL_HOST", "127.0.0.1").strip()
+    env_api = os.getenv("FERELD_API_KEY", "").strip()
+    env_cluster = os.getenv("FERELD_CLUSTER_TOKEN", "").strip()
+    host = os.getenv("FERELD_HOST", "127.0.0.1").strip()
     if env_api and env_cluster:
         return env_api, env_cluster
     if is_loopback_host(host):
@@ -57,10 +63,10 @@ def _resolve_initial_credentials() -> tuple[str, str]:
     return env_api, env_cluster
 
 
-HOST = os.getenv("OPENMODAL_HOST", "127.0.0.1")
-PORT = int(os.getenv("OPENMODAL_PORT", "8080"))
+HOST = os.getenv("FERELD_HOST", "127.0.0.1")
+PORT = int(os.getenv("FERELD_PORT", "8080"))
 ADMIN_API_KEY, CLUSTER_TOKEN = _resolve_initial_credentials()
-STRIPE_WEBHOOK_SECRET = os.getenv("OPENMODAL_STRIPE_WEBHOOK_SECRET", "")
+STRIPE_WEBHOOK_SECRET = os.getenv("FERELD_STRIPE_WEBHOOK_SECRET", "")
 
 
 def database_backend() -> str:
@@ -68,7 +74,7 @@ def database_backend() -> str:
         return "sqlite"
     if DATABASE_URL.startswith(("postgresql://", "postgres://")):
         return "postgresql"
-    raise RuntimeError("Unsupported OPENMODAL_DATABASE_URL: use SQLite or PostgreSQL.")
+    raise RuntimeError("Unsupported FERELD_DATABASE_URL: use SQLite or PostgreSQL.")
 
 
 def validate_startup_credentials(host: str = HOST) -> None:
@@ -78,10 +84,10 @@ def validate_startup_credentials(host: str = HOST) -> None:
         if not ADMIN_API_KEY or not CLUSTER_TOKEN:
             raise RuntimeError("Control plane credentials could not be initialized.")
         return
-    env_api = os.getenv("OPENMODAL_API_KEY", "").strip()
-    env_cluster = os.getenv("OPENMODAL_CLUSTER_TOKEN", "").strip()
+    env_api = os.getenv("FERELD_API_KEY", "").strip()
+    env_cluster = os.getenv("FERELD_CLUSTER_TOKEN", "").strip()
     if env_api in INSECURE_DEFAULT_KEYS or env_cluster in INSECURE_DEFAULT_KEYS:
         raise RuntimeError(
             f"Refusing to bind non-loopback host '{host}' without explicit non-default "
-            "OPENMODAL_API_KEY and OPENMODAL_CLUSTER_TOKEN environment variables."
+            "FERELD_API_KEY and FERELD_CLUSTER_TOKEN environment variables."
         )

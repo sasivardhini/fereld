@@ -6,9 +6,9 @@ Demonstrates Docker-level hardware sandboxing:
 2. Remote function inspects Linux cgroups inside the container to verify exact memory limit.
 """
 
-import openmodal
+import fereld
 
-app = openmodal.App(name="resource-limits-demo")
+app = fereld.App(name="resource-limits-demo")
 
 @app.function(cpu=2.0, memory="512Mi")
 def inspect_container_limits() -> dict:
@@ -39,7 +39,7 @@ def inspect_container_limits() -> dict:
 
 def main():
     print("=" * 60)
-    print("🛡️  OpenModal: Container Resource Constraints (CPU & RAM)")
+    print("🛡️  Fereld: Container Resource Constraints (CPU & RAM)")
     print("=" * 60)
 
     print("\nExecuting inspect_container_limits.remote() with cpu=2.0 and memory='512Mi'...")

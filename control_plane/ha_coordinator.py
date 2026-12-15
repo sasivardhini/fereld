@@ -1,5 +1,5 @@
 """
-High Availability (HA) Coordinator for OpenModal Control Plane Replicas.
+High Availability (HA) Coordinator for Fereld Control Plane Replicas.
 
 Provides:
 - Atomic scheduler leadership leases (`scheduler_leases`) preventing split-brain scheduling
@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from .db_backend import db_transaction, get_db
 
-CURRENT_NODE_ID = os.getenv("OPENMODAL_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
+CURRENT_NODE_ID = os.getenv("FERELD_NODE_ID", f"cp-{socket.gethostname()[:8]}-{os.getpid()}")
 
 
 class HACoordinator:
@@ -28,7 +28,7 @@ class HACoordinator:
 
     @classmethod
     def get_node_id(cls) -> str:
-        return os.getenv("OPENMODAL_NODE_ID", CURRENT_NODE_ID)
+        return os.getenv("FERELD_NODE_ID", CURRENT_NODE_ID)
 
     @classmethod
     def is_draining(cls) -> bool:

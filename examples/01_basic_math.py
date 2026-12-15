@@ -1,7 +1,7 @@
-import openmodal
+import fereld
 import time
 
-app = openmodal.App("math-pipeline")
+app = fereld.App("math-pipeline")
 
 @app.function(image="python:3.10-slim")
 def calculate_primes(limit: int):

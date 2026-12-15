@@ -1,7 +1,7 @@
 """Offline SQLite-to-PostgreSQL migration into an EMPTY database.
 
 Use only with stopped control plane/workers and a verified SQLite backup.
-The target URL comes from OPENMODAL_DATABASE_URL, never a command-line option.
+The target URL comes from FERELD_DATABASE_URL, never a command-line option.
 """
 import argparse
 from contextlib import closing
@@ -63,7 +63,7 @@ IDENTITY_TABLES = ("queues", "compute_telemetry", "workflow_steps", "billing_tra
 
 def migrate(source_path: Path) -> dict:
     if config.database_backend() != "postgresql":
-        raise ValueError("Set OPENMODAL_DATABASE_URL to the empty PostgreSQL target")
+        raise ValueError("Set FERELD_DATABASE_URL to the empty PostgreSQL target")
     source_path = source_path.expanduser().resolve(strict=True)
     if not source_path.is_file():
         raise ValueError("Source must be an existing SQLite database file")
@@ -79,7 +79,7 @@ def migrate(source_path: Path) -> dict:
         }
         allowed_tables = set(TABLES) | set(V2_SCHEMA_TABLES)
         if not set(TABLES).issubset(source_tables) or not source_tables.issubset(allowed_tables):
-            raise ValueError("Source tables do not match the current OpenModal schema; upgrade a backup first")
+            raise ValueError("Source tables do not match the current Fereld schema; upgrade a backup first")
         ordered_tables = list(TABLES) + [t for t in V2_SCHEMA_TABLES if t in source_tables]
         with schema_transaction() as (target, target_cursor):
             existing = target.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()").fetchall()

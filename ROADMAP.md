@@ -5,7 +5,7 @@ Fereld is in developer preview. The near-term goal is that someone can install i
 Next:
 
 - A clean-machine install test on Linux (amd64 and arm64) in CI, with measured time to the first task.
-- Rename the remaining `openmodal` import, CLI and environment variable names to `fereld`, keeping the old names as aliases for one release.
+- Remove the OpenModal compatibility aliases (old import, command, scripts and environment variable names).
 - Screenshots and a short recorded demo of a real two-machine setup.
 - Reorganize the test suite by feature.
 

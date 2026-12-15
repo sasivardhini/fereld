@@ -1,14 +1,14 @@
 """
-OpenModal Example 09: Container Keep-Warm (keep_warm=30)
+Fereld Example 09: Container Keep-Warm (keep_warm=30)
 Demonstrates 0ms warm execution by keeping containers alive across consecutive calls.
 """
 
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="keep-warm-demo")
+app = fereld.App(name="keep-warm-demo")
 
-# keep_warm=30 instructs OpenModal to keep this container alive for 30s after each call
+# keep_warm=30 instructs Fereld to keep this container alive for 30s after each call
 @app.function(image="python:3.10-slim", keep_warm=30)
 def fast_inference(x: int):
     import time
@@ -20,7 +20,7 @@ def fast_inference(x: int):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🔥 [OpenModal] Testing Container Keep-Warm (keep_warm=30)")
+    print("🔥 [Fereld] Testing Container Keep-Warm (keep_warm=30)")
     print("=" * 65)
 
     print("\n1️⃣  First Call (Cold Start - Booting Container):")

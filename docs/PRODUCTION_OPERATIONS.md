@@ -1,4 +1,4 @@
-# OpenModal 2.0 Production Operations Guide
+# Fereld 2.0 Production Operations Guide
 
 ## Health & Readiness Probes
 - Liveness: `GET /healthz`
@@ -11,4 +11,4 @@
 2. Replace replica container and verify `GET /readyz` returns `200`.
 
 ## Scheduled Backups
-Set `OPENMODAL_BACKUP_DIR=/var/backups/openmodal` and `OPENMODAL_BACKUP_INTERVAL_SECONDS=3600` on the control plane; the active scheduler leader automatically writes verified `pg_dump` or SQLite `.backup()` snapshots.
+Set `FERELD_BACKUP_DIR=/var/backups/fereld` and `FERELD_BACKUP_INTERVAL_SECONDS=3600` on the control plane; the active scheduler leader automatically writes verified `pg_dump` or SQLite `.backup()` snapshots.

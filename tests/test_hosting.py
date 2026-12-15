@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from openmodal.hosting import add_host_parser, compose_command, run_host
+from fereld.hosting import add_host_parser, compose_command, run_host
 
 
 class HostingTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class HostingTests(unittest.TestCase):
         return p.parse_args(["host", action, "--project", "demo", "--file", str(self.manifest), *extra])
 
     def test_deploy_validates_before_start(self):
-        with patch("openmodal.hosting.subprocess.run") as run:
+        with patch("fereld.hosting.subprocess.run") as run:
             self.assertEqual(run_host(self.args("deploy")), 0)
         self.assertEqual(run.call_count, 2)
         self.assertEqual(run.call_args_list[0].args[0][-2:], ["config", "--quiet"])
@@ -29,7 +29,7 @@ class HostingTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
     def test_failed_validation_prevents_deployment(self):
-        with patch("openmodal.hosting.subprocess.run", side_effect=subprocess.CalledProcessError(1, "docker")) as run:
+        with patch("fereld.hosting.subprocess.run", side_effect=subprocess.CalledProcessError(1, "docker")) as run:
             self.assertEqual(run_host(self.args("deploy")), 1)
             self.assertEqual(run.call_count, 1)
 
@@ -40,7 +40,7 @@ class HostingTests(unittest.TestCase):
             compose_command("demo", str(self.manifest.parent / "missing"), "deploy")
 
     def test_remove_requires_confirmation_and_retains_volumes(self):
-        with patch("openmodal.hosting.subprocess.run") as run:
+        with patch("fereld.hosting.subprocess.run") as run:
             self.assertEqual(run_host(self.args("remove")), 1)
             run.assert_not_called()
             self.assertEqual(run_host(self.args("remove", "--yes")), 0)

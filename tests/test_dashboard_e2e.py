@@ -18,7 +18,7 @@ from pathlib import Path
 
 def _find_chrome_executable():
     for candidate in (
-        os.getenv("OPENMODAL_BROWSER_EXECUTABLE", "").strip(),
+        os.getenv("FERELD_BROWSER_EXECUTABLE", "").strip(),
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/usr/bin/chromium",
         "/usr/bin/chromium-browser",
@@ -66,12 +66,12 @@ class DashboardBrowserE2ETests(unittest.TestCase):
             env = {
                 **os.environ,
                 "PYTHONPATH": f"{repo_root}{os.pathsep}{repo_root / 'sdk'}",
-                "OPENMODAL_DB_PATH": str(Path(tmpdir) / "dashboard_e2e.db"),
-                "OPENMODAL_DATABASE_URL": "",
-                "OPENMODAL_API_KEY": api_key,
-                "OPENMODAL_CLUSTER_TOKEN": cluster_token,
-                "OPENMODAL_HOST": "127.0.0.1",
-                "OPENMODAL_PORT": str(cp_port),
+                "FERELD_DB_PATH": str(Path(tmpdir) / "dashboard_e2e.db"),
+                "FERELD_DATABASE_URL": "",
+                "FERELD_API_KEY": api_key,
+                "FERELD_CLUSTER_TOKEN": cluster_token,
+                "FERELD_HOST": "127.0.0.1",
+                "FERELD_PORT": str(cp_port),
                 "no_proxy": "127.0.0.1,localhost",
                 "NO_PROXY": "127.0.0.1,localhost",
             }

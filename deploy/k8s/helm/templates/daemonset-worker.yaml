@@ -2,19 +2,19 @@
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: {{ include "openmodal.fullname" . }}-worker-daemon
+  name: {{ include "fereld.fullname" . }}-worker-daemon
   labels:
-    {{- include "openmodal.labels" . | nindent 4 }}
+    {{- include "fereld.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
 spec:
   selector:
     matchLabels:
-      {{- include "openmodal.selectorLabels" . | nindent 6 }}
+      {{- include "fereld.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: worker
   template:
     metadata:
       labels:
-        {{- include "openmodal.selectorLabels" . | nindent 8 }}
+        {{- include "fereld.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker
     spec:
       hostPID: true
@@ -35,15 +35,15 @@ spec:
             - "-u"
             - "agent/worker.py"
             - "--server"
-            - "http://{{ include "openmodal.fullname" . }}-control-plane:8080"
+            - "http://{{ include "fereld.fullname" . }}-control-plane:8080"
             - "--region"
             - "k8s-cloud"
           env:
-            - name: OPENMODAL_CLUSTER_TOKEN
+            - name: FERELD_CLUSTER_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "openmodal.authSecretName" . }}
-                  key: OPENMODAL_CLUSTER_TOKEN
+                  name: {{ include "fereld.authSecretName" . }}
+                  key: FERELD_CLUSTER_TOKEN
           securityContext:
             privileged: true
           resources:

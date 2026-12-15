@@ -125,7 +125,7 @@ async def get_cost_allocation(auth: dict = Depends(require_role("read_only"))):
     return {"org_id": org_id, "allocations": Database.get_project_cost_allocation(org_id)}
 
 def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> None:
-    """Verifies Stripe-Signature HMAC-SHA256 header when OPENMODAL_STRIPE_WEBHOOK_SECRET is configured."""
+    """Verifies Stripe-Signature HMAC-SHA256 header when FERELD_STRIPE_WEBHOOK_SECRET is configured."""
     if not sig_header:
         raise HTTPException(status_code=401, detail="Missing Stripe-Signature header")
 
@@ -160,8 +160,8 @@ def _verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> N
 class CheckoutBindingRequest(BaseModel):
     amount_usd: float = Field(gt=0.0, le=100000.0)
     currency: str = "usd"
-    success_url: str = "https://openmodal.local/billing/success"
-    cancel_url: str = "https://openmodal.local/billing/cancel"
+    success_url: str = "https://fereld.local/billing/success"
+    cancel_url: str = "https://fereld.local/billing/cancel"
 
 
 @router.post("/checkout-binding")
@@ -170,9 +170,9 @@ async def create_checkout_binding(req: CheckoutBindingRequest, auth: dict = Depe
     import urllib.parse
     import urllib.request
 
-    stripe_key = os.getenv("OPENMODAL_STRIPE_API_KEY", "").strip()
+    stripe_key = os.getenv("FERELD_STRIPE_API_KEY", "").strip()
     if not stripe_key:
-        raise HTTPException(status_code=503, detail="OPENMODAL_STRIPE_API_KEY is required to create Stripe Checkout sessions")
+        raise HTTPException(status_code=503, detail="FERELD_STRIPE_API_KEY is required to create Stripe Checkout sessions")
 
     org_id = auth.get("org_id", "default-org")
     cents = int(round(req.amount_usd * 100))
@@ -183,7 +183,7 @@ async def create_checkout_binding(req: CheckoutBindingRequest, auth: dict = Depe
         "line_items[0][quantity]": "1",
         "line_items[0][price_data][currency]": req.currency.lower(),
         "line_items[0][price_data][unit_amount]": str(cents),
-        "line_items[0][price_data][product_data][name]": f"OpenModal Wallet Top-Up ({org_id})",
+        "line_items[0][price_data][product_data][name]": f"Fereld Wallet Top-Up ({org_id})",
         "metadata[org_id]": org_id,
     }).encode("utf-8")
     api_req = urllib.request.Request(
@@ -215,7 +215,7 @@ async def stripe_webhook(request: Request):
     else:
         raise HTTPException(
             status_code=503,
-            detail="Stripe webhook secret (OPENMODAL_STRIPE_WEBHOOK_SECRET) is required.",
+            detail="Stripe webhook secret (FERELD_STRIPE_WEBHOOK_SECRET) is required.",
         )
 
     try:

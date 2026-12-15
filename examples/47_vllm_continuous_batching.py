@@ -1,22 +1,22 @@
 """
 Example 47: Continuous Batching Native LLM Engine (@app.llm).
 Demonstrates high-throughput vLLM / continuous batching model definition and automatic
-registration into OpenModal's OpenAI-compatible gateway (/v1/chat/completions).
+registration into Fereld's OpenAI-compatible gateway (/v1/chat/completions).
 """
 import os
 import time
 import json
 import urllib.request
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App(name="llm-cluster-app")
+app = fereld.App(name="llm-cluster-app")
 
 @app.llm(
     model="deepseek-ai/DeepSeek-V3",
     engine="vllm",
     context_length=32768,
-    gpu=os.environ.get("OPENMODAL_LLM_GPU", "") or False,
+    gpu=os.environ.get("FERELD_LLM_GPU", "") or False,
 )
 def serve_deepseek(prompt: str, temperature: float = 0.7):
     """Native LLM inference handler running on continuous batching engine."""
@@ -24,7 +24,7 @@ def serve_deepseek(prompt: str, temperature: float = 0.7):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 47: Continuous Batching Native LLM Engine (@app.llm)")
+    print("⚡ Fereld Example 47: Continuous Batching Native LLM Engine (@app.llm)")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"

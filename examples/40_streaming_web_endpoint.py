@@ -5,15 +5,15 @@ Demonstrates token-by-token LLM streaming inference over HTTP with zero bufferin
 import time
 import json
 import urllib.request
-import openmodal
+import fereld
 
-app = openmodal.App(name="streaming-app")
+app = fereld.App(name="streaming-app")
 
 @app.web_endpoint(method="POST", stream=True)
 def stream_llm_inference(prompt: str = "Explain quantum computing"):
     """Simulates an LLM token-by-token generation pipeline."""
     tokens = [
-        "OpenModal", " ", "v1.4.0", " ", "provides", " ",
+        "Fereld", " ", "v1.4.0", " ", "provides", " ",
         "real-time", " ", "server-sent", " ", "events", " ",
         "(SSE)", " ", "streaming", " ", "for", " ",
         "frontier", " ", "LLM", " ", "inference!"
@@ -24,11 +24,11 @@ def stream_llm_inference(prompt: str = "Explain quantum computing"):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 40: Real-Time Token Streaming Web Endpoint (SSE)")
+    print("⚡ Fereld Example 40: Real-Time Token Streaming Web Endpoint (SSE)")
     print("=" * 70)
 
     endpoint_url = "http://localhost:8080/web/streaming-app/stream_llm_inference"
-    req_body = json.dumps({"prompt": "Hello OpenModal"}).encode("utf-8")
+    req_body = json.dumps({"prompt": "Hello Fereld"}).encode("utf-8")
     req = urllib.request.Request(
         endpoint_url,
         data=req_body,

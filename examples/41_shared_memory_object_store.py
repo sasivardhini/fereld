@@ -4,15 +4,15 @@ Demonstrates zero-copy sharing of large data buffers between functions and proce
 """
 import time
 import array
-import openmodal
+import fereld
 
-app = openmodal.App(name="plasma-app")
+app = fereld.App(name="plasma-app")
 
 @app.function()
 def compute_tensor_stats(ref_dict: dict) -> dict:
     """Consumes ObjectRef from shared memory with zero memory copies."""
     t0 = time.perf_counter()
-    arr = openmodal.get(ref_dict)
+    arr = fereld.get(ref_dict)
     read_latency_us = (time.perf_counter() - t0) * 1_000_000
 
     # Compute array statistics directly on shared memory buffer
@@ -26,7 +26,7 @@ def compute_tensor_stats(ref_dict: dict) -> dict:
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 41: Zero-Copy Plasma Shared Memory Object Store")
+    print("⚡ Fereld Example 41: Zero-Copy Plasma Shared Memory Object Store")
     print("=" * 70)
 
     # 1. Allocate large 2,000,000 float64 elements (~16 MB)
@@ -34,16 +34,16 @@ def main():
     print(f"📊 Allocating {n_elements:,} double-precision float elements ({n_elements * 8 / (1024*1024):.1f} MB)...")
     orig_arr = array.array('d', (i * 0.05 for i in range(n_elements)))
 
-    # 2. Put into OpenModal shared memory
+    # 2. Put into Fereld shared memory
     t0 = time.perf_counter()
-    ref = openmodal.put(orig_arr)
+    ref = fereld.put(orig_arr)
     put_latency_ms = (time.perf_counter() - t0) * 1000
-    print(f"✔ \033[32mopenmodal.put()\033[0m: Allocated {ref.size_bytes / (1024*1024):.1f} MB in {put_latency_ms:.2f}ms")
+    print(f"✔ \033[32mfereld.put()\033[0m: Allocated {ref.size_bytes / (1024*1024):.1f} MB in {put_latency_ms:.2f}ms")
     print(f"   Handle: {ref}")
 
     # 3. Read back locally via zero-copy view
     t0 = time.perf_counter()
-    view = openmodal.get(ref)
+    view = fereld.get(ref)
     local_read_us = (time.perf_counter() - t0) * 1_000_000
     print(f"⚡ Local Zero-Copy Read Latency: \033[1;36m{local_read_us:.2f} µs\033[0m")
     assert len(view) == n_elements
@@ -60,7 +60,7 @@ def main():
     assert res["len"] == n_elements
 
     # 5. Free shared memory
-    openmodal.free(ref)
+    fereld.free(ref)
     print("✔ Shared memory segment safely unlinked.")
     print("=" * 70)
     print("🎉 Example 41 passed successfully!\n")

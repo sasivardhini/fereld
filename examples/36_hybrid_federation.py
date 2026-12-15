@@ -12,9 +12,9 @@ import os
 import sys
 import time
 import subprocess
-import openmodal
+import fereld
 
-app = openmodal.App("example-hybrid-federation")
+app = fereld.App("example-hybrid-federation")
 
 # 1. Function pinned to local edge worker
 @app.function(region="local")
@@ -43,7 +43,7 @@ def process_on_us_east(payload: str) -> dict:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🌐 OpenModal: Cross-Region Hybrid Worker Federation Verification")
+    print("🌐 Fereld: Cross-Region Hybrid Worker Federation Verification")
     print("=" * 70)
 
     # 1. Execute task targeting 'local' region
@@ -76,7 +76,7 @@ if __name__ == "__main__":
         "--region", "us-east-1",
         "--max-containers", "2"
     ]
-    cluster_token = os.environ.get("OPENMODAL_CLUSTER_TOKEN", "")
+    cluster_token = os.environ.get("FERELD_CLUSTER_TOKEN", "")
     if cluster_token:
         cmd.extend(["--token", cluster_token])
     worker_proc = subprocess.Popen(

@@ -18,6 +18,12 @@ from typing import Dict, Any, Optional
 from urllib.parse import urlparse
 import docker
 import websockets
+
+# Accept the old OPENMODAL_* variable names; FERELD_* wins when both are set.
+for _k, _v in list(os.environ.items()):
+    if _k.startswith("OPENMODAL_"):
+        os.environ.setdefault("FERELD_" + _k[len("OPENMODAL_"):], _v)
+
 try:
     from .s3_sync import sync_volume_down, sync_volume_up
 except ImportError:
@@ -30,7 +36,7 @@ def _task_warm_key(task: dict) -> Optional[str]:
     fields = ("app_name", "function_name", "image", "image_recipe", "volumes", "gpu", "cpu", "memory", "ports", "sandbox")
     settings = {field: task.get(field) for field in fields}
     settings["org_id"] = task["org_id"]
-    settings["env"] = {key: value for key, value in (task.get("env") or {}).items() if key != "OPENMODAL_STORE_TOKEN"}
+    settings["env"] = {key: value for key, value in (task.get("env") or {}).items() if key != "FERELD_STORE_TOKEN"}
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -41,7 +47,7 @@ def _mount_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
     return tarfile.data_filter(member, destination)
 
 
-RUNNER_SCRIPT = """# OpenModal Container Runner
+RUNNER_SCRIPT = """# Fereld Container Runner
 import sys
 import os
 import json
@@ -260,7 +266,7 @@ def main():
         func = data["func"]
         args = data.get("args", ())
         kwargs = data.get("kwargs", {})
-        is_asgi = data.get("is_asgi", False) or getattr(func, "__openmodal_asgi__", False)
+        is_asgi = data.get("is_asgi", False) or getattr(func, "__fereld_asgi__", False) or getattr(func, "__openmodal_asgi__", False)
 
         inv = None
         if os.path.exists("/workspace/invocation.json"):
@@ -380,7 +386,7 @@ def main():
                     "frames": frames,
                 }, df)
 
-            hold_sec = float(os.environ.get("OPENMODAL_DEBUG_HOLD_SECONDS", "0") or 0)
+            hold_sec = float(os.environ.get("FERELD_DEBUG_HOLD_SECONDS", "0") or 0)
             if hold_sec > 0:
                 try:
                     with open("/workspace/debug_locals.pkl", "wb") as lf:
@@ -410,8 +416,8 @@ def detect_hardware():
 
     gpus = []
 
-    # 1. Explicit override via OPENMODAL_GPUS env var (e.g. "NVIDIA RTX 4090:24576,NVIDIA A100:81920")
-    env_gpus = os.getenv("OPENMODAL_GPUS")
+    # 1. Explicit override via FERELD_GPUS env var (e.g. "NVIDIA RTX 4090:24576,NVIDIA A100:81920")
+    env_gpus = os.getenv("FERELD_GPUS")
     if env_gpus:
         for entry in env_gpus.split(","):
             entry = entry.strip()
@@ -464,7 +470,7 @@ def detect_hardware():
         "gpus": gpus
     }
 
-class OpenModalWorker:
+class FereldWorker:
     def __init__(self, server_url: str, token: str, worker_id: str = None, max_containers: int = 4, region: str = "local"):
         self.server_url = server_url.rstrip("/")
         self.token = token
@@ -528,7 +534,7 @@ class OpenModalWorker:
         return f"{base}/ws/worker?token={self.token}"
 
     async def run(self):
-        print(f"\033[36m⚡ [OpenModal Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
+        print(f"\033[36m⚡ [Fereld Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
         print(f"🖥️  Host: {self.specs['hostname']} | CPUs: {self.specs['cpu_count']} | RAM: {self.specs['ram_gb']}GB")
         if self.specs["gpus"]:
             gpu_names = ", ".join(g["name"] for g in self.specs["gpus"])
@@ -682,14 +688,14 @@ class OpenModalWorker:
             except websockets.exceptions.InvalidStatus as e:
                 print(
                     f"\033[31m❌ Control Plane rejected worker handshake ({e}). "
-                    f"Verify --token / OPENMODAL_CLUSTER_TOKEN matches the control plane's cluster token.\033[0m"
+                    f"Verify --token / FERELD_CLUSTER_TOKEN matches the control plane's cluster token.\033[0m"
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
             except (websockets.exceptions.ConnectionClosed, ConnectionRefusedError) as e:
                 print(
                     f"\033[33m⚠ Disconnected from Control Plane at {self.server_url} ({e}). "
-                    f"Verify the server URL is reachable and OPENMODAL_CLUSTER_TOKEN matches. Retrying in {retry_delay}s...\033[0m"
+                    f"Verify the server URL is reachable and FERELD_CLUSTER_TOKEN matches. Retrying in {retry_delay}s...\033[0m"
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
@@ -709,7 +715,7 @@ class OpenModalWorker:
 
     async def _precache_base_images(self):
         """Asynchronously pre-caches standard baseline images (e.g. python:3.10-slim) in local Docker cache."""
-        precache_env = os.getenv("OPENMODAL_PRECACHE_IMAGES", "python:3.10-slim")
+        precache_env = os.getenv("FERELD_PRECACHE_IMAGES", "python:3.10-slim")
         target_images = [img.strip() for img in precache_env.split(",") if img.strip()]
         loop = asyncio.get_running_loop()
 
@@ -772,7 +778,7 @@ class OpenModalWorker:
     def _build_resource_kwargs(cpu_val, mem_val, allow_network: bool = True) -> dict:
         """Converts CPU, memory, and baseline isolation limits into Docker container run keyword arguments."""
         extra_run_kwargs = {
-            "pids_limit": int(os.getenv("OPENMODAL_CONTAINER_PIDS_LIMIT", "512")),
+            "pids_limit": int(os.getenv("FERELD_CONTAINER_PIDS_LIMIT", "512")),
             "security_opt": ["no-new-privileges:true"],
         }
         if not allow_network:
@@ -864,7 +870,7 @@ class OpenModalWorker:
                         for idx, bf in enumerate(build_functions):
                             bf_name = bf.get("name", "build_fn")
                             bf_payload_b64 = bf.get("payload_b64", "")
-                            stage_workdir = f"/tmp/openmodal_bf_{uuid.uuid4().hex[:8]}"
+                            stage_workdir = f"/tmp/fereld_bf_{uuid.uuid4().hex[:8]}"
                             os.makedirs(stage_workdir, exist_ok=True)
                             try:
                                 payload_bytes = base64.b64decode(bf_payload_b64)
@@ -913,17 +919,17 @@ fn(*args, **kwargs)
 
         # 2. Setup Persistent Volumes with S3 Sync Down
         volume_mounts = {}
-        shm_host_dir = "/tmp/openmodal_shm"
+        shm_host_dir = "/tmp/fereld_shm"
         os.makedirs(shm_host_dir, exist_ok=True)
-        volume_mounts[shm_host_dir] = {"bind": "/tmp/openmodal_shm", "mode": "rw"}
+        volume_mounts[shm_host_dir] = {"bind": "/tmp/fereld_shm", "mode": "rw"}
 
-        snap_host_dir = "/tmp/openmodal_snapshots"
+        snap_host_dir = "/tmp/fereld_snapshots"
         os.makedirs(snap_host_dir, exist_ok=True)
-        volume_mounts[snap_host_dir] = {"bind": "/tmp/openmodal_snapshots", "mode": "rw"}
+        volume_mounts[snap_host_dir] = {"bind": "/tmp/fereld_snapshots", "mode": "rw"}
 
-        volume_root = Path("/tmp/openmodal_volumes").resolve()
-        operator_endpoint = os.getenv("OPENMODAL_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
-        operator_bucket = os.getenv("OPENMODAL_S3_BUCKET")
+        volume_root = Path("/tmp/fereld_volumes").resolve()
+        operator_endpoint = os.getenv("FERELD_S3_ENDPOINT") or os.getenv("AWS_ENDPOINT_URL")
+        operator_bucket = os.getenv("FERELD_S3_BUCKET")
         for container_path, vol_meta in volumes_cfg.items():
             name = vol_meta["name"]
             host_vol_dir = volume_root / name
@@ -965,7 +971,7 @@ fn(*args, **kwargs)
 
         if not is_warm_execution:
             # A recovered task can overlap its previous attempt on the same host.
-            workspace_root = "/tmp/openmodal_warm" if keep_warm > 0 else "/tmp/openmodal_runs"
+            workspace_root = "/tmp/fereld_warm" if keep_warm > 0 else "/tmp/fereld_runs"
             workdir = os.path.join(workspace_root, uuid.uuid4().hex)
             os.makedirs(workdir, exist_ok=False)
             ctx["workdir"] = workdir
@@ -976,10 +982,10 @@ fn(*args, **kwargs)
             cp_src = os.path.dirname(cloudpickle.__file__)
             shutil.copytree(cp_src, os.path.join(workdir, "cloudpickle"), dirs_exist_ok=True)
 
-            # Inject openmodal SDK into container
-            sdk_src = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "openmodal"))
+            # Inject fereld SDK into container
+            sdk_src = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "fereld"))
             if os.path.exists(sdk_src):
-                shutil.copytree(sdk_src, os.path.join(workdir, "openmodal"), dirs_exist_ok=True)
+                shutil.copytree(sdk_src, os.path.join(workdir, "fereld"), dirs_exist_ok=True)
         else:
             ctx["workdir"] = workdir
             ctx["container"] = container
@@ -1050,7 +1056,7 @@ fn(*args, **kwargs)
                     }))
 
             container_env = {
-                "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
+                "FERELD_CONTROL_PLANE_URL": c_server_url,
                 "PYTHONPATH": "/workspace"
             }
             if allocated_gpu_uuids:
@@ -1246,7 +1252,7 @@ fn(*args, **kwargs)
             if is_warm_execution or keep_warm > 0:
                 # Exec inside running warm container
                 def _exec_stream():
-                    exec_env = ["PYTHONPATH=/workspace", f"OPENMODAL_CONTROL_PLANE_URL={c_server_url}"]
+                    exec_env = ["PYTHONPATH=/workspace", f"FERELD_CONTROL_PLANE_URL={c_server_url}"]
                     if task_data.get("env"):
                         for k, v in task_data["env"].items():
                             exec_env.append(f"{k}={v}")
@@ -1385,7 +1391,7 @@ fn(*args, **kwargs)
                     except Exception:
                         dbg_ctx = None
 
-                hold_sec = float((task_data.get("env") or {}).get("OPENMODAL_DEBUG_HOLD_SECONDS", 0) or 0)
+                hold_sec = float((task_data.get("env") or {}).get("FERELD_DEBUG_HOLD_SECONDS", 0) or 0)
                 if hold_sec > 0 and dbg_ctx is not None and workdir:
                     held_for_debug = True
                     self.held_debug_sessions[task_id] = {
@@ -1740,12 +1746,15 @@ fn(*args, **kwargs)
             }))
 
 def _resolve_worker_cluster_token(server_url: str, cli_token: Optional[str]) -> str:
-    token = (cli_token or os.getenv("OPENMODAL_CLUSTER_TOKEN", "")).strip()
+    token = (cli_token or os.getenv("FERELD_CLUSTER_TOKEN", "")).strip()
     if token:
         return token
     host = (urlparse(server_url).hostname or "").lower()
     if host in ("localhost", "127.0.0.1", "::1", "[::1]"):
-        dev_secrets = Path.home() / ".openmodal" / "dev-secrets.json"
+        dev_secrets = Path.home() / ".fereld" / "dev-secrets.json"
+        legacy_secrets = Path.home() / ".openmodal" / "dev-secrets.json"
+        if not dev_secrets.exists() and legacy_secrets.exists():
+            dev_secrets = legacy_secrets
         if dev_secrets.exists():
             try:
                 data = json.loads(dev_secrets.read_text())
@@ -1755,15 +1764,15 @@ def _resolve_worker_cluster_token(server_url: str, cli_token: Optional[str]) -> 
                 pass
     raise SystemExit(
         "❌ Missing worker cluster token.\n"
-        "Pass `--token <OPENMODAL_CLUSTER_TOKEN>` or set `OPENMODAL_CLUSTER_TOKEN` in your environment.\n"
-        "For local quickstart, start the control plane first so ~/.openmodal/dev-secrets.json is created."
+        "Pass `--token <FERELD_CLUSTER_TOKEN>` or set `FERELD_CLUSTER_TOKEN` in your environment.\n"
+        "For local quickstart, start the control plane first so ~/.fereld/dev-secrets.json is created."
     )
 
 
 def main():
-    parser = argparse.ArgumentParser(description="OpenModal Worker Agent Daemon")
-    parser.add_argument("--server", default=os.getenv("OPENMODAL_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
-    parser.add_argument("--token", default="", help="Cluster Join Token (or set OPENMODAL_CLUSTER_TOKEN)")
+    parser = argparse.ArgumentParser(description="Fereld Worker Agent Daemon")
+    parser.add_argument("--server", default=os.getenv("FERELD_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
+    parser.add_argument("--token", default="", help="Cluster Join Token (or set FERELD_CLUSTER_TOKEN)")
     parser.add_argument("--id", default=None, help="Custom Worker ID")
     parser.add_argument("--max-containers", type=int, default=4, help="Maximum concurrent containers")
     parser.add_argument("--region", default="local", help="Worker geographic region (e.g. us-east, eu-west, local)")
@@ -1772,7 +1781,7 @@ def main():
     cluster_token = _resolve_worker_cluster_token(args.server, args.token)
 
     try:
-        worker = OpenModalWorker(
+        worker = FereldWorker(
             server_url=args.server,
             token=cluster_token,
             worker_id=args.id,
@@ -1781,7 +1790,7 @@ def main():
         )
         asyncio.run(worker.run())
     except KeyboardInterrupt:
-        print("\n👋 OpenModal Worker shutting down gracefully.")
+        print("\n👋 Fereld Worker shutting down gracefully.")
     except RuntimeError as e:
         raise SystemExit(f"❌ Worker startup failed: {e}")
 

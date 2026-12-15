@@ -2,7 +2,7 @@
 Example 33: Multi-Tenant Organizations & Role-Based Access Control (RBAC)
 
 Demonstrates enterprise multi-tenancy:
-1. Creating distinct Organizations (openmodal org create)
+1. Creating distinct Organizations (fereld org create)
 2. Creating scoped API Keys with roles: 'admin', 'member', 'read_only'
 3. Enforcing RBAC permissions (Read-only token allowed for status, rejected with 403 on task dispatch)
 """
@@ -10,10 +10,10 @@ Demonstrates enterprise multi-tenancy:
 import json
 import urllib.request
 import urllib.error
-import openmodal
+import fereld
 
 def api_call(path: str, token: str, method: str = "GET", data: dict = None):
-    url = f"{openmodal.config.control_plane_url}{path}"
+    url = f"{fereld.config.control_plane_url}{path}"
     headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json"
@@ -25,10 +25,10 @@ def api_call(path: str, token: str, method: str = "GET", data: dict = None):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🏢 OpenModal: Multi-Tenant Organizations & RBAC Verification")
+    print("🏢 Fereld: Multi-Tenant Organizations & RBAC Verification")
     print("=" * 70)
 
-    admin_token = openmodal.config.api_key
+    admin_token = fereld.config.api_key
 
     # 1. Create a new organization
     print("👉 [Step 1] Creating new organization 'Robotics-Division'...")

@@ -91,7 +91,7 @@ async def deploy_app(app_id: str, req: DeployReq, auth: dict = Depends(require_r
 
     org_id = auth.get("org_id", "default-org")
     is_agent = auth.get("is_agent") is True
-    require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    require_approval = is_agent or os.getenv("FERELD_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
             AgentPlatform.consume_approval(
@@ -133,7 +133,7 @@ async def rollback_app(app_id: str, req: RollbackReq, auth: dict = Depends(requi
 
     org_id = auth.get("org_id", "default-org")
     is_agent = auth.get("is_agent") is True
-    require_approval = is_agent or os.getenv("OPENMODAL_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
+    require_approval = is_agent or os.getenv("FERELD_REQUIRE_DEPLOY_APPROVAL", "").strip() == "1"
     if require_approval or req.approval_gate_id or req.approval_token:
         try:
             AgentPlatform.consume_approval(
@@ -212,7 +212,7 @@ async def github_webhook(
     x_github_delivery: str = Header(default="", alias="X-GitHub-Delivery"),
     x_github_event: str = Header(default="push", alias="X-GitHub-Event"),
 ):
-    secret = os.getenv("OPENMODAL_GITHUB_WEBHOOK_SECRET", "").strip()
+    secret = os.getenv("FERELD_GITHUB_WEBHOOK_SECRET", "").strip()
     if not secret:
         raise HTTPException(status_code=503, detail="GitHub webhook secret not configured")
     raw = await request.body()
@@ -238,7 +238,7 @@ async def gitlab_webhook(
     x_gitlab_event: str = Header(default="Push Hook", alias="X-Gitlab-Event"),
     x_gitlab_event_uuid: str = Header(default="", alias="X-Gitlab-Event-UUID"),
 ):
-    secret = os.getenv("OPENMODAL_GITLAB_WEBHOOK_SECRET", "").strip()
+    secret = os.getenv("FERELD_GITLAB_WEBHOOK_SECRET", "").strip()
     if not secret:
         raise HTTPException(status_code=503, detail="GitLab webhook secret not configured")
     if not HostingPlatform.verify_gitlab_webhook(x_gitlab_token, secret, x_gitlab_event_uuid, x_gitlab_event):

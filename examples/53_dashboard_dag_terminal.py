@@ -6,9 +6,9 @@ in-browser interactive terminal console, and live unified dashboard telemetry.
 import time
 import json
 import urllib.request
-import openmodal
+import fereld
 
-app = openmodal.App(name="dag-visual-app")
+app = fereld.App(name="dag-visual-app")
 
 @app.function()
 def extract_dataset(size: int):
@@ -34,7 +34,7 @@ def ml_etl_dag(size: int):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 53: Dashboard Visual DAG Graph & Web Console")
+    print("⚡ Fereld Example 53: Dashboard Visual DAG Graph & Web Console")
     print("=" * 70)
 
     base_url = "http://localhost:8080"
@@ -50,7 +50,7 @@ def main():
     print("\n2. Verifying dashboard status API telemetry and DAG steps graph...")
     status_req = urllib.request.Request(
         f"{base_url}/api/status",
-        headers={"Authorization": f"Bearer {openmodal.config.api_key}"}
+        headers={"Authorization": f"Bearer {fereld.config.api_key}"}
     )
     with urllib.request.urlopen(status_req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))

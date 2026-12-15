@@ -4,9 +4,9 @@ Demonstrates checkpointing initialized neural network weights and pre-warmed
 process state to disk memory snapshots, eliminating serverless cold-start penalties.
 """
 import time
-import openmodal
+import fereld
 
-app = openmodal.App(name="snapshot-app")
+app = fereld.App(name="snapshot-app")
 
 class MockHeavyNeuralNetwork:
     def __init__(self, model_name: str = "llama-3-8b"):
@@ -24,10 +24,10 @@ def run_fast_model_inference(input_text: str) -> dict:
     """Uses memory state snapshotting for instantaneous sub-millisecond warm recovery."""
     snapshot_id = "llama3_8b_pretrained"
 
-    if openmodal.Snapshot.exists(snapshot_id):
+    if fereld.Snapshot.exists(snapshot_id):
         # FAST RESTORE: Sub-millisecond snapshot load
         t0 = time.perf_counter()
-        model = openmodal.Snapshot.restore(snapshot_id)
+        model = fereld.Snapshot.restore(snapshot_id)
         restore_latency_ms = (time.perf_counter() - t0) * 1000
         is_cold = False
     else:
@@ -36,7 +36,7 @@ def run_fast_model_inference(input_text: str) -> dict:
         model = MockHeavyNeuralNetwork()
         restore_latency_ms = (time.perf_counter() - t0) * 1000
         # Capture memory state snapshot for all future calls
-        openmodal.Snapshot.create(snapshot_id, model)
+        fereld.Snapshot.create(snapshot_id, model)
         is_cold = True
 
     prediction = model.predict(input_text)
@@ -48,13 +48,13 @@ def run_fast_model_inference(input_text: str) -> dict:
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 43: Model Memory Snapshots & Instant Restore")
+    print("⚡ Fereld Example 43: Model Memory Snapshots & Instant Restore")
     print("=" * 70)
 
     # 1. Clean existing snapshot for clean test
     snap_id = "llama3_8b_pretrained"
     import os
-    snap_path = f"/tmp/openmodal_snapshots/{snap_id}.snap"
+    snap_path = f"/tmp/fereld_snapshots/{snap_id}.snap"
     if os.path.exists(snap_path):
         os.remove(snap_path)
 
@@ -79,7 +79,7 @@ def main():
     assert speedup > 5.0, "Expected significant speedup with memory snapshots"
 
     # 4. Inspect snapshot registry
-    snapshots = openmodal.Snapshot.list()
+    snapshots = fereld.Snapshot.list()
     print(f"✔ Active Memory Snapshots ({len(snapshots)}):")
     for s in snapshots:
         print(f"   - {s['snapshot_id']}: {s['size_bytes'] / 1024:.1f} KB")

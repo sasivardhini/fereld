@@ -1,4 +1,4 @@
-name: OpenModal CI
+name: Fereld CI
 
 on:
   push:
@@ -18,9 +18,9 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: openmodal
-          POSTGRES_PASSWORD: openmodal_ci_password
-          POSTGRES_DB: openmodal_test
+          POSTGRES_USER: fereld
+          POSTGRES_PASSWORD: fereld_ci_password
+          POSTGRES_DB: fereld_test
         ports:
           - 5432:5432
         options: >-
@@ -50,15 +50,15 @@ jobs:
           docker pull jaegertracing/jaeger:2.23.0
       - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
         env:
-          OPENMODAL_TEST_POSTGRES_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
-          OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:openmodal_ci_password@localhost:5432/openmodal_test
-          OPENMODAL_REQUIRE_POSTGRES: "1"
-          OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
+          FERELD_TEST_POSTGRES_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
+          FERELD_REQUIRE_POSTGRES: "1"
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
         run: |
           coverage run --source=control_plane -m unittest discover -s tests -v
           coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
 
-      - name: Build openmodal Package
+      - name: Build fereld Package
         run: |
           python -m build sdk/
 
@@ -66,12 +66,12 @@ jobs:
         run: |
           twine check sdk/dist/*
           pip install --force-reinstall sdk/dist/*.whl
-          openmodal --help
+          fereld --help
 
       - name: Upload Distribution Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openmodal-dist-${{ matrix.python-version }}
+          name: fereld-dist-${{ matrix.python-version }}
           path: sdk/dist/
 
       - name: Run Trivy filesystem vulnerability & secret scan
@@ -82,13 +82,13 @@ jobs:
       - name: Generate CycloneDX SBOM
         run: |
           pip install cyclonedx-bom
-          cyclonedx-py environment --of JSON -o openmodal-sbom.cdx.json
+          cyclonedx-py environment --of JSON -o fereld-sbom.cdx.json
 
       - name: Upload SBOM Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: openmodal-sbom-${{ matrix.python-version }}
-          path: openmodal-sbom.cdx.json
+          name: fereld-sbom-${{ matrix.python-version }}
+          path: fereld-sbom.cdx.json
 
       - name: Install Cosign and sign distribution artifacts on tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -109,7 +109,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Build @openmodal/sdk (JS + .d.ts)
+      - name: Build @fereld/sdk (JS + .d.ts)
         run: |
           cd sdk-ts
           npm ci
@@ -152,7 +152,7 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile.control-plane
           push: false
-          tags: openmodal/control-plane:test
+          tags: fereld/control-plane:test
 
       - name: Build Worker Agent Image
         uses: docker/build-push-action@v5
@@ -160,7 +160,7 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile.worker
           push: false
-          tags: openmodal/worker-agent:test
+          tags: fereld/worker-agent:test
 
   runtime:
     name: Real Docker worker smoke test
@@ -195,7 +195,7 @@ jobs:
           python -m pip install -e sdk/
       - name: Pull base image & run live Docker hosting deploy/rollback test
         env:
-          OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
         run: |
           docker pull python:3.10-slim
           docker pull caddy:2-alpine
@@ -231,13 +231,13 @@ jobs:
           python -m pip install -e sdk/
       - name: Verify real isolated sandbox via SDK
         env:
-          OPENMODAL_TEST_GVISOR: "1"
+          FERELD_TEST_GVISOR: "1"
         run: bash scripts/ci_runtime_smoke.sh
       - name: Verify live gVisor (runsc) Playwright browser sandbox & --internal egress enforcement
         run: |
           docker pull mcr.microsoft.com/playwright/python:v1.50.0-noble
-          docker network create --driver bridge --internal openmodal-browser-egress
-          trap 'docker network rm openmodal-browser-egress >/dev/null 2>&1 || true' EXIT
+          docker network create --driver bridge --internal fereld-browser-egress
+          trap 'docker network rm fereld-browser-egress >/dev/null 2>&1 || true' EXIT
           python - <<'PY'
           import subprocess
           from control_plane.agent_platform import BrowserSandboxRunner
@@ -251,7 +251,7 @@ jobs:
           # 2. Verify live runsc container on --internal network cannot open raw external TCP sockets
           chk = subprocess.run(
               [
-                  "docker", "run", "--rm", "--runtime=runsc", "--network=openmodal-browser-egress",
+                  "docker", "run", "--rm", "--runtime=runsc", "--network=fereld-browser-egress",
                   "--cap-drop=ALL", "--user=65534:65534", "python:3.10-slim",
                   "python", "-c", "import socket; s=socket.socket(); s.settimeout(1); print(s.connect_ex(('192.0.2.1', 80)))",
               ],
@@ -262,10 +262,10 @@ jobs:
           # 3. Verify real Chromium Playwright execution inside isolated runsc container.
           # The upstream image ships browsers but not the Python package, so add the matching version first.
           printf 'FROM mcr.microsoft.com/playwright/python:v1.50.0-noble\nRUN pip install --no-cache-dir --break-system-packages playwright==1.50.0\n' \
-            | docker build -t openmodal-ci-playwright -
+            | docker build -t fereld-ci-playwright -
           docker run --rm --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
             -v "$PWD/scripts/ci_runsc_playwright_check.py:/ci/check.py:ro" \
-            openmodal-ci-playwright \
+            fereld-ci-playwright \
             python /ci/check.py
 
   postgres:
@@ -277,13 +277,13 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: openmodal
+          POSTGRES_USER: fereld
           POSTGRES_PASSWORD: ci-only-password
-          POSTGRES_DB: openmodal_test
+          POSTGRES_DB: fereld_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U openmodal -d openmodal_test"
+          --health-cmd "pg_isready -U fereld -d fereld_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -298,29 +298,29 @@ jobs:
           python -m pip install -e sdk/
       - name: Exercise real PostgreSQL storage
         env:
-          OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_test
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
         run: python -m unittest tests.test_postgresql -v
       - name: Create separate runtime database
         run: |
           python - <<'PY'
           import psycopg
-          with psycopg.connect("postgresql://openmodal:ci-only-password@127.0.0.1:5432/postgres", autocommit=True) as conn:
-              conn.execute("CREATE DATABASE openmodal_runtime")
-              conn.execute("CREATE DATABASE openmodal_migration")
+          with psycopg.connect("postgresql://fereld:ci-only-password@127.0.0.1:5432/postgres", autocommit=True) as conn:
+              conn.execute("CREATE DATABASE fereld_runtime")
+              conn.execute("CREATE DATABASE fereld_migration")
           PY
       - name: Verify offline SQLite migration
         env:
-          OPENMODAL_POSTGRES_MIGRATION_TEST_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_migration
-          OPENMODAL_REQUIRE_POSTGRES_MIGRATION: "1"
+          FERELD_POSTGRES_MIGRATION_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_migration
+          FERELD_REQUIRE_POSTGRES_MIGRATION: "1"
         run: python -m unittest tests.test_sqlite_postgres_migration -v
       - name: Verify SDK and Docker execution with PostgreSQL
         env:
-          OPENMODAL_DATABASE_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_runtime
-          OPENMODAL_TEST_POSTGRES_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_test
-          OPENMODAL_POSTGRES_TEST_URL: postgresql://openmodal:ci-only-password@127.0.0.1:5432/openmodal_test
-          OPENMODAL_REQUIRE_POSTGRES: "1"
-          OPENMODAL_REQUIRE_LIVE_DOCKER: "1"
-          OPENMODAL_TEST_POSTGRES: "1"
+          FERELD_DATABASE_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_runtime
+          FERELD_TEST_POSTGRES_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
+          FERELD_REQUIRE_POSTGRES: "1"
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
+          FERELD_TEST_POSTGRES: "1"
         run: |
           docker pull python:3.11-slim
           docker pull python:3.10-slim

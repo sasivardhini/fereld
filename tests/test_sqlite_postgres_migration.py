@@ -15,10 +15,10 @@ from scripts.migrate_sqlite_to_postgres import migrate, TABLES, V2_SCHEMA_TABLES
 
 class MigrationTests(unittest.TestCase):
     def test_offline_migration_retains_rows_and_refuses_overwrite(self):
-        pg_mig_url = (os.environ.get("OPENMODAL_POSTGRES_MIGRATION_TEST_URL") or "").strip()
+        pg_mig_url = (os.environ.get("FERELD_POSTGRES_MIGRATION_TEST_URL") or "").strip()
         if not pg_mig_url:
-            if os.environ.get("OPENMODAL_REQUIRE_POSTGRES_MIGRATION") == "1":
-                self.fail("OPENMODAL_POSTGRES_MIGRATION_TEST_URL missing while OPENMODAL_REQUIRE_POSTGRES_MIGRATION=1")
+            if os.environ.get("FERELD_REQUIRE_POSTGRES_MIGRATION") == "1":
+                self.fail("FERELD_POSTGRES_MIGRATION_TEST_URL missing while FERELD_REQUIRE_POSTGRES_MIGRATION=1")
             self.skipTest("requires empty disposable PostgreSQL target")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "source.db"
@@ -38,7 +38,7 @@ class MigrationTests(unittest.TestCase):
                 app = HostingPlatform.create_app(org, proj["project_id"], env["env_id"], "mig-app")
                 with closing(get_db()) as conn:
                     source_counts = {name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in (*TABLES, *V2_SCHEMA_TABLES)}
-            with patch.object(config, "DATABASE_URL", os.environ["OPENMODAL_POSTGRES_MIGRATION_TEST_URL"]):
+            with patch.object(config, "DATABASE_URL", os.environ["FERELD_POSTGRES_MIGRATION_TEST_URL"]):
                 self.assertEqual(migrate(path), source_counts)
                 with closing(get_db()) as conn:
                     self.assertEqual(conn.execute("SELECT name FROM hosted_apps WHERE app_id = ?", (app["app_id"],)).fetchone()["name"], "mig-app")

@@ -61,8 +61,8 @@ def verify_oidc_jwt(
     if exp is None or float(exp) < ts:
         raise ValueError("OIDC token expired")
 
-    role = claims.get("openmodal_role") or ("admin" if "admin" in (claims.get("groups") or []) else "member")
-    org_id = claims.get("openmodal_org") or "default-org"
+    role = claims.get("fereld_role") or ("admin" if "admin" in (claims.get("groups") or []) else "member")
+    org_id = claims.get("fereld_org") or "default-org"
     return {
         "sub": claims.get("sub", ""),
         "email": claims.get("email", ""),

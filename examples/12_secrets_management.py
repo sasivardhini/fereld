@@ -1,5 +1,5 @@
 """
-OpenModal Example 12: Secret Management (openmodal.Secret)
+Fereld Example 12: Secret Management (fereld.Secret)
 Demonstrates securely injecting environment variables from named control plane secrets
 and inline secrets directly into remote containers.
 """
@@ -7,13 +7,13 @@ and inline secrets directly into remote containers.
 import os
 import urllib.request
 import json
-import openmodal
+import fereld
 
 # 1. Register a named secret with the Control Plane
 def setup_secret_in_control_plane():
-    url = f"{openmodal.config.control_plane_url}/v1/secrets"
+    url = f"{fereld.config.control_plane_url}/v1/secrets"
     headers = {
-        "Authorization": f"Bearer {openmodal.config.api_key}",
+        "Authorization": f"Bearer {fereld.config.api_key}",
         "Content-Type": "application/json"
     }
     body = {
@@ -29,14 +29,14 @@ def setup_secret_in_control_plane():
 
 setup_secret_in_control_plane()
 
-# 2. Define App and Remote Function with openmodal.Secret
-app = openmodal.App(name="secrets-demo")
+# 2. Define App and Remote Function with fereld.Secret
+app = fereld.App(name="secrets-demo")
 
 @app.function(
     image="python:3.10-slim",
     secrets=[
-        openmodal.Secret.from_name("production-credentials"),
-        openmodal.Secret.from_dict({"DYNAMIC_API_KEY": "sk-modal-killer-999"})
+        fereld.Secret.from_name("production-credentials"),
+        fereld.Secret.from_dict({"DYNAMIC_API_KEY": "sk-modal-killer-999"})
     ]
 )
 def inspect_container_secrets():
@@ -55,7 +55,7 @@ def inspect_container_secrets():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🔐 [OpenModal] Testing Secret Management (openmodal.Secret)")
+    print("🔐 [Fereld] Testing Secret Management (fereld.Secret)")
     print("=" * 65)
 
     print("\nCalling inspect_container_secrets.remote()...")

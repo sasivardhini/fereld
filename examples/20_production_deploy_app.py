@@ -2,12 +2,12 @@
 Example 20: Production Deployment App
 
 Designed to be permanently deployed using:
-    openmodal deploy examples/20_production_deploy_app.py
+    fereld deploy examples/20_production_deploy_app.py
 """
 
-import openmodal
+import fereld
 
-app = openmodal.App(name="ai-service-prod")
+app = fereld.App(name="ai-service-prod")
 
 @app.web_endpoint(method="POST")
 def generate_prediction(data: dict) -> dict:
@@ -16,10 +16,10 @@ def generate_prediction(data: dict) -> dict:
         "status": "success",
         "prompt": prompt,
         "prediction": f"Generated response for: '{prompt}'",
-        "service": "OpenModal Serverless Inference"
+        "service": "Fereld Serverless Inference"
     }
 
-@app.function(schedule=openmodal.Period(seconds=120))
+@app.function(schedule=fereld.Period(seconds=120))
 def health_monitor():
     import time
     print(f"💓 [Health Monitor] Periodic check at {time.strftime('%Y-%m-%d %H:%M:%S')}")

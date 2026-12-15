@@ -25,11 +25,11 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     autoscaler.start()
     dev_note = ""
-    if is_loopback_host(HOST) and (not os.getenv("OPENMODAL_API_KEY") or not os.getenv("OPENMODAL_CLUSTER_TOKEN")):
+    if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
         dev_note = f"\n   [Local Dev Mode] Ephemeral loopback credentials stored in: {DEV_SECRETS_FILE}"
     banner = f"""
     ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ Fereld Control Plane v1.6.0 - Online & Ready              ║
+    ║       ⚡ Fereld Control Plane v1.7.0 - Online & Ready              ║
     ║                                                                    ║
     ║   • Web Dashboard:    http://{HOST}:{PORT}/dashboard
     ║   • API Documentation: http://{HOST}:{PORT}/docs
@@ -50,7 +50,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Fereld Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.6.0",
+    version="1.7.0",
     lifespan=lifespan,
 )
 
@@ -65,7 +65,7 @@ class CustomDomainMiddleware:
             headers = dict(scope.get("headers") or [])
             host_raw = headers.get(b"host", b"").decode("latin1")
             host_header = host_raw.split(":")[0].lower().strip()
-            if host_header and host_header not in ("localhost", "127.0.0.1", "0.0.0.0") and not host_header.startswith("openmodal"):
+            if host_header and host_header not in ("localhost", "127.0.0.1", "0.0.0.0") and not host_header.startswith("fereld"):
                 dom = Database.get_custom_domain(host_header)
                 if dom:
                     req_path = scope.get("path", "/")
@@ -84,10 +84,10 @@ class CustomDomainMiddleware:
 app.add_middleware(CustomDomainMiddleware)
 
 _RATE_LIMITER = SlidingWindowRateLimiter(
-    max_requests=int(os.getenv("OPENMODAL_RATE_LIMIT_RPM", "600")),
+    max_requests=int(os.getenv("FERELD_RATE_LIMIT_RPM", "600")),
     window_seconds=60.0,
 )
-_MAX_REQUEST_BYTES = int(os.getenv("OPENMODAL_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+_MAX_REQUEST_BYTES = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
 
 
 @app.middleware("http")
@@ -112,7 +112,7 @@ async def security_limits_middleware(request: Request, call_next):
     return response
 
 # Enable CORS for dashboard and configured external origins
-_cors_origins_env = os.getenv("OPENMODAL_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
+_cors_origins_env = os.getenv("FERELD_CORS_ORIGINS", "http://localhost:8080,http://127.0.0.1:8080")
 _cors_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,

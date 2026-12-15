@@ -24,7 +24,7 @@ from control_plane.observability import export_otlp_span, send_alertmanager_aler
 class Phase291314GateTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self._prev_db_url = os.environ.pop("OPENMODAL_DATABASE_URL", None)
+        self._prev_db_url = os.environ.pop("FERELD_DATABASE_URL", None)
         self._prev_db_path = config.DB_PATH
         config.DB_PATH = Path(self._tmp.name) / "test_gates.db"
         init_db()
@@ -32,7 +32,7 @@ class Phase291314GateTests(unittest.TestCase):
     def tearDown(self):
         config.DB_PATH = self._prev_db_path
         if self._prev_db_url is not None:
-            os.environ["OPENMODAL_DATABASE_URL"] = self._prev_db_url
+            os.environ["FERELD_DATABASE_URL"] = self._prev_db_url
         self._tmp.cleanup()
 
     def test_persistent_dag_workflow_execution_and_restart_recovery(self):
@@ -356,7 +356,7 @@ class Phase291314GateTests(unittest.TestCase):
                 ],
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
-            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+            patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}),
         ):
             rb_res = asyncio.run(
                 hosting_routes.rollback_app(
@@ -391,7 +391,7 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertEqual(len(triggered), 1)
         self.assertIsNone(DurableScheduler.claim_next_task_for_worker("w-compute"))
 
-        # Exercise OCI digest resolution & OPENMODAL_HOSTING_RUNTIME=docker paths via mocked docker binary
+        # Exercise OCI digest resolution & FERELD_HOSTING_RUNTIME=docker paths via mocked docker binary
         # Gateway config switch writes complete multi-app Caddyfile atomically & rolls back on reload failure
         gw_cfg_path = Path(self._tmp.name) / "Caddyfile"
         routes_json_path = Path(f"{gw_cfg_path}.routes.json")
@@ -416,7 +416,7 @@ class Phase291314GateTests(unittest.TestCase):
                 ],
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
-            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path)}),
+            patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker", "FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path)}),
         ):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
             self.assertEqual(docker_dep["image_digest"], "sha256:realoci123")
@@ -435,7 +435,7 @@ class Phase291314GateTests(unittest.TestCase):
         prev_gw = gw_cfg_path.read_text()
         with (
             patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="caddy reload failed")),
-            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": "caddy reload"}),
+            patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": "caddy reload"}),
         ):
             with self.assertRaises(RuntimeError):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49999)
@@ -443,7 +443,7 @@ class Phase291314GateTests(unittest.TestCase):
 
         with (
             patch("control_plane.hosting.subprocess.run", side_effect=subprocess.TimeoutExpired("caddy", 15)),
-            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": "caddy reload"}),
+            patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": "caddy reload"}),
         ):
             with self.assertRaises(RuntimeError):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49998)
@@ -452,20 +452,20 @@ class Phase291314GateTests(unittest.TestCase):
         with (
             patch("control_plane.hosting.shutil.which", return_value="/usr/bin/caddy"),
             patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="invalid caddyfile")),
-            patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": ""}),
+            patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": ""}),
         ):
             with self.assertRaises(RuntimeError):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49997)
         self.assertEqual(gw_cfg_path.read_text(), prev_gw)
 
-        with patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": "", "OPENMODAL_GATEWAY_REQUIRE": "1"}):
+        with patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": "", "FERELD_GATEWAY_REQUIRE": "1"}):
             with self.assertRaises(RuntimeError):
                 HostingPlatform._switch_gateway_traffic(app, "cand", 49996)
 
         # Concurrent gateway updates from two different apps preserve both routes under distributed lock
         import concurrent.futures
         app2 = HostingPlatform.create_app("org-audit", prj["project_id"], prj["default_env_id"], "web-api-2")
-        with patch.dict(os.environ, {"OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "OPENMODAL_GATEWAY_RELOAD_CMD": ""}):
+        with patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": ""}):
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
                 f1 = ex.submit(HostingPlatform._switch_gateway_traffic, app, "cand-1", 49101)
                 f2 = ex.submit(HostingPlatform._switch_gateway_traffic, app2, "cand-2", 49102)
@@ -509,12 +509,12 @@ class Phase291314GateTests(unittest.TestCase):
             patch(
                 "control_plane.hosting.subprocess.run",
                 side_effect=[
-                    MagicMock(returncode=0, stdout=f"openmodal-app-{app['app_id']}-old\nopenmodal-app-{app['app_id']}-new\n", stderr=""),
+                    MagicMock(returncode=0, stdout=f"fereld-app-{app['app_id']}-old\nfereld-app-{app['app_id']}-new\n", stderr=""),
                     MagicMock(returncode=0, stdout="", stderr=""),
                 ],
             ),
         ):
-            HostingPlatform._retire_other_app_containers(app["app_id"], f"openmodal-app-{app['app_id']}-new")
+            HostingPlatform._retire_other_app_containers(app["app_id"], f"fereld-app-{app['app_id']}-new")
 
         # Exercise postgres/mysql/mongodb/minio managed service credential wiring
         for tpl_name in ("postgres", "mysql", "mongodb", "minio"):
@@ -527,7 +527,7 @@ class Phase291314GateTests(unittest.TestCase):
         repo_dir = Path(self._tmp.name) / "git_src"
         repo_dir.mkdir()
         subprocess.run(["git", "init", "-b", "main", str(repo_dir)], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "ci@openmodal.local"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "ci@fereld.local"], check=True)
         subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "CI"], check=True)
         (repo_dir / "Dockerfile").write_text("FROM scratch\n")
         subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True)
@@ -547,7 +547,7 @@ class Phase291314GateTests(unittest.TestCase):
             wh_dep = HostingPlatform.execute_webhook_deploy_task(
                 {"app_id": app_git["app_id"], "commit_sha": sha1, "branch": "main"},
                 "org-audit",
-                deploy_runner=lambda ctx: ctx["image_tag"] == f"openmodal/git-exact:{sha1[:12]}",
+                deploy_runner=lambda ctx: ctx["image_tag"] == f"fereld/git-exact:{sha1[:12]}",
             )
             self.assertEqual(wh_dep["status"], "ACTIVE")
 
@@ -797,7 +797,7 @@ class Phase291314GateTests(unittest.TestCase):
 
             with (
                 patch("control_plane.scheduler.asyncio.sleep", side_effect=_stop_after_sleep),
-                patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_BACKUP_DIR": ""}),
+                patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker", "FERELD_BACKUP_DIR": ""}),
                 patch("control_plane.hosting.HostingPlatform.process_pending_webhook_deployments", return_value=0) as wh_mock,
             ):
                 await sched._loop()
@@ -836,26 +836,26 @@ class Phase291314GateTests(unittest.TestCase):
         import urllib.request
         import uuid
         import socket
-        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER", "").strip() == "1"
+        require_live = os.getenv("FERELD_REQUIRE_LIVE_DOCKER", "").strip() == "1"
         if not shutil.which("docker"):
             if require_live:
-                self.fail("docker CLI required when OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("docker CLI required when FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("docker CLI not installed")
         info = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=10)
         if info.returncode != 0:
             if require_live:
-                self.fail(f"Docker daemon required when OPENMODAL_REQUIRE_LIVE_DOCKER=1: {info.stderr}")
+                self.fail(f"Docker daemon required when FERELD_REQUIRE_LIVE_DOCKER=1: {info.stderr}")
             self.skipTest("Docker daemon not running")
         has_base = subprocess.run(["docker", "image", "inspect", "python:3.10-slim"], capture_output=True, timeout=10)
         if has_base.returncode != 0:
             if require_live:
-                self.fail("python:3.10-slim base image required when OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("python:3.10-slim base image required when FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("python:3.10-slim base image not cached locally")
 
         from control_plane.hosting import HostingPlatform
 
-        tag_v1 = f"openmodal-live-test:{uuid.uuid4().hex[:8]}-v1"
-        tag_v2 = f"openmodal-live-test:{uuid.uuid4().hex[:8]}-v2"
+        tag_v1 = f"fereld-live-test:{uuid.uuid4().hex[:8]}-v1"
+        tag_v2 = f"fereld-live-test:{uuid.uuid4().hex[:8]}-v2"
         build_dir = Path(self._tmp.name) / "live_docker_app"
         build_dir.mkdir()
         (build_dir / "Dockerfile").write_text(
@@ -875,7 +875,7 @@ class Phase291314GateTests(unittest.TestCase):
             "live-http",
             port=8080,
             healthcheck_path="/",
-            custom_domain="live-http.openmodal.local",
+            custom_domain="live-http.fereld.local",
         )
         gw_cfg = Path(self._tmp.name) / "live_Caddyfile"
         proxy_cfg = Path(self._tmp.name) / "proxy_Caddyfile"
@@ -889,7 +889,7 @@ class Phase291314GateTests(unittest.TestCase):
                 _s.bind(("127.0.0.1", 0))
                 caddy_listen = _s.getsockname()[1]
         proxy_cfg.write_text(f":{caddy_listen} {{\n  respond \"booting\" 503\n}}\n")
-        caddy_name = f"openmodal-live-caddy-{uuid.uuid4().hex[:8]}"
+        caddy_name = f"fereld-live-caddy-{uuid.uuid4().hex[:8]}"
         has_caddy_img = subprocess.run(["docker", "image", "inspect", "caddy:2-alpine"], capture_output=True, timeout=10).returncode == 0
         caddy_port = None
         if has_caddy_img:
@@ -914,7 +914,7 @@ class Phase291314GateTests(unittest.TestCase):
         def _sync_and_verify_caddy(expected_file: str) -> None:
             if not caddy_port:
                 return
-            rendered = gw_cfg.read_text().replace("live-http.openmodal.local", f"http://live-http.openmodal.local:{caddy_listen}")
+            rendered = gw_cfg.read_text().replace("live-http.fereld.local", f"http://live-http.fereld.local:{caddy_listen}")
             if not linux_host_net:
                 rendered = rendered.replace("127.0.0.1:", "host.docker.internal:")
             proxy_cfg.write_text(rendered)
@@ -923,7 +923,7 @@ class Phase291314GateTests(unittest.TestCase):
                 try:
                     req = urllib.request.Request(
                         f"http://127.0.0.1:{caddy_port}/{expected_file}",
-                        headers={"Host": "live-http.openmodal.local"},
+                        headers={"Host": "live-http.fereld.local"},
                     )
                     with urllib.request.urlopen(req, timeout=3) as resp:
                         if resp.status == 200:
@@ -937,13 +937,13 @@ class Phase291314GateTests(unittest.TestCase):
         try:
             with patch.dict(
                 os.environ,
-                {"OPENMODAL_HOSTING_RUNTIME": "docker", "OPENMODAL_GATEWAY_CONFIG_PATH": str(gw_cfg)},
+                {"FERELD_HOSTING_RUNTIME": "docker", "FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg)},
             ):
                 d1 = HostingPlatform.deploy_app(app["app_id"], "org-live-dkr", "sha-live-1", tag_v1)
                 self.assertEqual(d1["status"], "ACTIVE")
                 self.assertTrue(d1["image_digest"].startswith("sha256:"))
                 cfg1 = gw_cfg.read_text()
-                self.assertIn("live-http.openmodal.local", cfg1)
+                self.assertIn("live-http.fereld.local", cfg1)
                 m1 = re.search(r"reverse_proxy\s+(127\.0\.0\.1:\d+)", cfg1)
                 self.assertIsNotNone(m1)
                 with urllib.request.urlopen(f"http://{m1.group(1)}/", timeout=5) as resp1:
@@ -981,7 +981,7 @@ class Phase291314GateTests(unittest.TestCase):
             # Cleanup live containers and test images
             ps = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True)
             for cname in (ps.stdout or "").splitlines():
-                if cname.strip().startswith(f"openmodal-app-{app['app_id']}-"):
+                if cname.strip().startswith(f"fereld-app-{app['app_id']}-"):
                     subprocess.run(["docker", "rm", "-f", cname.strip()], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", tag_v1, tag_v2], capture_output=True)
 
@@ -1003,25 +1003,25 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.database import get_db
         from control_plane.security import decrypt_secret_payload
 
-        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        require_live = os.getenv("FERELD_REQUIRE_LIVE_DOCKER") == "1"
         if not shutil.which("docker"):
             if require_live:
-                self.fail("Docker CLI missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("Docker CLI missing while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("Docker CLI not installed")
         if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
             if require_live:
-                self.fail("Docker daemon unreachable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("Docker daemon unreachable while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("Docker daemon unreachable")
         if subprocess.run(["docker", "image", "inspect", "redis:7-alpine"], capture_output=True).returncode != 0:
             pull = subprocess.run(["docker", "pull", "redis:7-alpine"], capture_output=True, text=True, timeout=60)
             if pull.returncode != 0:
                 if require_live:
-                    self.fail(f"redis:7-alpine unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1: {pull.stderr}")
+                    self.fail(f"redis:7-alpine unavailable while FERELD_REQUIRE_LIVE_DOCKER=1: {pull.stderr}")
                 self.skipTest("redis:7-alpine image not cached and could not be pulled")
 
         sid = None
         try:
-            with patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}):
+            with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}):
                 svc = HostingPlatform.provision_managed_service(
                     "org-live-svc",
                     "proj-svc",
@@ -1046,7 +1046,7 @@ class Phase291314GateTests(unittest.TestCase):
             self.assertTrue(password)
 
             port_out = subprocess.run(
-                ["docker", "port", f"openmodal-svc-{sid}", "6379/tcp"],
+                ["docker", "port", f"fereld-svc-{sid}", "6379/tcp"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1063,11 +1063,11 @@ class Phase291314GateTests(unittest.TestCase):
                         if not auth_resp.startswith("+OK"):
                             time.sleep(0.2)
                             continue
-                        sock.sendall(b"SET openmodal:e2e verified\r\n")
+                        sock.sendall(b"SET fereld:e2e verified\r\n")
                         set_resp = sock.recv(1024).decode("utf-8", errors="replace")
                         self.assertTrue(set_resp.startswith("+OK"), f"Unexpected SET reply: {set_resp!r}")
 
-                        sock.sendall(b"GET openmodal:e2e\r\n")
+                        sock.sendall(b"GET fereld:e2e\r\n")
                         get_resp = sock.recv(1024).decode("utf-8", errors="replace")
                         self.assertIn("verified", get_resp)
 
@@ -1081,18 +1081,18 @@ class Phase291314GateTests(unittest.TestCase):
                 self.fail(f"Unexpected AUTH reply from Redis: {auth_resp!r}")
 
             # Verify persistent volume survives container replacement
-            subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True, check=True, timeout=10)
+            subprocess.run(["docker", "rm", "-f", f"fereld-svc-{sid}"], capture_output=True, check=True, timeout=10)
             subprocess.run(
                 [
                     "docker",
                     "run",
                     "-d",
                     "--name",
-                    f"openmodal-svc-{sid}",
+                    f"fereld-svc-{sid}",
                     "-p",
                     "127.0.0.1::6379",
                     "-v",
-                    f"openmodal-svc-{sid}-data:/data",
+                    f"fereld-svc-{sid}-data:/data",
                     "redis:7-alpine",
                     "redis-server",
                     "--requirepass",
@@ -1103,7 +1103,7 @@ class Phase291314GateTests(unittest.TestCase):
                 timeout=15,
             )
             port_out2 = subprocess.run(
-                ["docker", "port", f"openmodal-svc-{sid}", "6379/tcp"],
+                ["docker", "port", f"fereld-svc-{sid}", "6379/tcp"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1117,7 +1117,7 @@ class Phase291314GateTests(unittest.TestCase):
                         if not sock2.recv(1024).decode("utf-8", errors="replace").startswith("+OK"):
                             time.sleep(0.2)
                             continue
-                        sock2.sendall(b"GET openmodal:e2e\r\n")
+                        sock2.sendall(b"GET fereld:e2e\r\n")
                         get_resp2 = sock2.recv(1024).decode("utf-8", errors="replace")
                         self.assertIn("verified", get_resp2)
                         break
@@ -1127,8 +1127,8 @@ class Phase291314GateTests(unittest.TestCase):
                 self.fail("Managed Redis volume did not persist across container replacement")
         finally:
             if sid:
-                subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
-                subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
+                subprocess.run(["docker", "rm", "-f", f"fereld-svc-{sid}"], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"fereld-svc-{sid}-data"], capture_output=True)
 
     def test_inference_forwarding_and_private_git_repo_auth(self):
         import json
@@ -1191,7 +1191,7 @@ class Phase291314GateTests(unittest.TestCase):
         try:
             with patch.dict(
                 os.environ,
-                {"OPENMODAL_VLLM_URL": f"http://127.0.0.1:{port}/v1", "OPENMODAL_VLLM_API_KEY": "sk-vllm-secret"},
+                {"FERELD_VLLM_URL": f"http://127.0.0.1:{port}/v1", "FERELD_VLLM_API_KEY": "sk-vllm-secret"},
             ):
                 out = InferenceEngineAdapter.forward_chat_completion(
                     org_id="org-inf",
@@ -1247,7 +1247,7 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("[REDACTED]", str(ctx.exception))
         self.assertFalse(any("glpat_super_secret_tok" in str(arg) for arg in seen_cmds[0]))
         self.assertTrue(seen_envs[0].get("GIT_ASKPASS"))
-        self.assertEqual(seen_envs[0].get("OPENMODAL_GIT_ASKPASS_TOKEN"), "glpat_super_secret_tok")
+        self.assertEqual(seen_envs[0].get("FERELD_GIT_ASKPASS_TOKEN"), "glpat_super_secret_tok")
         self.assertFalse(os.path.exists(seen_envs[0]["GIT_ASKPASS"]))
 
     def test_gateway_traffic_probe_failure_rolls_back_and_preserves_old_container(self):
@@ -1275,14 +1275,14 @@ class Phase291314GateTests(unittest.TestCase):
                     f.write("# previous-caddyfile\n")
                 proj = HostingPlatform.create_project("org-gw-probe", "p-gw")
                 env = HostingPlatform.create_environment("org-gw-probe", proj["project_id"], "prod")
-                app = HostingPlatform.create_app("org-gw-probe", proj["project_id"], env["env_id"], "gw-app", custom_domain="probe.openmodal.local")
+                app = HostingPlatform.create_app("org-gw-probe", proj["project_id"], env["env_id"], "gw-app", custom_domain="probe.fereld.local")
 
                 with patch.dict(
                     os.environ,
                     {
-                        "OPENMODAL_HOSTING_RUNTIME": "docker",
-                        "OPENMODAL_GATEWAY_CONFIG_PATH": cfg_path,
-                        "OPENMODAL_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
+                        "FERELD_HOSTING_RUNTIME": "docker",
+                        "FERELD_GATEWAY_CONFIG_PATH": cfg_path,
+                        "FERELD_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
                     },
                 ), patch.object(
                     HostingPlatform, "_run_docker_container", return_value={"ok": True, "host_port": 18080}
@@ -1347,17 +1347,17 @@ class Phase291314GateTests(unittest.TestCase):
         ), patch("subprocess.run", side_effect=_fake_run):
             # Must fail closed by default when no --internal egress network + proxy is configured
             with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("OPENMODAL_BROWSER_EGRESS_NETWORK", None)
-                os.environ.pop("OPENMODAL_BROWSER_EGRESS_PROXY", None)
-                os.environ.pop("OPENMODAL_ALLOW_UNFILTERED_SANDBOX_EGRESS", None)
+                os.environ.pop("FERELD_BROWSER_EGRESS_NETWORK", None)
+                os.environ.pop("FERELD_BROWSER_EGRESS_PROXY", None)
+                os.environ.pop("FERELD_ALLOW_UNFILTERED_SANDBOX_EGRESS", None)
                 with self.assertRaisesRegex(RuntimeError, "genuine network-level egress policy required"):
                     BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
             # With --internal network + filtering proxy configured, passes --network=<egress_net> + proxy env
             with patch.dict(
                 os.environ,
                 {
-                    "OPENMODAL_BROWSER_EGRESS_NETWORK": "openmodal-egress",
-                    "OPENMODAL_BROWSER_EGRESS_PROXY": "http://10.89.0.2:3128",
+                    "FERELD_BROWSER_EGRESS_NETWORK": "fereld-egress",
+                    "FERELD_BROWSER_EGRESS_PROXY": "http://10.89.0.2:3128",
                 },
             ):
                 res = BrowserSandboxRunner.execute_session(
@@ -1377,7 +1377,7 @@ class Phase291314GateTests(unittest.TestCase):
         self.assertIn("--security-opt=no-new-privileges:true", run_cmd)
         self.assertIn("--read-only", run_cmd)
         self.assertIn("--user=65534:65534", run_cmd)
-        self.assertIn("--network=openmodal-egress", run_cmd)
+        self.assertIn("--network=fereld-egress", run_cmd)
         self.assertIn("HTTP_PROXY=http://10.89.0.2:3128", run_cmd)
 
         # 3b. Verify network_mode='none' passes --network=none
@@ -1525,20 +1525,20 @@ class Phase291314GateTests(unittest.TestCase):
         import uuid
 
         pg_url = (
-            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
-            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
-            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
-            or os.getenv("OPENMODAL_DATABASE_URL")
+            os.getenv("FERELD_TEST_POSTGRES_URL")
+            or os.getenv("FERELD_POSTGRES_TEST_URL")
+            or os.getenv("FERELD_TEST_DATABASE_URL")
+            or os.getenv("FERELD_DATABASE_URL")
             or ""
         ).strip()
         if not pg_url.startswith("postgres"):
-            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
-                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            if os.getenv("FERELD_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while FERELD_REQUIRE_POSTGRES=1")
             self.skipTest("PostgreSQL URL not configured for multi-process control-plane failover test")
-        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        require_live = os.getenv("FERELD_REQUIRE_LIVE_DOCKER") == "1"
         if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
             if require_live:
-                self.fail("Docker daemon unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("Docker daemon unavailable while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("Docker daemon unavailable")
         def _free_port() -> int:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -1552,14 +1552,14 @@ class Phase291314GateTests(unittest.TestCase):
         repo_root = str(Path(__file__).resolve().parent.parent)
         runtime_python = sys.executable
         if subprocess.run(
-            [runtime_python, "-c", "import uvicorn, websockets, docker, openmodal"],
+            [runtime_python, "-c", "import uvicorn, websockets, docker, fereld"],
             cwd=repo_root,
             env={**os.environ, "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}"},
             capture_output=True,
         ).returncode != 0:
             venv_py = os.path.join(repo_root, ".venv", "bin", "python")
             if os.path.exists(venv_py) and subprocess.run(
-                [venv_py, "-c", "import uvicorn, websockets, docker, openmodal"],
+                [venv_py, "-c", "import uvicorn, websockets, docker, fereld"],
                 cwd=repo_root,
                 env={**os.environ, "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}"},
                 capture_output=True,
@@ -1567,8 +1567,8 @@ class Phase291314GateTests(unittest.TestCase):
                 runtime_python = venv_py
             else:
                 if require_live:
-                    self.fail("uvicorn/websockets/docker/openmodal unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
-                self.skipTest("uvicorn/websockets/docker/openmodal not installed in active Python or .venv")
+                    self.fail("uvicorn/websockets/docker/fereld unavailable while FERELD_REQUIRE_LIVE_DOCKER=1")
+                self.skipTest("uvicorn/websockets/docker/fereld not installed in active Python or .venv")
 
         # Cloudpickle payloads must be produced and executed with the same Python minor version.
         smoke_image = subprocess.check_output(
@@ -1577,16 +1577,16 @@ class Phase291314GateTests(unittest.TestCase):
         ).strip()
         if subprocess.run(["docker", "image", "inspect", smoke_image], capture_output=True).returncode != 0:
             if require_live:
-                self.fail(f"{smoke_image} missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail(f"{smoke_image} missing while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest(f"{smoke_image} not cached locally")
 
         base_env = {
             **os.environ,
             "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}",
-            "OPENMODAL_DATABASE_URL": pg_url,
-            "OPENMODAL_API_KEY": api_key,
-            "OPENMODAL_CLUSTER_TOKEN": cluster_token,
-            "OPENMODAL_HOST": "127.0.0.1",
+            "FERELD_DATABASE_URL": pg_url,
+            "FERELD_API_KEY": api_key,
+            "FERELD_CLUSTER_TOKEN": cluster_token,
+            "FERELD_HOST": "127.0.0.1",
             "no_proxy": "127.0.0.1,localhost",
             "NO_PROXY": "127.0.0.1,localhost",
         }
@@ -1640,8 +1640,8 @@ class Phase291314GateTests(unittest.TestCase):
 
         def _run_sdk_task(port: int, region: str, value: int) -> dict:
             code = (
-                "import os, openmodal\n"
-                "app = openmodal.App('mp-failover-e2e')\n"
+                "import os, fereld\n"
+                "app = fereld.App('mp-failover-e2e')\n"
                 f"@app.function(image='{smoke_image}', region='{region}', timeout=45)\n"
                 "def square(v):\n"
                 "    return {'answer': v * v, 'docker': os.path.exists('/.dockerenv')}\n"
@@ -1649,7 +1649,7 @@ class Phase291314GateTests(unittest.TestCase):
                 f"assert res == {{'answer': {value * value}, 'docker': True}}, res\n"
                 "print(res['answer'])\n"
             )
-            env = {**base_env, "OPENMODAL_CONTROL_PLANE_URL": f"http://127.0.0.1:{port}"}
+            env = {**base_env, "FERELD_CONTROL_PLANE_URL": f"http://127.0.0.1:{port}"}
             out = subprocess.run(
                 [runtime_python, "-c", code],
                 cwd=repo_root,
@@ -1665,7 +1665,7 @@ class Phase291314GateTests(unittest.TestCase):
             cp1 = subprocess.Popen(
                 [runtime_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p1)],
                 cwd=repo_root,
-                env={**base_env, "OPENMODAL_PORT": str(p1)},
+                env={**base_env, "FERELD_PORT": str(p1)},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1695,7 +1695,7 @@ class Phase291314GateTests(unittest.TestCase):
             cp2 = subprocess.Popen(
                 [runtime_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(p2)],
                 cwd=repo_root,
-                env={**base_env, "OPENMODAL_PORT": str(p2)},
+                env={**base_env, "FERELD_PORT": str(p2)},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1767,12 +1767,12 @@ class Phase291314GateTests(unittest.TestCase):
             env = {
                 **os.environ,
                 "PYTHONPATH": f"{repo_root}{os.pathsep}{os.path.join(repo_root, 'sdk')}",
-                "OPENMODAL_DB_PATH": db_path,
-                "OPENMODAL_DATABASE_URL": "",
-                "OPENMODAL_API_KEY": f"om_root_{uuid.uuid4().hex}",
-                "OPENMODAL_CLUSTER_TOKEN": f"om_cluster_{uuid.uuid4().hex}",
-                "OPENMODAL_HOST": "127.0.0.1",
-                "OPENMODAL_PORT": str(port),
+                "FERELD_DB_PATH": db_path,
+                "FERELD_DATABASE_URL": "",
+                "FERELD_API_KEY": f"om_root_{uuid.uuid4().hex}",
+                "FERELD_CLUSTER_TOKEN": f"om_cluster_{uuid.uuid4().hex}",
+                "FERELD_HOST": "127.0.0.1",
+                "FERELD_PORT": str(port),
                 "no_proxy": "127.0.0.1,localhost",
                 "NO_PROXY": "127.0.0.1,localhost",
             }
@@ -1844,7 +1844,7 @@ class Phase291314GateTests(unittest.TestCase):
                 # 4. Only root can mint tokens for shared workers.
                 endpoint = "/v1/security/workers/enroll-token"
                 self.assertEqual(_req("POST", endpoint, admin_a_tok, {"max_uses": 1})[0], 403)
-                self.assertEqual(_req("POST", endpoint, env["OPENMODAL_API_KEY"], {"max_uses": 1})[0], 200)
+                self.assertEqual(_req("POST", endpoint, env["FERELD_API_KEY"], {"max_uses": 1})[0], 200)
                 st_ver, ver_body = _req("GET", "/v1/security/audit-logs/verify", admin_a_tok)
                 self.assertEqual(st_ver, 200)
                 self.assertTrue(ver_body["valid"])
@@ -1866,14 +1866,14 @@ class Phase291314GateTests(unittest.TestCase):
         from urllib.parse import urlparse, urlunparse
 
         pg_url = (
-            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
-            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
-            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
+            os.getenv("FERELD_TEST_POSTGRES_URL")
+            or os.getenv("FERELD_POSTGRES_TEST_URL")
+            or os.getenv("FERELD_TEST_DATABASE_URL")
             or ""
         ).strip()
         if not pg_url.startswith("postgres"):
-            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
-                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            if os.getenv("FERELD_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while FERELD_REQUIRE_POSTGRES=1")
             self.skipTest("PostgreSQL URL not configured")
         if not shutil.which("pg_dump") or not shutil.which("psql"):
             self.skipTest("pg_dump / psql CLI not installed")
@@ -1881,7 +1881,7 @@ class Phase291314GateTests(unittest.TestCase):
         import psycopg
         parsed = urlparse(pg_url)
         admin_url = urlunparse(parsed._replace(path="/postgres"))
-        dr_db = f"openmodal_dr_{uuid.uuid4().hex[:10]}"
+        dr_db = f"fereld_dr_{uuid.uuid4().hex[:10]}"
         dr_url = urlunparse(parsed._replace(path=f"/{dr_db}"))
 
         with psycopg.connect(admin_url, autocommit=True) as conn:
@@ -1934,13 +1934,13 @@ class Phase291314GateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             InferenceEngineAdapter.resolve_endpoint("unknown-engine")
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("OPENMODAL_VLLM_URL", None)
+            os.environ.pop("FERELD_VLLM_URL", None)
             with self.assertRaises(RuntimeError):
                 InferenceEngineAdapter.resolve_endpoint("vllm")
-        with patch.dict(os.environ, {"OPENMODAL_VLLM_URL": "http://127.0.0.1:8001/v1"}):
+        with patch.dict(os.environ, {"FERELD_VLLM_URL": "http://127.0.0.1:8001/v1"}):
             self.assertEqual(InferenceEngineAdapter.resolve_endpoint("vllm"), "http://127.0.0.1:8001/v1")
 
-        with patch.dict(os.environ, {"OPENMODAL_TEMPORAL_ADDRESS": ""}):
+        with patch.dict(os.environ, {"FERELD_TEMPORAL_ADDRESS": ""}):
             with self.assertRaisesRegex(RuntimeError, "Temporal service address"):
                 asyncio.run(TemporalWorkflowAdapter.execute_workflow(
                     org_id="org-tmp", workflow_name="wf-fail-closed", steps=[{"action": "sleep", "seconds": 1}],
@@ -1968,9 +1968,9 @@ class Phase291314GateTests(unittest.TestCase):
         async def qualify():
             async with await WorkflowEnvironment.start_local() as environment:
                 settings = {
-                    "OPENMODAL_TEMPORAL_ADDRESS": environment.client.service_client.config.target_host,
-                    "OPENMODAL_TEMPORAL_NAMESPACE": environment.client.namespace,
-                    "OPENMODAL_TEMPORAL_TASK_QUEUE": "openmodal-qualification-timers",
+                    "FERELD_TEMPORAL_ADDRESS": environment.client.service_client.config.target_host,
+                    "FERELD_TEMPORAL_NAMESPACE": environment.client.namespace,
+                    "FERELD_TEMPORAL_TASK_QUEUE": "fereld-qualification-timers",
                 }
                 with patch.dict(os.environ, settings):
                     async with await TemporalWorkflowAdapter.create_temporal_worker():
@@ -2023,18 +2023,18 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.networking import generate_traefik_dynamic_config
 
         # 1. Traefik dynamic config validation
-        traefik_cfg = generate_traefik_dynamic_config([{"domain": "tls-e2e.openmodal.local", "upstream": "127.0.0.1:8080"}])
+        traefik_cfg = generate_traefik_dynamic_config([{"domain": "tls-e2e.fereld.local", "upstream": "127.0.0.1:8080"}])
         self.assertEqual(traefik_cfg["http"]["routers"]["app-0"]["entryPoints"], ["websecure"])
         self.assertEqual(traefik_cfg["http"]["services"]["app-0"]["loadBalancer"]["servers"][0]["url"], "http://127.0.0.1:8080")
 
-        require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER") == "1"
+        require_live = os.getenv("FERELD_REQUIRE_LIVE_DOCKER") == "1"
         if not shutil.which("docker") or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
             if require_live:
-                self.fail("Docker unavailable while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("Docker unavailable while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("Docker unavailable")
         if subprocess.run(["docker", "image", "inspect", "caddy:2-alpine"], capture_output=True).returncode != 0:
             if require_live:
-                self.fail("caddy:2-alpine missing while OPENMODAL_REQUIRE_LIVE_DOCKER=1")
+                self.fail("caddy:2-alpine missing while FERELD_REQUIRE_LIVE_DOCKER=1")
             self.skipTest("caddy:2-alpine not cached")
         if not shutil.which("openssl"):
             self.skipTest("openssl CLI unavailable")
@@ -2054,7 +2054,7 @@ class Phase291314GateTests(unittest.TestCase):
         app_port = srv.server_address[1]
         t = threading.Thread(target=srv.serve_forever, daemon=True)
         t.start()
-        caddy_name = f"openmodal-tls-e2e-{uuid.uuid4().hex[:8]}"
+        caddy_name = f"fereld-tls-e2e-{uuid.uuid4().hex[:8]}"
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
                 cert_path = os.path.join(tmpdir, "cert.pem")
@@ -2075,9 +2075,9 @@ class Phase291314GateTests(unittest.TestCase):
                         "-days",
                         "1",
                         "-subj",
-                        "/CN=tls-e2e.openmodal.local",
+                        "/CN=tls-e2e.fereld.local",
                         "-addext",
-                        "subjectAltName=DNS:tls-e2e.openmodal.local,IP:127.0.0.1",
+                        "subjectAltName=DNS:tls-e2e.fereld.local,IP:127.0.0.1",
                     ],
                     check=True,
                     capture_output=True,
@@ -2127,7 +2127,7 @@ class Phase291314GateTests(unittest.TestCase):
                     try:
                         req = urllib.request.Request(
                             f"https://127.0.0.1:{tls_port}/",
-                            headers={"Host": "tls-e2e.openmodal.local"},
+                            headers={"Host": "tls-e2e.fereld.local"},
                         )
                         with opener.open(req, timeout=3) as resp:
                             self.assertEqual(resp.status, 200)
@@ -2159,12 +2159,12 @@ class Phase291314GateTests(unittest.TestCase):
             return await gitlab_webhook(req, x_gitlab_token=tok, x_gitlab_event=event, x_gitlab_event_uuid=uuid_hdr)
 
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("OPENMODAL_GITLAB_WEBHOOK_SECRET", None)
+            os.environ.pop("FERELD_GITLAB_WEBHOOK_SECRET", None)
             with self.assertRaises(HTTPException) as ctx503:
                 asyncio.run(_call_gitlab("tok", {}))
             self.assertEqual(ctx503.exception.status_code, 503)
 
-        with patch.dict(os.environ, {"OPENMODAL_GITLAB_WEBHOOK_SECRET": "gl-secret"}):
+        with patch.dict(os.environ, {"FERELD_GITLAB_WEBHOOK_SECRET": "gl-secret"}):
             with self.assertRaises(HTTPException) as ctx401:
                 asyncio.run(_call_gitlab("wrong", {}))
             self.assertEqual(ctx401.exception.status_code, 401)
@@ -2229,14 +2229,14 @@ class Phase291314GateTests(unittest.TestCase):
 
         # 2. Live PostgreSQL connection pool recovery after connection close/drop
         pg_url = (
-            os.getenv("OPENMODAL_TEST_POSTGRES_URL")
-            or os.getenv("OPENMODAL_POSTGRES_TEST_URL")
-            or os.getenv("OPENMODAL_TEST_DATABASE_URL")
+            os.getenv("FERELD_TEST_POSTGRES_URL")
+            or os.getenv("FERELD_POSTGRES_TEST_URL")
+            or os.getenv("FERELD_TEST_DATABASE_URL")
             or ""
         ).strip()
         if not pg_url.startswith("postgres"):
-            if os.getenv("OPENMODAL_REQUIRE_POSTGRES") == "1":
-                self.fail("PostgreSQL URL missing while OPENMODAL_REQUIRE_POSTGRES=1")
+            if os.getenv("FERELD_REQUIRE_POSTGRES") == "1":
+                self.fail("PostgreSQL URL missing while FERELD_REQUIRE_POSTGRES=1")
             self.skipTest("PostgreSQL URL not configured")
 
         with patch.object(config, "DATABASE_URL", pg_url):
@@ -2273,7 +2273,7 @@ class Phase291314GateTests(unittest.TestCase):
         if subprocess.run(["docker", "image", "inspect", "jaegertracing/jaeger:2.23.0"], capture_output=True).returncode != 0:
             self.skipTest("jaegertracing/jaeger:2.23.0 image not cached locally")
 
-        jname = f"openmodal-jaeger-e2e-{uuid.uuid4().hex[:8]}"
+        jname = f"fereld-jaeger-e2e-{uuid.uuid4().hex[:8]}"
         prev_np = os.environ.get("no_proxy")
         os.environ["no_proxy"] = "127.0.0.1,localhost"
         try:
@@ -2313,7 +2313,7 @@ class Phase291314GateTests(unittest.TestCase):
                     res = export_otlp_span(
                         f"http://127.0.0.1:{p_otlp}/v1/traces",
                         trace_id=trace_id,
-                        span_name="openmodal.e2e.dispatch",
+                        span_name="fereld.e2e.dispatch",
                         attributes={"org_id": "org-obs", "api_key": "om-secret-should-redact"},
                     )
                     if res.get("exported"):
@@ -2330,7 +2330,7 @@ class Phase291314GateTests(unittest.TestCase):
                         if r.status == 200:
                             data = json.loads(r.read().decode("utf-8"))
                             spans = (data.get("data") or [{}])[0].get("spans", [])
-                            if spans and spans[0].get("operationName") == "openmodal.e2e.dispatch":
+                            if spans and spans[0].get("operationName") == "fereld.e2e.dispatch":
                                 attrs = {t["key"]: t["value"] for t in spans[0].get("tags", [])}
                                 self.assertNotEqual(attrs.get("api_key"), "om-secret-should-redact")
                                 return
@@ -2359,7 +2359,7 @@ class Phase291314GateTests(unittest.TestCase):
         import psycopg
         sid = None
         try:
-            with patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}):
+            with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}):
                 svc = HostingPlatform.provision_managed_service(
                     "org-live-pg",
                     "proj-pg",
@@ -2380,7 +2380,7 @@ class Phase291314GateTests(unittest.TestCase):
                 conn.close()
             password = decrypt_secret_payload(row["connection_uri_enc"])["password"]
             port_out = subprocess.run(
-                ["docker", "port", f"openmodal-svc-{sid}", "5432/tcp"],
+                ["docker", "port", f"fereld-svc-{sid}", "5432/tcp"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -2388,22 +2388,22 @@ class Phase291314GateTests(unittest.TestCase):
             ).stdout.strip()
             host_port = int(port_out.splitlines()[0].rsplit(":", 1)[1])
 
-            dsn = f"postgresql://openmodal:{password}@127.0.0.1:{host_port}/appdb"
+            dsn = f"postgresql://fereld:{password}@127.0.0.1:{host_port}/appdb"
             for _ in range(25):
                 try:
                     with psycopg.connect(dsn, autocommit=True) as pg_conn:
                         pg_conn.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
-                        pg_conn.execute("INSERT INTO kv (k, v) VALUES ('hello', 'openmodal-pg') ON CONFLICT (k) DO NOTHING")
+                        pg_conn.execute("INSERT INTO kv (k, v) VALUES ('hello', 'fereld-pg') ON CONFLICT (k) DO NOTHING")
                         res = pg_conn.execute("SELECT v FROM kv WHERE k = 'hello'").fetchone()
-                        self.assertEqual(res[0], "openmodal-pg")
+                        self.assertEqual(res[0], "fereld-pg")
                         return
                 except Exception:
                     time.sleep(0.3)
             self.fail("Managed Postgres container did not accept authenticated psycopg connection")
         finally:
             if sid:
-                subprocess.run(["docker", "rm", "-f", f"openmodal-svc-{sid}"], capture_output=True)
-                subprocess.run(["docker", "volume", "rm", "-f", f"openmodal-svc-{sid}-data"], capture_output=True)
+                subprocess.run(["docker", "rm", "-f", f"fereld-svc-{sid}"], capture_output=True)
+                subprocess.run(["docker", "volume", "rm", "-f", f"fereld-svc-{sid}-data"], capture_output=True)
 
     def test_db_connection_context_manager_propagates_commit_failure(self):
         from unittest.mock import MagicMock
@@ -2434,7 +2434,7 @@ class Phase291314GateTests(unittest.TestCase):
                     self.end_headers()
                 else:
                     self.send_response(200)
-                    self.send_header("X-OpenModal-Deployment", "dep-stale")
+                    self.send_header("X-Fereld-Deployment", "dep-stale")
                     self.end_headers()
 
             def log_message(self, fmt, *args):
@@ -2458,8 +2458,8 @@ class Phase291314GateTests(unittest.TestCase):
                 with patch.dict(
                     os.environ,
                     {
-                        "OPENMODAL_GATEWAY_CONFIG_PATH": cfg_path,
-                        "OPENMODAL_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
+                        "FERELD_GATEWAY_CONFIG_PATH": cfg_path,
+                        "FERELD_GATEWAY_PROBE_URL": f"http://127.0.0.1:{gw_port}",
                     },
                 ):
                     with self.assertRaisesRegex(RuntimeError, "Gateway traffic probe failed"):
@@ -2480,15 +2480,15 @@ class Phase291314GateTests(unittest.TestCase):
         from control_plane.routes.hosting import DeployReq, deploy_app, list_service_templates
         from control_plane.routes.platform import ApprovalCreateReq, ApprovalResolveReq, request_approval, resolve_approval
         from control_plane.routes.security import require_role
-        from sdk.openmodal import mcp_server
+        from sdk.fereld import mcp_server
 
         init_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "openmodal-mcp")
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "fereld-mcp")
 
         tools_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
-        self.assertIn("openmodal_plan_deploy", tool_names)
-        self.assertIn("openmodal_execute_deploy", tool_names)
+        self.assertIn("fereld_plan_deploy", tool_names)
+        self.assertIn("fereld_execute_deploy", tool_names)
 
         org_id = Database.create_organization("mcp-org")["org_id"]
         member_key = Database.create_api_key("mcp-member", org_id=org_id, role="member")["token"]
@@ -2516,12 +2516,12 @@ class Phase291314GateTests(unittest.TestCase):
                     return asyncio.run(rollback_app(app_rec["app_id"], RollbackReq(**body), auth=auth))
                 raise AssertionError(f"Unexpected MCP call: {method} {path}")
             except HTTPException as exc:
-                raise RuntimeError(f"OpenModal API HTTP {exc.status_code}: {exc.detail}") from exc
+                raise RuntimeError(f"Fereld API HTTP {exc.status_code}: {exc.detail}") from exc
 
         with patch.object(mcp_server, "_api_request", side_effect=_fake_api_request):
             # 1. Live API-backed templates (zero control_plane import in mcp_server)
             tpl_resp = mcp_server.handle_jsonrpc_message(
-                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "openmodal_list_templates", "arguments": {}}}
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fereld_list_templates", "arguments": {}}}
             )
             tpls = _json.loads(tpl_resp["result"]["content"][0]["text"])["templates"]
             for expected in ("ollama", "open-webui", "vllm", "sglang", "pgvector", "valkey", "mariadb", "fastapi", "nextjs", "qdrant", "postgres", "langfuse"):
@@ -2534,7 +2534,7 @@ class Phase291314GateTests(unittest.TestCase):
                     "id": 4,
                     "method": "tools/call",
                     "params": {
-                        "name": "openmodal_plan_deploy",
+                        "name": "fereld_plan_deploy",
                         "arguments": {"app_id": app_rec["app_id"], "commit_sha": "abc123", "image_tag": "app:v1"},
                     },
                 }
@@ -2550,7 +2550,7 @@ class Phase291314GateTests(unittest.TestCase):
                     "id": 5,
                     "method": "tools/call",
                     "params": {
-                        "name": "openmodal_execute_deploy",
+                        "name": "fereld_execute_deploy",
                         "arguments": {
                             "app_id": app_rec["app_id"],
                             "commit_sha": "abc123",
@@ -2578,7 +2578,7 @@ class Phase291314GateTests(unittest.TestCase):
                     "id": 6,
                     "method": "tools/call",
                     "params": {
-                        "name": "openmodal_execute_deploy",
+                        "name": "fereld_execute_deploy",
                         "arguments": {
                             "app_id": app_rec["app_id"],
                             "commit_sha": "abc123",
@@ -2602,7 +2602,7 @@ class Phase291314GateTests(unittest.TestCase):
                         "id": 7,
                         "method": "tools/call",
                         "params": {
-                            "name": "openmodal_execute_deploy",
+                            "name": "fereld_execute_deploy",
                             "arguments": {
                                 "app_id": app_rec["app_id"],
                                 "commit_sha": "abc123",
@@ -2621,7 +2621,7 @@ class Phase291314GateTests(unittest.TestCase):
                     "id": 8,
                     "method": "tools/call",
                     "params": {
-                        "name": "openmodal_execute_deploy",
+                        "name": "fereld_execute_deploy",
                         "arguments": {
                             "app_id": app_rec["app_id"],
                             "commit_sha": "abc123",
@@ -2641,7 +2641,7 @@ class Phase291314GateTests(unittest.TestCase):
                     "id": 9,
                     "method": "tools/call",
                     "params": {
-                        "name": "openmodal_plan_rollback",
+                        "name": "fereld_plan_rollback",
                         "arguments": {"app_id": app_rec["app_id"], "target_deployment_id": "dep_prev"},
                     },
                 }
@@ -2659,7 +2659,7 @@ class Phase291314GateTests(unittest.TestCase):
                         "id": 10,
                         "method": "tools/call",
                         "params": {
-                            "name": "openmodal_execute_rollback",
+                            "name": "fereld_execute_rollback",
                             "arguments": {
                                 "app_id": app_rec["app_id"],
                                 "target_deployment_id": "dep_prev",
@@ -2672,7 +2672,7 @@ class Phase291314GateTests(unittest.TestCase):
                 self.assertEqual(_json.loads(rb_ok["result"]["content"][0]["text"])["deployment_id"], "dep_rb")
 
             diag_resp = mcp_server.handle_jsonrpc_message(
-                {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "openmodal_diagnose_app", "arguments": {"app_id": app_rec["app_id"]}}}
+                {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "fereld_diagnose_app", "arguments": {"app_id": app_rec["app_id"]}}}
             )
             diag_data = _json.loads(diag_resp["result"]["content"][0]["text"])
             self.assertEqual(diag_data["active_workers"], 2)
@@ -2692,14 +2692,14 @@ class Phase291314GateTests(unittest.TestCase):
         from scripts.setup_wizard import generate_env_file
 
         with tempfile.TemporaryDirectory() as tmp:
-            env_path = Path(tmp) / ".env.openmodal"
+            env_path = Path(tmp) / ".env.fereld"
             out = generate_env_file(env_path, host="0.0.0.0", database_url="postgresql://user:pw@db:5432/om")
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
             text = out.read_text(encoding="utf-8")
-            self.assertIn("OPENMODAL_API_KEY=om_live_", text)
-            self.assertIn("OPENMODAL_CLUSTER_TOKEN=om_cluster_", text)
-            self.assertIn("OPENMODAL_SECRET_KEY=", text)
-            self.assertIn("OPENMODAL_DATABASE_URL=postgresql://user:pw@db:5432/om", text)
+            self.assertIn("FERELD_API_KEY=om_live_", text)
+            self.assertIn("FERELD_CLUSTER_TOKEN=om_cluster_", text)
+            self.assertIn("FERELD_SECRET_KEY=", text)
+            self.assertIn("FERELD_DATABASE_URL=postgresql://user:pw@db:5432/om", text)
             with self.assertRaises(FileExistsError):
                 generate_env_file(env_path)
 
@@ -2872,14 +2872,14 @@ class Phase291314GateTests(unittest.TestCase):
             terminate_skypilot_cluster,
         )
 
-        # 1. SkyPilot fails closed without OPENMODAL_ALLOW_CLOUD_PROVISION=1
+        # 1. SkyPilot fails closed without FERELD_ALLOW_CLOUD_PROVISION=1
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("OPENMODAL_ALLOW_CLOUD_PROVISION", None)
+            os.environ.pop("FERELD_ALLOW_CLOUD_PROVISION", None)
             with self.assertRaises(PermissionError):
                 launch_skypilot_cluster(provider="aws", gpu_type="A100")
 
         # 2. Authorized mocked SkyPilot launch/status/terminate + tenant isolation
-        with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
+        with patch.dict(os.environ, {"FERELD_ALLOW_CLOUD_PROVISION": "1"}), patch(
             "shutil.which", return_value="/usr/local/bin/sky"
         ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 0, stdout="UP", stderr="")):
             launched = launch_skypilot_cluster(org_id="org-sky-a", provider="aws", gpu_type="L4")
@@ -2986,7 +2986,7 @@ class Phase291314GateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Spend cap exceeded"):
             launch_skypilot_cluster(provider="aws", gpu_type="H100", max_hourly_usd=1.0, estimated_hourly_usd=0.01)
 
-        with patch.dict(os.environ, {"OPENMODAL_ALLOW_CLOUD_PROVISION": "1"}), patch(
+        with patch.dict(os.environ, {"FERELD_ALLOW_CLOUD_PROVISION": "1"}), patch(
             "shutil.which", return_value="/usr/local/bin/sky"
         ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 1, stdout="", stderr="boom")):
             with self.assertRaises(RuntimeError):

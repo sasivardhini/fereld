@@ -1,88 +1,23 @@
+"""Old name of the ``fereld`` package.
+
+``import openmodal`` and ``from openmodal.function import ...`` keep working and
+give you the same modules as ``fereld``. New code should import ``fereld``.
 """
-OpenModal - Open-source serverless Python compute platform.
-"""
+import importlib
+import pkgutil
+import sys
+import warnings
 
-from typing import Callable, Optional, Union
-from .app import App
-from .function import RemoteFunction, FunctionCall, gather
-from .image import Image
-from .volume import Volume
-from .secret import Secret
-from .mount import Mount
-from .retries import Retries
-from .dict import Dict
-from .queue import Queue
-from .cron import Cron, Period
-from .cls import enter, exit, method
-from .workflow import Workflow, StepNode, WorkflowFunction
-from .object_store import ObjectRef, put, get, free
-from .artifact import Artifact
-from .snapshot import Snapshot
-from .config import config
-from .sandbox import Sandbox
+import fereld
 
-def asgi_app(label_or_fn: Optional[Union[Callable, str]] = None):
-    """
-    Decorator to designate a function as returning an ASGI app (FastAPI, Starlette, etc.)
-    Usage:
-        @app.function(...)
-        @openmodal.asgi_app()
-        def my_app():
-            return fastapi_app
-    """
-    def decorator(fn: Callable):
-        fn.__openmodal_asgi__ = True
-        return fn
+warnings.warn(
+    "The 'openmodal' package was renamed to 'fereld'; use 'import fereld' instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
-    if callable(label_or_fn):
-        fn = label_or_fn
-        fn.__openmodal_asgi__ = True
-        return fn
-    return decorator
+for _info in pkgutil.iter_modules(fereld.__path__):
+    if not _info.name.startswith("_"):
+        sys.modules[f"{__name__}.{_info.name}"] = importlib.import_module(f"fereld.{_info.name}")
 
-def forward(port: int):
-    """
-    Decorator to expose/forward a container port to localhost.
-    Usage:
-        @app.function()
-        @openmodal.forward(8000)
-        def run_server():
-            ...
-    """
-    def decorator(fn: Callable):
-        fn.__openmodal_port__ = port
-        return fn
-    return decorator
-
-__version__ = "1.6.0"
-__all__ = [
-    "App",
-    "RemoteFunction",
-    "FunctionCall",
-    "gather",
-    "asgi_app",
-    "forward",
-    "Image",
-    "Volume",
-    "Secret",
-    "Mount",
-    "Retries",
-    "Dict",
-    "Queue",
-    "Cron",
-    "Period",
-    "Workflow",
-    "StepNode",
-    "WorkflowFunction",
-    "ObjectRef",
-    "put",
-    "get",
-    "free",
-    "Artifact",
-    "Snapshot",
-    "Sandbox",
-    "enter",
-    "exit",
-    "method",
-    "config",
-]
+sys.modules[__name__] = fereld

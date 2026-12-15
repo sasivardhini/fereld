@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agent.worker import OpenModalWorker, detect_hardware
+from agent.worker import FereldWorker, detect_hardware
 from control_plane import config
 from control_plane.database import init_db
 from control_plane.durable_scheduler import DurableScheduler
@@ -76,13 +76,13 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
 
     def test_worker_binds_allocated_gpu_uuids_not_all_gpus(self):
         specs = {"gpus": [{"uuid": "GPU-UUID-0", "name": "NVIDIA RTX 4090", "memory_mb": "24576"}]}
-        reqs = OpenModalWorker._build_gpu_device_requests(True, specs, allocated_gpu_uuids=["GPU-UUID-0"])
+        reqs = FereldWorker._build_gpu_device_requests(True, specs, allocated_gpu_uuids=["GPU-UUID-0"])
         self.assertEqual(len(reqs), 1)
         self.assertEqual(reqs[0].device_ids, ["GPU-UUID-0"])
         self.assertNotEqual(reqs[0].count, -1)
 
         fake_smi = subprocess.CompletedProcess(["nvidia-smi"], 0, stdout="GPU-abc-123, NVIDIA Tesla T4, 15360\n", stderr="")
-        with patch.dict(os.environ, {"OPENMODAL_GPUS": ""}, clear=False), patch("subprocess.run", return_value=fake_smi):
+        with patch.dict(os.environ, {"FERELD_GPUS": ""}, clear=False), patch("subprocess.run", return_value=fake_smi):
             hw = detect_hardware()
         self.assertEqual(hw["gpus"][0]["uuid"], "GPU-abc-123")
         self.assertEqual(hw["gpus"][0]["name"], "NVIDIA Tesla T4")

@@ -2,7 +2,7 @@ from typing import Optional
 
 class Volume:
     """
-    OpenModal Volume: Persistent storage for files, model weights, and datasets.
+    Fereld Volume: Persistent storage for files, model weights, and datasets.
     Supports local persistent caching and cross-machine S3/MinIO cloud sync.
     """
     def __init__(

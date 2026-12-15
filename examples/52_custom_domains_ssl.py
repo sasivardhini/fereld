@@ -6,10 +6,10 @@ automated ACME HTTP-01 TLS challenge validation, and Host-header SNI routing.
 import time
 import json
 import urllib.request
-import openmodal
-from openmodal.config import config
+import fereld
+from fereld.config import config
 
-app = openmodal.App(name="saas-custom-domain-app")
+app = fereld.App(name="saas-custom-domain-app")
 
 @app.web_endpoint(method="POST")
 def domain_handler(query: str = "health"):
@@ -22,7 +22,7 @@ def domain_handler(query: str = "health"):
 
 def main():
     print("=" * 70)
-    print("⚡ OpenModal Example 52: Custom Vanity Domains & Automated TLS")
+    print("⚡ Fereld Example 52: Custom Vanity Domains & Automated TLS")
     print("=" * 70)
 
     base_url = config.control_plane_url
@@ -54,7 +54,7 @@ def main():
     with urllib.request.urlopen(acme_req, timeout=10) as resp:
         acme_resp = resp.read().decode("utf-8")
         print(f"✔ ACME Challenge Response: {acme_resp}")
-        assert f"{token}.openmodal-acme-signature-tls" in acme_resp
+        assert f"{token}.fereld-acme-signature-tls" in acme_resp
 
     # 3. Test Host-Header Custom Domain Routing
     print(f"\n3. Testing HTTP routing with 'Host: {custom_domain}' header...")

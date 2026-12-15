@@ -1,9 +1,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "openmodal.fullname" . }}-control-plane
+  name: {{ include "fereld.fullname" . }}-control-plane
   labels:
-    {{- include "openmodal.labels" . | nindent 4 }}
+    {{- include "fereld.labels" . | nindent 4 }}
     app.kubernetes.io/component: control-plane
 spec:
   replicas: {{ .Values.controlPlane.replicaCount }}
@@ -13,15 +13,15 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      {{- include "openmodal.selectorLabels" . | nindent 6 }}
+      {{- include "fereld.selectorLabels" . | nindent 6 }}
       app.kubernetes.io/component: control-plane
   template:
     metadata:
       labels:
-        {{- include "openmodal.selectorLabels" . | nindent 8 }}
+        {{- include "fereld.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: control-plane
     spec:
-      serviceAccountName: {{ include "openmodal.fullname" . }}
+      serviceAccountName: {{ include "fereld.fullname" . }}
       containers:
         - name: control-plane
           image: "{{ .Values.controlPlane.image.repository }}:{{ .Values.controlPlane.image.tag }}"
@@ -32,9 +32,9 @@ spec:
               protocol: TCP
           envFrom:
             - configMapRef:
-                name: {{ include "openmodal.fullname" . }}-config
+                name: {{ include "fereld.fullname" . }}-config
             - secretRef:
-                name: {{ include "openmodal.authSecretName" . }}
+                name: {{ include "fereld.authSecretName" . }}
           readinessProbe:
             httpGet:
               path: /docs
@@ -56,7 +56,7 @@ spec:
         - name: data-volume
           {{- if .Values.controlPlane.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ include "openmodal.pvcName" . }}
+            claimName: {{ include "fereld.pvcName" . }}
           {{- else }}
           emptyDir: {}
           {{- end }}
