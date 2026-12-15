@@ -1,17 +1,20 @@
-# ⚡ OpenModal
+# ⚡ Fereld (OpenModal)
 
 **Your servers. Your GPUs. Your AI cloud.**
 
 Deploy full-stack web apps, execute Python CPU/GPU workloads, serve private LLMs, and run isolated AI agents on infrastructure you already own.
 
-> **Preview Security Notice:** OpenModal is currently a self-hosted preview for trusted teams, homelabs, and private clusters. Run trusted workloads only. Live public ACME TLS, multi-node cloud bursting, and 7-day 1,000-worker soak qualification are still in progress; see [docs/RELEASE_QUALIFICATION.md](docs/RELEASE_QUALIFICATION.md) and [SECURITY.md](SECURITY.md).
+- **PyPI**: `pip install fereld` ([pypi.org/project/fereld](https://pypi.org/project/fereld/))
+- **npm**: `npm install fereld` ([npmjs.com/package/fereld](https://www.npmjs.com/package/fereld))
+
+> **Preview Security Notice:** Fereld / OpenModal is currently a self-hosted preview for trusted teams, homelabs, and private clusters. Run trusted workloads only. Live public ACME TLS, multi-node cloud bursting, and 7-day 1,000-worker soak qualification are still in progress; see [docs/RELEASE_QUALIFICATION.md](docs/RELEASE_QUALIFICATION.md) and [SECURITY.md](SECURITY.md).
 
 ---
 
 ## Local quickstart
 
 ```bash
-git clone https://github.com/sasivardhini/openmodal.git && cd openmodal
+git clone https://github.com/sasivardhini/fereld.git && cd fereld
 ./install.sh
 source .venv/bin/activate
 ./openmodal_up.sh
