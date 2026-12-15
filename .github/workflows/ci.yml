@@ -259,20 +259,14 @@ jobs:
           )
           assert int(chk.stdout.strip()) != 0, chk.stdout
           PY
-          # Verify Chromium under runsc with networking disabled.
-          docker run --rm -i --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
-            mcr.microsoft.com/playwright/python:v1.50.0-noble python - <<'PY'
-          from playwright.sync_api import sync_playwright
-
-          with sync_playwright() as p:
-              browser = p.chromium.launch(headless=True)
-              page = browser.new_page()
-              page.goto('data:text/html,<title>openmodal-runsc</title><h1>ok</h1>')
-              assert page.title() == 'openmodal-runsc'
-              assert page.locator('h1').inner_text() == 'ok'
-              browser.close()
-          print('Verified live runsc Playwright Chromium execution')
-          PY
+          # 3. Verify real Chromium Playwright execution inside isolated runsc container.
+          # The upstream image ships browsers but not the Python package, so add the matching version first.
+          printf 'FROM mcr.microsoft.com/playwright/python:v1.50.0-noble\nRUN pip install --no-cache-dir --break-system-packages playwright==1.50.0\n' \
+            | docker build -t openmodal-ci-playwright -
+          docker run --rm --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$PWD/scripts/ci_runsc_playwright_check.py:/ci/check.py:ro" \
+            openmodal-ci-playwright \
+            python /ci/check.py
 
   postgres:
     name: Real PostgreSQL persistence and runtime
