@@ -3,7 +3,6 @@
 Runs on the deployment host, not inside the OpenModal control plane.
 Docker access is privileged; only trusted operators and manifests are supported.
 """
-import argparse
 from pathlib import Path
 import re
 import subprocess

@@ -1,11 +1,7 @@
 import hashlib
 import hmac
-import re
 from contextlib import closing
 import json
-import os
-import shutil
-import subprocess
 import time
 from typing import Any, Dict, List, Optional
 
@@ -279,8 +275,6 @@ class Database:
             "vram_reserved_gb": float(r["vram_reserved_gb"]) if "vram_reserved_gb" in keys and r["vram_reserved_gb"] is not None else 0.0,
             "dead_lettered": bool(r["dead_lettered"]) if "dead_lettered" in keys and r["dead_lettered"] is not None else False,
             "dead_letter_reason": r["dead_letter_reason"] if "dead_letter_reason" in keys else None,
-            "region": r["region"] if "region" in keys else None,
-            "sandbox": r["sandbox"] if "sandbox" in keys and r["sandbox"] else "docker",
         }
 
     @staticmethod

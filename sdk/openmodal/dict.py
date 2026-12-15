@@ -43,7 +43,7 @@ class DistributedDict:
             method="PUT",
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as res:
+            with urllib.request.urlopen(req, timeout=5):
                 pass
         except Exception as e:
             raise RuntimeError(f"Failed to set key in Dict: {str(e)}")
@@ -52,7 +52,7 @@ class DistributedDict:
         url = f"{config.control_plane_url}/v1/stores/dict/{self.name}/{key}"
         req = urllib.request.Request(url, headers=self._auth_headers(), method="DELETE")
         try:
-            with urllib.request.urlopen(req, timeout=5) as res:
+            with urllib.request.urlopen(req, timeout=5):
                 pass
         except urllib.error.HTTPError as e:
             if e.code == 404:

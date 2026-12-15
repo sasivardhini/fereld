@@ -1,5 +1,3 @@
-import functools
-import inspect
 from typing import Callable, Any, Optional, Union, Dict, List, TYPE_CHECKING
 from .function import RemoteFunction
 from .image import Image
@@ -82,7 +80,7 @@ class RemoteClassInstance:
 
         def runner_fn(*call_args, **call_kwargs):
             instance = user_cls(*init_args, **init_kwargs)
-            
+
             # Execute all methods decorated with @enter()
             for attr_name in dir(instance):
                 attr = getattr(instance, attr_name)

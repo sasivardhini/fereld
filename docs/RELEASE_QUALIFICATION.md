@@ -5,7 +5,7 @@ The 13 December 2026 qualification pass used founder-owned hardware and incurred
 
 ## Ordered execution plan
 
-Only Phase 1 is active. Its exit gate requires the tenant authorization and runtime correctness review to close and the exact candidate revision to pass GitHub Actions. The local suite and critical-path coverage now pass on the verified revision below. Later phases are queued behind that gate. The prior local installation and benchmark measurements below remain historical evidence.
+`codex/provider-trust-ci` and PR #12 are merged into `main`, and fake `apply_manifest` / `teardown_manifest` lifecycle stubs were removed. Local verification on `main` with PostgreSQL and live Docker passes `150/153` `unittest` checks (`2` environment-gated skips, `1` local offline Temporal binary download error), `1/1` Playwright dashboard E2E (`python3 -m unittest tests.test_dashboard_e2e -v`), `ruff check control_plane/ scripts/ sdk/openmodal/` (`0` errors), and `90%` critical-path coverage (`3143` statements, `323` missed). Remote GitHub Actions confirmation on the latest `main` commit and external hardware/customer-validation gates remain open.
 
 | Phase 1 requirement | Revision and implementation | Evidence and limits |
 | --- | --- | --- |

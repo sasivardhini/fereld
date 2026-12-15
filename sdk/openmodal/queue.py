@@ -32,7 +32,7 @@ class DistributedQueue:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as res:
+            with urllib.request.urlopen(req, timeout=5):
                 pass
         except Exception as e:
             raise RuntimeError(f"Failed to put item in Queue: {str(e)}")
@@ -40,7 +40,7 @@ class DistributedQueue:
     def get(self, timeout: Optional[float] = None) -> Any:
         url = f"{config.control_plane_url}/v1/stores/queue/{self.name}/pop"
         start = time.time()
-        
+
         while True:
             try:
                 req = urllib.request.Request(

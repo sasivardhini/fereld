@@ -1,4 +1,3 @@
-import asyncio
 import json
 import uuid
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
@@ -25,7 +24,7 @@ async def shell_websocket(
 
     worker = state.find_available_worker(require_gpu=req_gpu)
     if not worker or worker.worker_id not in state.worker_sockets:
-        await websocket.send_text(f"\033[31m[OpenModal] No available worker found for interactive shell.\033[0m\r\n")
+        await websocket.send_text("\033[31m[OpenModal] No available worker found for interactive shell.\033[0m\r\n")
         await websocket.close(code=4004)
         return
 

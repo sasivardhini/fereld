@@ -3,10 +3,9 @@ import time
 import socket
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
 from ..database import Database
 from ..config import database_backend
-from ..auth import verify_api_key, require_role
+from ..auth import require_role
 from ..ha_coordinator import HACoordinator
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])

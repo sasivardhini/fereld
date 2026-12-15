@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Response
-import time
 from ..state import state
 from ..database import Database
 

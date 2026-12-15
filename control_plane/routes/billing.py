@@ -2,14 +2,13 @@ import hmac
 import hashlib
 import json
 import time
-import uuid
 from fastapi import APIRouter, HTTPException, Depends, Request, Query
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from .. import config
-from ..config import STRIPE_WEBHOOK_SECRET, is_loopback_host
+from ..config import STRIPE_WEBHOOK_SECRET
 from ..database import Database
-from ..auth import verify_api_key, require_role, enforce_org_ownership
+from ..auth import require_role, enforce_org_ownership
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 

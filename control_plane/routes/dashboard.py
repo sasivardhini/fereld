@@ -573,7 +573,7 @@ async def dashboard_ui():
                     Connecting interactive container PTY via WebSocket (/ws/shell)... Enter a command below.
                 </div>
                 <div class="flex gap-2">
-                    <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from OpenModal Shell!' or uname -a" 
+                    <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from OpenModal Shell!' or uname -a"
                            class="flex-1 bg-slate-900 border border-slate-800 text-xs text-white font-mono rounded-lg px-4 py-2 focus:outline-none focus:border-cyan-500"
                            onkeydown="if(event.key === 'Enter') runShellCommand();">
                     <button onclick="runShellCommand()" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold rounded-lg">Execute</button>
@@ -687,7 +687,7 @@ async def dashboard_ui():
             authInd.innerText = '🔓 Connected';
           }
           const data = await res.json();
-          
+
           // Stats
           document.getElementById('stat-workers').innerText = data.workers.length;
           document.getElementById('stat-apps').innerText = (data.apps || []).length;
@@ -695,7 +695,7 @@ async def dashboard_ui():
           document.getElementById('stat-cron').innerText = (data.cron_jobs || []).length;
           document.getElementById('stat-volumes').innerText = (data.volumes || []).length;
           document.getElementById('stat-total').innerText = data.tasks.length;
-          
+
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
           document.getElementById('apps-count-badge').innerText = `${(data.apps || []).length} apps`;
           document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
@@ -838,8 +838,8 @@ async def dashboard_ui():
                 <td class="px-5 py-3 text-slate-300 font-medium font-sans">${w.hostname}</td>
                 <td class="px-5 py-3 text-slate-400 font-sans">${w.cpu_count} vCPUs • ${w.ram_gb.toFixed(1)} GB RAM</td>
                 <td class="px-5 py-3 text-slate-300 font-sans">
-                  ${w.gpus && w.gpus.length > 0 
-                    ? `<span class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 font-medium">${w.gpus.length}x ${w.gpus[0].name || 'GPU'}</span>` 
+                  ${w.gpus && w.gpus.length > 0
+                    ? `<span class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800 font-medium">${w.gpus.length}x ${w.gpus[0].name || 'GPU'}</span>`
                     : '<span class="text-slate-500">None (CPU only)</span>'}
                 </td>
                 <td class="px-5 py-3 font-sans">
@@ -868,7 +868,7 @@ async def dashboard_ui():
               if (t.status === 'RUNNING') statusBadge = '<span class="text-amber-400 animate-pulse font-semibold">RUNNING</span>';
               if (t.status === 'COMPLETED') statusBadge = '<span class="text-emerald-400 font-semibold">COMPLETED</span>';
               if (t.status === 'FAILED') statusBadge = '<span class="text-rose-400 font-semibold">FAILED</span>';
-              
+
               let duration = '-';
               if (t.started_at && t.completed_at) {
                 duration = (t.completed_at - t.started_at).toFixed(2) + 's';

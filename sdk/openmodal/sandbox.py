@@ -1,7 +1,7 @@
 import json
 import urllib.request
 import urllib.error
-from typing import Optional, List, Union, Any
+from typing import Optional, Any
 from .config import config
 
 class StreamBuffer:
@@ -123,7 +123,7 @@ class Sandbox:
             method="POST"
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as res:
+            with urllib.request.urlopen(req, timeout=10):
                 self._terminated = True
         except Exception:
             pass

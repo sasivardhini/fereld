@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends
-from typing import Optional
 from ..database import Database
 from ..auth import require_role
 

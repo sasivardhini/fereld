@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Optional
 from ..autoscaler import autoscaler
-from ..auth import verify_api_key, require_role
+from ..auth import require_role
 
 router = APIRouter(prefix="/v1/autoscaler", tags=["autoscaler"])
 

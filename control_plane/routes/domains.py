@@ -4,10 +4,10 @@ import time
 import shutil
 import subprocess
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel
+from typing import Optional, Dict, Any
 from ..database import Database
 from ..auth import verify_api_key, enforce_org_ownership
 

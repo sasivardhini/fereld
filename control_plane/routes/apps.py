@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends
 from typing import Dict, Any
 from ..state import state
 from ..database import Database
-from ..scheduler import scheduler
 from ..auth import require_role
 
 router = APIRouter()

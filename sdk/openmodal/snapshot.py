@@ -1,7 +1,7 @@
 import os
 import time
 import cloudpickle
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, List
 
 SNAPSHOT_DIR = os.getenv("OPENMODAL_SNAPSHOT_DIR", "/tmp/openmodal_snapshots")
 

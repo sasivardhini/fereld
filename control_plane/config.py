@@ -1,4 +1,6 @@
+import json
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -10,10 +12,6 @@ elif DATABASE_URL.startswith("sqlite:///"):
     DB_PATH = Path(DATABASE_URL[len("sqlite:///"):])
 else:
     DB_PATH = Path(os.getenv("OPENMODAL_DB_PATH", str(BASE_DIR / "openmodal.db")))
-
-import secrets
-import json
-from pathlib import Path
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 INSECURE_DEFAULT_KEYS = {"dev-secret-key", "cluster-secret-token", "changeme", "secret", ""}
