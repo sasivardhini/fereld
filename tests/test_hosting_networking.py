@@ -15,7 +15,7 @@ from control_plane.networking import (
 )
 
 
-class TestPhase5And6HostingNetworking(unittest.TestCase):
+class TestHostingNetworking(unittest.TestCase):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH

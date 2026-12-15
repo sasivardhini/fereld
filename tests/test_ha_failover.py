@@ -25,7 +25,7 @@ def _pg_dsn_available() -> str:
         return ""
 
 
-class _Phase3HATestMixin:
+class _HATestMixin:
     def test_split_brain_prevention_and_automatic_leader_failover(self):
         # 4 concurrent replicas race for leadership -> strictly 1 wins
         def _acquire(idx: int):
@@ -129,7 +129,7 @@ class _Phase3HATestMixin:
         self.assertIn(t2, state.pending_queue)
 
 
-class TestSQLitePhase3HA(unittest.TestCase, _Phase3HATestMixin):
+class TestSQLiteHA(unittest.TestCase, _HATestMixin):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH
@@ -144,7 +144,7 @@ class TestSQLitePhase3HA(unittest.TestCase, _Phase3HATestMixin):
         self._tmp.cleanup()
 
 
-class TestPostgresPhase3HA(unittest.TestCase, _Phase3HATestMixin):
+class TestPostgresHA(unittest.TestCase, _HATestMixin):
     _pg_dsn = _pg_dsn_available()
 
     @classmethod

@@ -55,9 +55,9 @@ async def _asgi_stream_request(app, method: str, path: str, headers=None, body: 
     return start["status"], resp_body
 
 
-class TestV16CompleteFeatures(unittest.TestCase):
+class TestPlatformFeatures(unittest.TestCase):
     def setUp(self):
-        self._tmp_dir = tempfile.mkdtemp(prefix="om_v16_test_")
+        self._tmp_dir = tempfile.mkdtemp(prefix="fereld_test_")
         self._db_file = Path(self._tmp_dir) / "test_fereld.db"
         import control_plane.config as cp_config
         import control_plane.database as cp_db
@@ -169,8 +169,14 @@ class TestV16CompleteFeatures(unittest.TestCase):
                 await state.notify_task_complete(tid, "", result_json=json.dumps({"value": res}))
 
         fake_ws.send_json = AsyncMock(side_effect=_fake_send_json)
-        orig_worker = state.workers.get(wid)
-        orig_ws = state.worker_sockets.get(wid)
+        # Only this test's worker and tasks may be dispatched; earlier tests can leave
+        # workers and queued tasks in the shared in-memory state.
+        saved_workers = dict(state.workers)
+        saved_sockets = dict(state.worker_sockets)
+        saved_queue = list(state.pending_queue)
+        state.workers.clear()
+        state.worker_sockets.clear()
+        state.pending_queue.clear()
         state.workers[wid] = WorkerInfo(worker_id=wid, hostname="mac-test", gpus=[], max_containers=4)
         state.worker_sockets[wid] = fake_ws
 
@@ -183,7 +189,7 @@ class TestV16CompleteFeatures(unittest.TestCase):
                 "stream": False,
             }).encode("utf-8")
             status, raw = asyncio.run(_asgi_request(app, "POST", "/v1/chat/completions", headers=headers, body=req_body))
-            self.assertEqual(status, 200)
+            self.assertEqual(status, 200, raw)
             body = json.loads(raw.decode("utf-8"))
             self.assertEqual(body["choices"][0]["message"]["content"], "REAL:SELECT 1|lora=sql-lora|path=/models/sql-lora")
 
@@ -194,7 +200,7 @@ class TestV16CompleteFeatures(unittest.TestCase):
                 "stream": True,
             }).encode("utf-8")
             status, raw_sse = asyncio.run(_asgi_stream_request(app, "POST", "/v1/chat/completions", headers=headers, body=req_stream))
-            self.assertEqual(status, 200)
+            self.assertEqual(status, 200, raw_sse)
             sse_text = raw_sse.decode("utf-8")
             self.assertIn("REAL:Hi", sse_text)
             self.assertIn("data: [DONE]", sse_text)
@@ -217,14 +223,11 @@ class TestV16CompleteFeatures(unittest.TestCase):
             self.assertEqual(status, 503)
             self.assertIn("H100", raw_fb.decode("utf-8"))
         finally:
-            if orig_worker is None:
-                state.workers.pop(wid, None)
-            else:
-                state.workers[wid] = orig_worker
-            if orig_ws is None:
-                state.worker_sockets.pop(wid, None)
-            else:
-                state.worker_sockets[wid] = orig_ws
+            state.workers.clear()
+            state.workers.update(saved_workers)
+            state.worker_sockets.clear()
+            state.worker_sockets.update(saved_sockets)
+            state.pending_queue[:] = saved_queue
 
     def test_sandbox_hardening_and_ttl_reaping(self):
         from agent.worker import FereldWorker

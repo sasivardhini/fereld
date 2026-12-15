@@ -20,7 +20,7 @@ You need Python 3.9 or newer and a running Docker daemon.
 Fast tests that need no external services:
 
 ```bash
-python -m unittest tests.test_security_and_worker tests.test_v16_complete -v
+python -m unittest tests.test_security_and_worker tests.test_platform_features -v
 ```
 
 The full suite, as CI runs it, needs a disposable PostgreSQL database and Docker:

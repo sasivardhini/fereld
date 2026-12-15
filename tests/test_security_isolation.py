@@ -19,7 +19,7 @@ from control_plane.security import (
 from tests.test_security_and_worker import _asgi_request
 
 
-class TestPhase4SecurityAndIsolation(unittest.TestCase):
+class TestSecurityAndIsolation(unittest.TestCase):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH
