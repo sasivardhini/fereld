@@ -1,0 +1,31 @@
+# Fereld Control Plane Production Dockerfile
+FROM python:3.10-slim
+
+WORKDIR /app
+
+# Install system dependencies (curl for healthchecks)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install python dependencies
+COPY control_plane/requirements.txt /app/control_plane/requirements.txt
+COPY sdk /app/sdk
+RUN pip install --no-cache-dir -r /app/control_plane/requirements.txt && \
+    pip install --no-cache-dir -e /app/sdk
+
+# Copy application code
+COPY control_plane /app/control_plane
+
+ENV FERELD_PORT=8080
+ENV FERELD_HOST=0.0.0.0
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
+  CMD curl -f http://localhost:8080/health/ready || exit 1
+
+CMD ["python", "-m", "uvicorn", "control_plane.main:app", "--host", "0.0.0.0", "--port", "8080"]
+

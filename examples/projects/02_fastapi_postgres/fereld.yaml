@@ -1,0 +1,12 @@
+version: "1"
+name: fastapi-postgres
+services:
+  database:
+    template: postgres
+  api:
+    image: tiangolo/uvicorn-gunicorn-fastapi:python3.10-slim
+    port: 8000
+    depends_on: [database]
+policies:
+  network: private
+  auto_recovery: true

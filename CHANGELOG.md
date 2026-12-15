@@ -1,0 +1,23 @@
+# Changelog
+
+## Unreleased
+
+- Removed the aliases for the project's former name: the second Python package and its commands, the old start and stop scripts, the old environment variable prefix and config directory, and the deprecated TypeScript client alias. Use `import fereld`, the `fereld` command and `FERELD_*` variables.
+- Generated credentials now start with `fereld_` (dev keys, cluster tokens, worker enrollment and worker credentials, task store tokens). Workers enrolled with an older credential must be enrolled again.
+- GPU devices are reserved for web endpoint, OpenAI gateway and cron tasks, and released when their worker is lost.
+- Task id prefix lookups are limited to the caller's organization.
+- Control-plane output goes through `logging`; set `FERELD_LOG_FORMAT=json` for one JSON object per line and `FERELD_LOG_LEVEL` for the level.
+- The benchmark script writes to a temporary database instead of the default `fereld.db`.
+
+## 1.7.0 (Python SDK) / 2.1.0 (TypeScript SDK)
+
+- First release under the name Fereld. Prometheus metric names are `fereld_*` and the Kubernetes CRD group is `compute.fereld.com`.
+- Fixed the dashboard, which did not load any data because of a syntax error in its script.
+- Removed the "estimated cloud savings" figure; it was a fixed multiple of the self-hosted cost, not a measurement.
+- Plain console output (no emoji or banners).
+
+## Earlier mainline changes
+- Added universal `fereld.yaml` manifest parsing and dependency planning (`control_plane/manifest.py`), 10 AI stack templates, `fereld plan`, and `reconcile_manifest` / `rollback_manifest` for `managed_service` + Docker-backed `app` services (`FERELD_HOSTING_RUNTIME=docker`, failing closed for unprovisionable services).
+- Enforced default server-side, action-bound, single-use approvals for agent identities across deploy, rollback, and manifest mutations, with full deployment parameter hash binding.
+- Added tenant-scoped (`org_id`) ownership for Temporal workflows and SkyPilot clusters, eliminated host shell execution in Temporal activities, and verified inference PID command ownership before signaling.
+- Added `install.sh` (`--upgrade`, `--uninstall`, `--doctor`), `scripts/doctor.py`, `scripts/setup_wizard.py`, `scripts/qualify_cuda.py`, and static GitHub Pages site (`docs/index.html`).

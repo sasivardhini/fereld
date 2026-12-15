@@ -1,0 +1,66 @@
+# Fereld Helm Values Configuration
+global:
+  clusterName: "fereld-prod"
+
+controlPlane:
+  # Single control plane replica with durable SQLite storage is supported in v1.6.
+  replicaCount: 1
+  image:
+    repository: "fereld/control-plane"
+    tag: "1.6.0"
+    pullPolicy: "IfNotPresent"
+  service:
+    type: ClusterIP
+    port: 8080
+  ingress:
+    enabled: true
+    className: "nginx"
+    hosts:
+      - host: "fereld.internal"
+        paths:
+          - path: "/"
+            pathType: "Prefix"
+  persistence:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+  resources:
+    limits:
+      cpu: "2"
+      memory: "4Gi"
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+  env:
+    FERELD_DB_PATH: "/data/fereld.db"
+    FERELD_DATABASE_URL: "sqlite:////data/fereld.db"
+
+# Required credentials for non-loopback Kubernetes deployment:
+# Provide an existingSecret containing FERELD_API_KEY and FERELD_CLUSTER_TOKEN,
+# OR pass --set auth.apiKey=... --set auth.clusterToken=... during helm install.
+auth:
+  existingSecret: ""
+  apiKey: ""
+  clusterToken: ""
+
+workerDaemonSet:
+  enabled: true
+  image:
+    repository: "fereld/worker-agent"
+    tag: "1.6.0"
+  resources:
+    limits:
+      nvidia.com/gpu: 1
+      memory: "16Gi"
+    requests:
+      cpu: "4"
+      memory: "8Gi"
+  nodeSelector:
+    accelerator: "nvidia-gpu"
+  tolerations:
+    - key: "nvidia.com/gpu"
+      operator: "Exists"
+      effect: "NoSchedule"

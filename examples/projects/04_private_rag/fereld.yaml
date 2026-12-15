@@ -1,0 +1,17 @@
+version: "1"
+name: private-rag
+services:
+  database:
+    template: postgres
+  vectors:
+    template: qdrant
+  inference:
+    engine: ollama
+    model: qwen2.5:0.5b
+  api:
+    template: fastapi
+    depends_on: [database, vectors, inference]
+policies:
+  network: private
+  auto_recovery: true
+  cloud_spending: disabled

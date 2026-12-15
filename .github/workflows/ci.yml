@@ -1,0 +1,361 @@
+name: Fereld CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: fereld
+          POSTGRES_PASSWORD: fereld_ci_password
+          POSTGRES_DB: fereld_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage temporalio==1.35.0
+          pip install -e sdk
+      - name: Run Ruff lint on core modules
+        run: |
+          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py
+      - name: Prepare local Docker integration images
+        run: |
+          docker pull python:3.10-slim
+          docker pull "python:${{ matrix.python-version }}-slim"
+          docker pull caddy:2-alpine
+          docker pull redis:7-alpine
+          docker pull jaegertracing/jaeger:2.23.0
+      - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
+        env:
+          FERELD_TEST_POSTGRES_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
+          FERELD_REQUIRE_POSTGRES: "1"
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
+        run: |
+          coverage run --source=control_plane -m unittest discover -s tests -v
+          coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
+
+      - name: Build fereld Package
+        run: |
+          python -m build sdk/
+
+      - name: Check Package Metadata & Packaged CLI Smoke Test
+        run: |
+          twine check sdk/dist/*
+          pip install --force-reinstall sdk/dist/*.whl
+          fereld --help
+
+      - name: Upload Distribution Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fereld-dist-${{ matrix.python-version }}
+          path: sdk/dist/
+
+      - name: Run Trivy filesystem vulnerability & secret scan
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
+          trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --ignore-unfixed --exit-code 1 .
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          pip install cyclonedx-bom
+          cyclonedx-py environment --of JSON -o fereld-sbom.cdx.json
+
+      - name: Upload SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fereld-sbom-${{ matrix.python-version }}
+          path: fereld-sbom.cdx.json
+
+      - name: Install Cosign and sign distribution artifacts on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: sigstore/cosign-installer@v3.7.0
+      - name: Sign dist artifacts with Cosign keyless OIDC
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          for f in sdk/dist/*; do
+            cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
+          done
+
+  ts-and-ui:
+    name: Build TypeScript SDK & React Dashboard
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build @fereld/sdk (JS + .d.ts)
+        run: |
+          cd sdk-ts
+          npm ci
+          npm run build
+          test -f dist/index.js
+          test -f dist/index.d.ts
+      - name: Typecheck & build React dashboard
+        run: |
+          cd dashboard-ui
+          npm ci
+          npm run build
+          test -f dist/index.html
+      - name: Run Playwright dashboard browser E2E test against live FastAPI backend
+        run: |
+          python3 -m pip install -r control_plane/requirements.txt playwright
+          python3 -m playwright install chromium
+          python3 - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_dashboard_e2e")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit("The live dashboard gate must run and pass")
+          PY
+
+  docker:
+    name: Validate Docker Images
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Control Plane Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.control-plane
+          push: false
+          tags: fereld/control-plane:test
+
+      - name: Build Worker Agent Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.worker
+          push: false
+          tags: fereld/worker-agent:test
+
+  runtime:
+    name: Real Docker worker smoke test
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
+          python -m pip install -e sdk/
+      - name: Verify SDK to control plane to Docker worker
+        run: bash scripts/ci_runtime_smoke.sh
+
+  clean-install:
+    name: Clean-machine Linux install and time-to-first-task
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Run ./install.sh, ./fereld_up.sh, first task, and measure uncached timings
+        run: |
+          t0=$(date +%s)
+          docker pull python:3.10-slim
+          t_img=$(date +%s)
+          ./install.sh
+          t1=$(date +%s)
+          ./fereld_up.sh
+          t2=$(date +%s)
+          trap './fereld_down.sh || true' EXIT
+          .venv/bin/python - <<'PY'
+          import time, fereld
+          app = fereld.App("ci-clean-install")
+          @app.function(cpu=1.0, memory=256)
+          def square(x: int) -> int:
+              return x * x
+          t_start = time.perf_counter()
+          out = square.remote(12)
+          assert out == 144, f"Expected 144, got {out}"
+          print(f"first_task_seconds={time.perf_counter() - t_start:.3f}")
+          PY
+          t3=$(date +%s)
+          echo "docker_pull_seconds=$((t_img - t0)) install_seconds=$((t1 - t_img)) startup_seconds=$((t2 - t1)) total_uncached_seconds=$((t3 - t0))"
+
+  hosting:
+    name: Real Compose hosting smoke test
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install SDK and control-plane deps
+        run: |
+          python -m pip install -r control_plane/requirements.txt
+          python -m pip install -e sdk/
+      - name: Pull base image & run live Docker hosting deploy/rollback test
+        env:
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
+        run: |
+          docker pull python:3.10-slim
+          docker pull caddy:2-alpine
+          docker pull redis:7-alpine
+          python -m unittest tests.test_hosting_deploy.HostingDeployTests.test_live_docker_hosting_deploy_healthcheck_and_rollback tests.test_hosting_deploy.HostingDeployTests.test_live_docker_managed_redis_connectivity -v
+      - name: Verify hosted HTTP service lifecycle
+        run: bash scripts/ci_hosting_smoke.sh
+      - name: Verify Git release upgrade and rollback
+        run: bash scripts/ci_host_releases.sh
+
+  gvisor:
+    name: Real gVisor sandbox smoke test
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install gVisor from official signed repository
+        run: |
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list
+          sudo apt-get update
+          sudo apt-get install -y runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          docker run --rm --runtime=runsc python:3.10-slim python -c 'print("runsc ready")'
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
+          python -m pip install -e sdk/
+      - name: Verify real isolated sandbox via SDK
+        env:
+          FERELD_TEST_GVISOR: "1"
+        run: bash scripts/ci_runtime_smoke.sh
+      - name: Verify live gVisor (runsc) Playwright browser sandbox & --internal egress enforcement
+        run: |
+          docker pull mcr.microsoft.com/playwright/python:v1.50.0-noble
+          docker network create --driver bridge --internal fereld-browser-egress
+          trap 'docker network rm fereld-browser-egress >/dev/null 2>&1 || true' EXIT
+          python - <<'PY'
+          import subprocess
+          from control_plane.agent_platform import BrowserSandboxRunner
+          assert BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor") == "runsc"
+          # 1. Verify fail-closed without --internal egress network + filtering proxy
+          try:
+              BrowserSandboxRunner.execute_session("org-ci", "ws-ci", "https://example.com", runtime="gvisor")
+              raise AssertionError("Expected fail-closed egress error")
+          except RuntimeError:
+              pass
+          # 2. Verify live runsc container on --internal network cannot open raw external TCP sockets
+          chk = subprocess.run(
+              [
+                  "docker", "run", "--rm", "--runtime=runsc", "--network=fereld-browser-egress",
+                  "--cap-drop=ALL", "--user=65534:65534", "python:3.10-slim",
+                  "python", "-c", "import socket; s=socket.socket(); s.settimeout(1); print(s.connect_ex(('192.0.2.1', 80)))",
+              ],
+              capture_output=True, text=True, check=True,
+          )
+          assert int(chk.stdout.strip()) != 0, chk.stdout
+          PY
+          # 3. Verify real Chromium Playwright execution inside isolated runsc container.
+          # The upstream image ships browsers but not the Python package, so add the matching version first.
+          printf 'FROM mcr.microsoft.com/playwright/python:v1.50.0-noble\nRUN pip install --no-cache-dir --break-system-packages playwright==1.50.0\n' \
+            | docker build -t fereld-ci-playwright -
+          docker run --rm --runtime=runsc --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$PWD/scripts/ci_runsc_playwright_check.py:/ci/check.py:ro" \
+            fereld-ci-playwright \
+            python /ci/check.py
+
+  postgres:
+    name: Real PostgreSQL persistence and runtime
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: fereld
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: fereld_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fereld -d fereld_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
+          python -m pip install -e sdk/
+      - name: Exercise real PostgreSQL storage
+        env:
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
+        run: python -m unittest tests.test_postgresql -v
+      - name: Create separate runtime database
+        run: |
+          python - <<'PY'
+          import psycopg
+          with psycopg.connect("postgresql://fereld:ci-only-password@127.0.0.1:5432/postgres", autocommit=True) as conn:
+              conn.execute("CREATE DATABASE fereld_runtime")
+              conn.execute("CREATE DATABASE fereld_migration")
+          PY
+      - name: Verify offline SQLite migration
+        env:
+          FERELD_POSTGRES_MIGRATION_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_migration
+          FERELD_REQUIRE_POSTGRES_MIGRATION: "1"
+        run: python -m unittest tests.test_sqlite_postgres_migration -v
+      - name: Verify SDK and Docker execution with PostgreSQL
+        env:
+          FERELD_DATABASE_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_runtime
+          FERELD_TEST_POSTGRES_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
+          FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
+          FERELD_REQUIRE_POSTGRES: "1"
+          FERELD_REQUIRE_LIVE_DOCKER: "1"
+          FERELD_TEST_POSTGRES: "1"
+        run: |
+          docker pull python:3.11-slim
+          docker pull python:3.10-slim
+          bash scripts/ci_runtime_smoke.sh

@@ -1,0 +1,35 @@
+{
+  "commit": "0164b9ab14cbe2cf04a01eac0fdfbf3bb0571b50",
+  "dirty_worktree": false,
+  "timestamp_utc": "2026-12-15T07:47:04Z",
+  "hardware": {
+    "system": "Darwin",
+    "release": "27.2.0",
+    "machine": "arm64",
+    "cpu_count": 10,
+    "python": "3.10.20"
+  },
+  "backend": "postgresql",
+  "benchmarks": {
+    "concurrent_api_submission": {
+      "requests": 100,
+      "concurrency": 8,
+      "p50_ms": 12.34,
+      "p95_ms": 50.58,
+      "p99_ms": 54.14,
+      "throughput_rps": 497.7
+    },
+    "docker_compute_task": {
+      "image": "python:3.10-slim",
+      "cold_ms": 2220.01,
+      "warm_ms": 97.16
+    },
+    "ha_scheduler_takeover": {
+      "duration_s": 0.62,
+      "from_holder": "cp-Sasivard-51354",
+      "to_holder": "cp-Sasivard-51353",
+      "from_fence": 1,
+      "to_fence": 2
+    }
+  }
+}

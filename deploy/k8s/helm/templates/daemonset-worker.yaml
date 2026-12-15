@@ -1,0 +1,59 @@
+{{- if .Values.workerDaemonSet.enabled -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "fereld.fullname" . }}-worker-daemon
+  labels:
+    {{- include "fereld.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  selector:
+    matchLabels:
+      {{- include "fereld.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "fereld.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      hostPID: true
+      {{- with .Values.workerDaemonSet.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.workerDaemonSet.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: "{{ .Values.workerDaemonSet.image.repository }}:{{ .Values.workerDaemonSet.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          command:
+            - "python"
+            - "-u"
+            - "agent/worker.py"
+            - "--server"
+            - "http://{{ include "fereld.fullname" . }}-control-plane:8080"
+            - "--region"
+            - "k8s-cloud"
+          env:
+            - name: FERELD_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fereld.authSecretName" . }}
+                  key: FERELD_CLUSTER_TOKEN
+          securityContext:
+            privileged: true
+          resources:
+            {{- toYaml .Values.workerDaemonSet.resources | nindent 12 }}
+          volumeMounts:
+            - name: docker-sock
+              mountPath: /var/run/docker.sock
+      volumes:
+        - name: docker-sock
+          hostPath:
+            path: /var/run/docker.sock
+{{- end }}
+

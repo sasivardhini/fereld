@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fereld.fullname" . }}-config
+  labels:
+    {{- include "fereld.labels" . | nindent 4 }}
+data:
+  FERELD_CLUSTER_NAME: {{ .Values.global.clusterName | quote }}
+  FERELD_PORT: "8080"
+  FERELD_HOST: "0.0.0.0"
+  {{- range $key, $val := .Values.controlPlane.env }}
+  {{ $key }}: {{ $val | quote }}
+  {{- end }}
+

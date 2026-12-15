@@ -1,0 +1,14 @@
+version: "1"
+name: gpu-inference-api
+services:
+  vllm_server:
+    engine: vllm
+    model: meta-llama/Llama-3.1-8B-Instruct
+    port: 8000
+  gateway:
+    image: python:3.10-slim
+    port: 8080
+    depends_on: [vllm_server]
+policies:
+  network: private
+  auto_recovery: true

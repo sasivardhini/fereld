@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fereld"
+version = "1.7.0"
+description = "Python SDK and CLI for Fereld, a self-hosted platform for running Python functions and apps on your own machines"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "Apache-2.0"
+authors = [
+    {name = "Fereld contributors"}
+]
+keywords = ["self-hosted", "serverless", "gpu", "python", "distributed-computing"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Distributed Computing",
+]
+dependencies = [
+    "cloudpickle>=3.0.0",
+    "requests>=2.28.0",
+    "websockets>=12.0",
+    "pydantic>=2.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/sasivardhini/fereld"
+Issues = "https://github.com/sasivardhini/fereld/issues"
+
+[project.scripts]
+fereld = "fereld.cli:main"
+fereld-mcp = "fereld.mcp_server:main"
+
+[tool.setuptools]
+packages = ["fereld"]

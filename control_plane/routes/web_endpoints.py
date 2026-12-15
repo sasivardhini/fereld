@@ -1,0 +1,469 @@
+import uuid
+import time
+import json
+import base64
+import asyncio
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from typing import Optional, Dict, Any
+from ..state import state, TaskRecord, WebEndpointRecord
+from ..database import Database
+from ..gpu_manager import GPUInventoryManager
+from ..volume_access import authorize_volume_mounts
+from ..auth import (
+    require_api_access,
+    verify_api_key,
+    require_role,
+    verify_ws_token,
+    extract_bearer_token,
+    enforce_org_ownership,
+)
+
+router = APIRouter()
+
+class WebEndpointRegisterRequest(BaseModel):
+    app_name: str
+    function_name: str
+    method: str = "POST"
+    image: str
+    image_recipe: Optional[Dict[str, Any]] = None
+    volumes: Dict[str, Any] = Field(default_factory=dict)
+    gpu: bool = False
+    timeout: int = 300
+    keep_warm: int = 0
+    auth: bool = False
+    is_asgi: bool = False
+    stream: bool = False
+    payload_b64: str
+
+@router.post("/v1/web/register")
+async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
+    key = f"{req.app_name}/{req.function_name}"
+    existing = state.web_endpoints.get(key)
+    if existing:
+        enforce_org_ownership(existing.org_id, auth, "Web endpoint")
+    org_id = auth.get("org_id", "default-org")
+    authorize_volume_mounts(req.volumes, org_id, claim=True)
+    record = WebEndpointRecord(
+        org_id=org_id,
+        app_name=req.app_name,
+        function_name=req.function_name,
+        method=req.method.upper(),
+        image=req.image,
+        image_recipe=req.image_recipe,
+        volumes=req.volumes,
+        gpu=req.gpu,
+        timeout=req.timeout,
+        keep_warm=req.keep_warm,
+        auth=req.auth,
+        is_asgi=req.is_asgi,
+        stream=req.stream,
+        invocation_meta={"mode": "asgi" if req.is_asgi else "web", "method": req.method.upper()},
+        payload_b64=req.payload_b64
+    )
+    state.web_endpoints[key] = record
+    Database.save_endpoint(record.dict())
+    return {
+        "status": "REGISTERED",
+        "org_id": org_id,
+        "endpoint_url": f"/web/{req.app_name}/{req.function_name}",
+        "is_asgi": req.is_asgi,
+        "stream": req.stream
+    }
+
+@router.get("/v1/web/list")
+async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
+    org_id = auth.get("org_id", "default-org")
+    return {
+        "endpoints": [
+            ep.dict() for ep in state.web_endpoints.values()
+            if (ep.org_id or "default-org") == org_id
+        ]
+    }
+
+@router.api_route("/web/{app_name}/{function_name}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+@router.api_route("/web/{app_name}/{function_name}/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
+async def handle_web_endpoint_call(app_name: str, function_name: str, request: Request, subpath: str = ""):
+    key = f"{app_name}/{function_name}"
+    if key not in state.web_endpoints:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Web endpoint {key} not found. Deploy it using @app.web_endpoint() or @app.asgi_app() first!"
+        )
+
+    endpoint = state.web_endpoints[key]
+    if endpoint.auth:
+        auth = require_api_access(request.headers.get("Authorization"), "member")
+        enforce_org_ownership(endpoint.org_id, auth, "Web endpoint")
+
+    authorize_volume_mounts(endpoint.volumes, endpoint.org_id)
+
+    endpoint.total_invocations += 1
+    Database.increment_endpoint_invocations(app_name, function_name)
+
+    # 1. Build structured JSON invocation (template payload stays opaque on control plane)
+    if endpoint.is_asgi:
+        raw_body = await request.body()
+        headers_list = [[k.lower(), v] for k, v in request.headers.items()]
+        path_val = "/" + subpath.lstrip("/")
+        invocation = {
+            "mode": "asgi_http",
+            "function_name": endpoint.function_name,
+            "asgi_request": {
+                "method": request.method,
+                "path": path_val,
+                "query_string_b64": base64.b64encode(request.url.query.encode("utf-8")).decode("ascii"),
+                "headers": headers_list,
+                "body_b64": base64.b64encode(raw_body).decode("ascii"),
+                "root_path": f"/web/{app_name}/{function_name}",
+            },
+        }
+    else:
+        if endpoint.method != "*" and request.method != endpoint.method:
+            raise HTTPException(status_code=405, detail=f"Method {request.method} not allowed for endpoint {key}")
+
+        kwargs = {}
+        if request.method in ["POST", "PUT", "PATCH"]:
+            try:
+                kwargs = await request.json()
+            except Exception:
+                body = await request.body()
+                if body:
+                    kwargs = {"body": body.decode("utf-8", errors="replace")}
+        else:
+            kwargs = dict(request.query_params)
+
+        invocation = {
+            "mode": "web",
+            "function_name": endpoint.function_name,
+            "kwargs": kwargs,
+        }
+
+    # 2. Find available worker node
+    task_id = str(uuid.uuid4())
+    worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
+    if not worker:
+        raise HTTPException(status_code=503, detail="No active worker nodes available to handle request.")
+
+    task = TaskRecord(
+        task_id=task_id,
+        org_id=endpoint.org_id,
+        app_name=endpoint.app_name,
+        function_name=endpoint.function_name,
+        image=endpoint.image,
+        image_recipe=endpoint.image_recipe,
+        volumes=endpoint.volumes,
+        gpu=endpoint.gpu,
+        timeout=endpoint.timeout,
+        keep_warm=endpoint.keep_warm,
+        payload_b64=endpoint.payload_b64,
+        invocation=invocation,
+        attempt_count=1,
+        fencing_token=1,
+        lease_owner=worker.worker_id,
+        status="RUNNING",
+        worker_id=worker.worker_id,
+        started_at=time.time()
+    )
+    state.tasks[task_id] = task
+    Database.save_task(task.model_dump())
+    worker.active_tasks += 1
+
+    wait_event = asyncio.Event()
+    state.task_wait_events[task_id] = wait_event
+
+    ws = state.worker_sockets.get(worker.worker_id)
+    if not ws:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.task_wait_events.pop(task_id, None)
+        GPUInventoryManager.release_gpu(task_id)
+        raise HTTPException(status_code=503, detail="Worker socket disconnected.")
+
+    try:
+        await ws.send_json({
+            "type": "RUN_TASK",
+            "task_id": task_id,
+            "org_id": endpoint.org_id,
+            "app_name": endpoint.app_name,
+            "function_name": endpoint.function_name,
+            "image": endpoint.image,
+            "image_recipe": endpoint.image_recipe,
+            "volumes": endpoint.volumes,
+            "gpu": endpoint.gpu,
+            "allocated_gpu_uuids": gpu_uuids,
+            "timeout": endpoint.timeout,
+            "keep_warm": endpoint.keep_warm,
+            "payload_b64": endpoint.payload_b64,
+            "invocation": invocation,
+        })
+    except Exception as e:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.task_wait_events.pop(task_id, None)
+        GPUInventoryManager.release_gpu(task_id)
+        raise HTTPException(status_code=503, detail=f"Failed to dispatch to worker: {e}")
+
+    # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
+    if endpoint.stream or "text/event-stream" in request.headers.get("accept", ""):
+        q = asyncio.Queue()
+        state.task_yield_queues[task_id] = q
+
+        async def sse_generator():
+            try:
+                while True:
+                    try:
+                        item = await asyncio.wait_for(q.get(), timeout=endpoint.timeout)
+                    except asyncio.TimeoutError:
+                        break
+                    if item is None:
+                        yield "data: [DONE]\n\n"
+                        break
+                    if isinstance(item, (dict, list)):
+                        yield f"data: {json.dumps(item)}\n\n"
+                    else:
+                        yield f"data: {json.dumps({'text': str(item)})}\n\n"
+            finally:
+                state.task_yield_queues.pop(task_id, None)
+                state.task_wait_events.pop(task_id, None)
+
+        return StreamingResponse(sse_generator(), media_type="text/event-stream")
+
+    # 4b. Wait for standard execution to finish
+    try:
+        await asyncio.wait_for(wait_event.wait(), timeout=endpoint.timeout)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Web function execution timed out.")
+    finally:
+        state.task_wait_events.pop(task_id, None)
+
+    task_result = state.tasks[task_id]
+    if task_result.status == "FAILED":
+        raise HTTPException(status_code=500, detail=task_result.error or "Remote execution failed.")
+
+    # 5. Return structured JSON result from worker container
+    if task_result.result_json:
+        parsed = json.loads(task_result.result_json)
+        output = parsed.get("value") if isinstance(parsed, dict) and "value" in parsed else parsed
+
+        if endpoint.is_asgi and isinstance(output, dict) and "status_code" in output:
+            body_bytes = (
+                base64.b64decode(output["body_b64"])
+                if "body_b64" in output
+                else str(output.get("body", "")).encode("utf-8")
+            )
+            resp_headers = {}
+            for k, v in output.get("headers", []):
+                k_lower = str(k).lower()
+                if k_lower not in ("transfer-encoding", "connection", "content-length"):
+                    resp_headers[str(k)] = str(v)
+            return Response(
+                content=body_bytes,
+                status_code=output["status_code"],
+                headers=resp_headers,
+            )
+
+        return output
+
+    return {"status": "COMPLETED"}
+
+
+@router.websocket("/web/{app_name}/{function_name}")
+@router.websocket("/web/{app_name}/{function_name}/{subpath:path}")
+async def handle_asgi_websocket(
+    websocket: WebSocket,
+    app_name: str,
+    function_name: str,
+    subpath: str = ""
+):
+    key = f"{app_name}/{function_name}"
+    if key not in state.web_endpoints:
+        await websocket.close(code=4004, reason=f"Endpoint {key} not found")
+        return
+
+    endpoint = state.web_endpoints[key]
+    if not endpoint.is_asgi:
+        await websocket.close(code=4000, reason="Endpoint is not an ASGI app")
+        return
+
+    if endpoint.auth:
+        ws_token = (
+            extract_bearer_token(websocket.headers.get("authorization"))
+            or websocket.query_params.get("token")
+        )
+        auth = verify_ws_token(ws_token, required_role="member")
+        if auth is None:
+            await websocket.close(code=4001, reason="Unauthorized")
+            return
+        try:
+            enforce_org_ownership(endpoint.org_id, auth, "Web endpoint")
+        except HTTPException:
+            await websocket.close(code=4003, reason="Forbidden")
+            return
+
+    try:
+        authorize_volume_mounts(endpoint.volumes, endpoint.org_id)
+    except HTTPException:
+        await websocket.close(code=4003, reason="Volume access denied")
+        return
+
+    task_id = str(uuid.uuid4())
+    worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
+    worker_ws = state.worker_sockets.get(worker.worker_id) if worker else None
+    if not worker or not worker_ws:
+        GPUInventoryManager.release_gpu(task_id)
+        await websocket.close(code=1013, reason="No active worker available for ASGI WebSocket")
+        return
+
+    endpoint.total_invocations += 1
+    Database.increment_endpoint_invocations(app_name, function_name)
+
+    path_val = "/" + subpath.lstrip("/") if subpath else "/"
+    headers_list = [[k.lower(), v] for k, v in websocket.headers.items()]
+    invocation = {
+        "mode": "asgi_ws",
+        "function_name": endpoint.function_name,
+        "ws_scope": {
+            "path": path_val,
+            "query_string_b64": base64.b64encode(websocket.url.query.encode("utf-8")).decode("ascii"),
+            "headers": headers_list,
+            "client": [websocket.client.host, websocket.client.port] if websocket.client else ["127.0.0.1", 12345],
+            "server": [websocket.url.hostname or "127.0.0.1", websocket.url.port or 8080],
+            "root_path": f"/web/{app_name}/{function_name}",
+        },
+    }
+
+    out_queue: asyncio.Queue = asyncio.Queue()
+    state.asgi_ws_out_queues[task_id] = out_queue
+
+    task = TaskRecord(
+        task_id=task_id,
+        org_id=endpoint.org_id,
+        app_name=endpoint.app_name,
+        function_name=endpoint.function_name,
+        image=endpoint.image,
+        image_recipe=endpoint.image_recipe,
+        volumes=endpoint.volumes,
+        gpu=endpoint.gpu,
+        timeout=endpoint.timeout,
+        keep_warm=endpoint.keep_warm,
+        payload_b64=endpoint.payload_b64,
+        invocation=invocation,
+        attempt_count=1,
+        status="RUNNING",
+        worker_id=worker.worker_id,
+        started_at=time.time(),
+    )
+    state.tasks[task_id] = task
+    worker.active_tasks += 1
+
+    try:
+        await worker_ws.send_json({
+            "type": "RUN_TASK",
+            "task_id": task_id,
+            "org_id": endpoint.org_id,
+            "app_name": endpoint.app_name,
+            "function_name": endpoint.function_name,
+            "image": endpoint.image,
+            "image_recipe": endpoint.image_recipe,
+            "volumes": endpoint.volumes,
+            "gpu": endpoint.gpu,
+            "allocated_gpu_uuids": gpu_uuids,
+            "timeout": endpoint.timeout,
+            "keep_warm": endpoint.keep_warm,
+            "payload_b64": endpoint.payload_b64,
+            "invocation": invocation,
+        })
+    except Exception:
+        worker.active_tasks = max(0, worker.active_tasks - 1)
+        state.asgi_ws_out_queues.pop(task_id, None)
+        GPUInventoryManager.release_gpu(task_id)
+        await websocket.close(code=1013, reason="Failed to dispatch WebSocket to worker")
+        return
+
+    accepted_event = asyncio.Event()
+    closed_flag = False
+
+    async def _pump_worker_to_client():
+        nonlocal closed_flag
+        while True:
+            ev = await out_queue.get()
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("event") == "close":
+                closed_flag = True
+                accepted_event.set()
+                try:
+                    await websocket.close(code=int(ev.get("code", 1011)), reason=str(ev.get("reason", ""))[:120])
+                except Exception:
+                    pass
+                return
+            etype = ev.get("type")
+            if etype == "websocket.accept":
+                await websocket.accept(subprotocol=ev.get("subprotocol"))
+                accepted_event.set()
+            elif etype == "websocket.send":
+                if ev.get("text") is not None:
+                    await websocket.send_text(ev["text"])
+                elif ev.get("bytes_b64") is not None:
+                    await websocket.send_bytes(base64.b64decode(ev["bytes_b64"]))
+            elif etype == "websocket.close":
+                closed_flag = True
+                accepted_event.set()
+                try:
+                    await websocket.close(code=int(ev.get("code", 1000)))
+                except Exception:
+                    pass
+                return
+
+    async def _pump_client_to_worker():
+        await accepted_event.wait()
+        if closed_flag:
+            return
+        while True:
+            try:
+                msg = await websocket.receive()
+            except WebSocketDisconnect as e:
+                await worker_ws.send_json({
+                    "type": "ASGI_WS_FRAME",
+                    "task_id": task_id,
+                    "frame": {"type": "websocket.disconnect", "code": e.code},
+                })
+                return
+            frame: Dict[str, Any] = {"type": msg.get("type", "websocket.receive")}
+            if msg.get("text") is not None:
+                frame["text"] = msg["text"]
+            if msg.get("bytes") is not None:
+                frame["bytes_b64"] = base64.b64encode(msg["bytes"]).decode("ascii")
+            if msg.get("code") is not None:
+                frame["code"] = msg["code"]
+            await worker_ws.send_json({"type": "ASGI_WS_FRAME", "task_id": task_id, "frame": frame})
+            if frame["type"] == "websocket.disconnect":
+                return
+
+    try:
+        worker_task = asyncio.create_task(_pump_worker_to_client())
+        client_task = asyncio.create_task(_pump_client_to_worker())
+        done, pending = await asyncio.wait(
+            {worker_task, client_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for p in pending:
+            p.cancel()
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        state.asgi_ws_out_queues.pop(task_id, None)
+        GPUInventoryManager.release_gpu(task_id)
+        try:
+            await worker_ws.send_json({"type": "CANCEL_TASK", "task_id": task_id})
+        except Exception:
+            pass
+        if task.status == "RUNNING":
+            async with state.lock:
+                if task.status == "RUNNING":
+                    task.status = "CANCELED"
+                    task.completed_at = time.time()
+                    w = state.workers.get(worker.worker_id)
+                    if w:
+                        w.active_tasks = max(0, w.active_tasks - 1)
+

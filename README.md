@@ -1,0 +1,97 @@
+# Fereld
+
+Fereld is a self-hosted platform for deploying applications and running Python workloads on machines you control.
+
+You run a control plane on one machine and connect workers from your servers or workstations. Fereld schedules tasks onto those workers, runs them in Docker containers, and manages application deployments behind a Caddy reverse proxy.
+
+Status: developer preview. Run only code you trust. See [Limitations](docs/LIMITATIONS.md).
+
+License: Apache 2.0.
+
+![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
+
+The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
+
+## Quickstart
+
+Requirements: Linux or macOS, Python 3.9 or newer, and a running Docker daemon.
+
+```bash
+git clone https://github.com/sasivardhini/fereld.git
+cd fereld
+./install.sh
+./fereld_up.sh
+```
+
+This starts the control plane and one local worker on `http://127.0.0.1:8080`. The dashboard is at `http://127.0.0.1:8080/dashboard`.
+
+Save this as `hello.py` and run it with `.venv/bin/python hello.py`:
+
+```python
+import fereld
+
+app = fereld.App("hello")
+
+@app.function(cpu=1.0, memory=512)
+def square(x: int) -> int:
+    return x * x
+
+if __name__ == "__main__":
+    print(square.remote(12))  # runs in a container on a worker, prints 144
+```
+
+Stop everything with `./fereld_down.sh`.
+
+On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `fereld_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
+
+## What it does
+
+- Remote Python functions: decorate a function with `@app.function` and call `.remote()`, `.map()` or `.spawn()`. Examples are in [examples/](examples/).
+- Workers: connect another machine with `fereld worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
+- Application hosting: deploy a Git repository or Docker Compose project, keep a release history, and roll back to an earlier image digest. See the [hosting guide](docs/hosting.md).
+- Managed services: Postgres, Redis and other templates run as containers next to your apps.
+- Sandboxes: run trusted workloads with additional gVisor (`runsc`) isolation and restricted networking. Hostile multi-tenant workloads are not qualified. See [sandbox runtimes](docs/sandbox-runtimes.md).
+- Inference forwarding: an OpenAI-compatible `/v1/inference/chat/completions` route that forwards to a local Ollama, llama.cpp, vLLM or SGLang server and records token usage per organization.
+- Coding agents: an MCP server (`fereld-mcp`) that lets an agent plan deployments, with a human approval required before changes run. See [agent integrations](docs/AGENT_INTEGRATIONS.md).
+- Access control: API keys stored hashed, organizations, roles and an audit log.
+
+## What is tested
+
+Every push to `main` runs [CI](.github/workflows/ci.yml) on GitHub-hosted Ubuntu runners:
+
+| CI job | What it exercises |
+| --- | --- |
+| test-and-lint (Python 3.10, 3.11) | Unit and integration tests against PostgreSQL 17, a 90% coverage gate on core modules, Ruff, package build |
+| Real Docker worker smoke test | SDK call, control plane and a Docker worker, end to end |
+| Real Compose hosting smoke test | Deploying an HTTP app, routing through Caddy, upgrading and rolling back |
+| Real gVisor sandbox smoke test | A task running under `runsc`, blocked outbound network, headless Chromium inside gVisor |
+| Real PostgreSQL persistence and runtime | Storage, SQLite-to-Postgres migration, task execution backed by Postgres |
+| TypeScript SDK and dashboard | Build, plus a Playwright test of the dashboard against a live backend |
+| Docker images | Control plane and worker images build |
+
+Tested by hand, not in CI: Ollama inference forwarding on a Mac, and CUDA on one NVIDIA Tesla T4 (Google Colab). See [benchmark results](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
+
+Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, Firecracker and Kata, SkyPilot cloud provisioning, Temporal beyond timer workflows, public ACME certificates, clusters with more than a few workers, and long-running soak tests.
+
+## Architecture
+
+```
+SDK / CLI / MCP client / OpenAI-compatible client
+                    |
+                    v
+Control plane: FastAPI, PostgreSQL or SQLite, Caddy
+  scheduler with leases and fencing, hosting, inference gateway, RBAC, audit log
+                    |  outbound WebSocket from each worker
+                    v
+Workers: Docker, optional gVisor, optional NVIDIA GPUs
+```
+
+More detail: [architecture](docs/ARCHITECTURE.md), [API and SDK](docs/API_AND_SDK.md), [deployment profiles](docs/DEPLOYMENT_PROFILES.md), [production operations](docs/production-operations.md), [disaster recovery](docs/DISASTER_RECOVERY.md).
+
+## How this is built
+
+Fereld is written by one maintainer with heavy use of AI coding assistants. I review and test what goes in, and CI has to pass before anything merges. If something in the code or docs looks wrong, please open an issue.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [roadmap](ROADMAP.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.

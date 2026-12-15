@@ -1,0 +1,48 @@
+version: "3.8"
+
+services:
+  control-plane:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.control-plane
+    image: fereld/control-plane:1.6.0
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - fereld-data:/tmp/fereld_runs
+      - fereld-volumes:/tmp/fereld_volumes
+    environment:
+      - FERELD_PORT=8080
+      - FERELD_HOST=0.0.0.0
+      - FERELD_API_KEY=${FERELD_API_KEY:?Set FERELD_API_KEY in your environment before starting}
+      - FERELD_CLUSTER_TOKEN=${FERELD_CLUSTER_TOKEN:?Set FERELD_CLUSTER_TOKEN in your environment before starting}
+      - FERELD_DB_PATH=/tmp/fereld_runs/fereld.db
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  worker-node:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile.worker
+    image: fereld/worker-agent:1.6.0
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - fereld-volumes:/tmp/fereld_volumes
+      - fereld-data:/tmp/fereld_runs
+    depends_on:
+      - control-plane
+    environment:
+      - FERELD_CLUSTER_TOKEN=${FERELD_CLUSTER_TOKEN:?Set FERELD_CLUSTER_TOKEN in your environment before starting}
+      - FERELD_PRECACHE_IMAGES=python:3.10-slim
+    command: ["--server", "http://control-plane:8080", "--region", "cloud"]
+
+volumes:
+  fereld-data:
+  fereld-volumes:

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fereld — Your machines. One cloud.</title>
+  <meta name="description" content="Self-hosted control plane for deploying applications, databases, Python workloads, and AI inference on machines you control.">
+  <style>
+    :root {
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --text: #111315;
+      --muted: #5a6069;
+      --border: #e5e7eb;
+      --accent: #0f4c81;
+      --code-bg: #f3f4f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    main { max-width: 760px; margin: 0 auto; padding: 48px 24px 80px; }
+    nav {
+      display: flex;
+      gap: 20px;
+      padding-bottom: 24px;
+      margin-bottom: 40px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.92rem;
+    }
+    nav a { color: var(--muted); text-decoration: none; font-weight: 500; }
+    nav a:hover { color: var(--text); }
+    .badge {
+      display: inline-block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: #e8f0f8;
+      padding: 3px 10px;
+      border-radius: 4px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 2.25rem; line-height: 1.2; margin: 0 0 12px; letter-spacing: -0.02em; }
+    .lead { font-size: 1.12rem; color: var(--muted); margin: 0 0 32px; }
+    h2 { font-size: 1.2rem; margin: 40px 0 12px; letter-spacing: -0.01em; }
+    p, li { margin: 0 0 12px; }
+    ul { padding-left: 20px; }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      padding: 14px 16px;
+      overflow-x: auto;
+      font: 13.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+      border-radius: 6px;
+      margin: 12px 0 20px;
+    }
+    code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; }
+    a { color: var(--accent); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin: 16px 0 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px 16px;
+    }
+    .card strong { display: block; margin-bottom: 4px; font-size: 0.98rem; }
+    .card span { color: var(--muted); font-size: 0.9rem; }
+    footer {
+      margin-top: 56px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+<main>
+  <nav>
+    <a href="https://github.com/sasivardhini/fereld">GitHub</a>
+    <a href="https://github.com/sasivardhini/fereld#readme">Docs</a>
+    <a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects">Examples</a>
+    <a href="https://github.com/sasivardhini/fereld/blob/main/docs/LIMITATIONS.md">Limitations</a>
+  </nav>
+
+  <span class="badge">v1.7.0 · Apache 2.0</span>
+  <h1>Your machines. One cloud.</h1>
+  <p class="lead">Fereld is an open-source, self-hosted control plane for deploying applications, managed databases, distributed Python tasks, and AI inference across hardware you own.</p>
+
+  <h2>Quickstart</h2>
+  <p>Requires Python 3.9+ and Docker.</p>
+<pre>git clone https://github.com/sasivardhini/fereld.git
+cd fereld
+./install.sh
+./fereld_up.sh</pre>
+
+  <p>Run a function on a connected worker:</p>
+<pre>import fereld
+
+app = fereld.App("hello")
+
+@app.function(cpu=1.0, memory=512)
+def square(x: int) -&gt; int:
+    return x * x
+
+if __name__ == "__main__":
+    print(square.remote(12))  # 144</pre>
+
+  <p>Join a second machine on your LAN with <code>fereld worker join --server http://&lt;host&gt;:8080 --token &lt;token&gt;</code>, and stop the local stack with <code>./fereld_down.sh</code>.</p>
+
+  <h2>Core capabilities</h2>
+  <div class="grid">
+    <div class="card">
+      <strong>Manifest deployments</strong>
+      <span>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</span>
+    </div>
+    <div class="card">
+      <strong>GPU &amp; CPU scheduling</strong>
+      <span>UUID-pinned NVIDIA GPU reservations, lease-fenced workers, and Docker/gVisor isolation.</span>
+    </div>
+    <div class="card">
+      <strong>Local AI inference</strong>
+      <span>OpenAI-compatible routing to Ollama, llama.cpp, vLLM, and SGLang endpoints.</span>
+    </div>
+    <div class="card">
+      <strong>Agent-native MCP</strong>
+      <span>Plan infrastructure changes over MCP with server-issued, action-bound human approvals.</span>
+    </div>
+  </div>
+
+  <h2>Example projects</h2>
+  <ul>
+    <li><a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects/01_private_chat">Private chat app</a> (Postgres + Ollama + Open WebUI)</li>
+    <li><a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects/02_fastapi_postgres">FastAPI + PostgreSQL</a></li>
+    <li><a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects/03_python_batch_processing">Python batch processing</a></li>
+    <li><a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects/04_private_rag">Private document search (RAG)</a></li>
+    <li><a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects/05_gpu_inference_api">GPU inference API</a></li>
+  </ul>
+
+  <p>See the <a href="https://github.com/sasivardhini/fereld#what-is-tested">README</a> for exact CI coverage, hardware-qualification scripts, and known limitations.</p>
+
+  <footer>Apache 2.0 License · Report security vulnerabilities privately via <a href="https://github.com/sasivardhini/fereld/security/advisories/new">GitHub Security Advisories</a>.</footer>
+</main>
+</body>
+</html>
