@@ -96,6 +96,9 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
             hw = detect_hardware()
         self.assertEqual(hw["gpus"][0]["uuid"], "GPU-abc-123")
         self.assertEqual(hw["gpus"][0]["name"], "NVIDIA Tesla T4")
+        t4 = {"gpus": [{"uuid": "GPU-abc-123", "name": "Tesla T4"}]}
+        requests = FereldWorker._build_gpu_device_requests("T4", t4, ["GPU-abc-123"])
+        self.assertEqual(requests[0].device_ids, ["GPU-abc-123"])
 
         # Missing allocated UUIDs must never expose every device.
         specs = {"gpus": [{"uuid": "GPU-abc-123", "name": "NVIDIA Tesla T4"}]}

@@ -519,7 +519,13 @@ class FereldWorker:
         if not use_gpu:
             return []
         gpus = (specs or {}).get("gpus") or []
-        has_nvidia = any("nvidia" in str(g.get("name", "")).lower() for g in gpus)
+        # nvidia-smi may report "Tesla T4" or "GeForce RTX 4090" without
+        # the vendor name. The hardware UUID is the more reliable signal.
+        has_nvidia = any(
+            str(g.get("uuid") or "").startswith(("GPU-", "MIG-"))
+            or "nvidia" in str(g.get("name", "")).lower()
+            for g in gpus
+        )
         if has_nvidia:
             uuids = [str(u) for u in (allocated_gpu_uuids or []) if str(u).strip()]
             if not uuids:

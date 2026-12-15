@@ -559,6 +559,56 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
             res = asyncio.run(call.get_async(timeout=5.0))
             self.assertEqual(res, "recovered-result")
 
+    def test_gpu_reservations_reach_immediate_and_queued_worker_dispatch(self):
+        from control_plane import config
+        from control_plane.main import app
+        from control_plane.state import state, WorkerInfo
+
+        headers = {
+            "Authorization": f"Bearer {config.ADMIN_API_KEY}",
+            "Content-Type": "application/json",
+        }
+        gpu_ids = ["GPU-dispatch-a100-0", "GPU-dispatch-a100-1"]
+        gpus = [{"uuid": uid, "name": "NVIDIA A100", "vram_total_mb": 40960} for uid in gpu_ids]
+        payload = json.dumps({
+            "app_name": "gpu-dispatch", "function_name": "fn",
+            "image": "python:3.10-slim", "gpu": "A100:2",
+            "payload_b64": "eA==",
+        }).encode("utf-8")
+
+        async def exercise():
+            ws = MagicMock()
+            ws.send_json = AsyncMock()
+            ws.close = AsyncMock()
+            worker = WorkerInfo(worker_id="gpu-dispatch-worker", hostname="gpu-host",
+                                gpus=gpus, cpu_count=8, ram_gb=16, max_containers=1)
+            await state.register_worker(worker, ws)
+            status, raw = await _asgi_request(app, "POST", "/v1/tasks", headers=headers, body=payload)
+            self.assertEqual(status, 200, raw)
+            first_id = json.loads(raw)["task_id"]
+            first = ws.send_json.call_args.args[0]
+            self.assertEqual(first["task_id"], first_id)
+            self.assertEqual(sorted(first["allocated_gpu_uuids"]), sorted(gpu_ids))
+
+            status, raw = await _asgi_request(app, "POST", "/v1/tasks", headers=headers, body=payload)
+            self.assertEqual(status, 200, raw)
+            second = json.loads(raw)
+            self.assertEqual(second["status"], "QUEUED")
+            self.assertEqual(ws.send_json.await_count, 1)
+
+            self.assertTrue(await state.notify_task_complete(
+                first_id, "eA==", worker_id=worker.worker_id,
+                attempt_id=first["attempt_id"], fencing_token=first["fencing_token"],
+            ))
+            await state.dispatch_next_pending()
+            await asyncio.sleep(0)
+            dispatched = [c.args[0] for c in ws.send_json.call_args_list
+                          if c.args[0].get("task_id") == second["task_id"]]
+            self.assertEqual(len(dispatched), 1)
+            self.assertEqual(sorted(dispatched[0]["allocated_gpu_uuids"]), sorted(gpu_ids))
+
+        asyncio.run(exercise())
+
     def test_worker_nvidia_gpu_device_request_passthrough_and_token_resolution(self):
         from agent.worker import FereldWorker, _resolve_worker_cluster_token
         from fereld.config import Config

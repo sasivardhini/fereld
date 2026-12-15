@@ -128,6 +128,16 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
     desired_names = set(manifest["services"])
     if prior_names - desired_names:
         raise NotImplementedError("Removing manifest services is not supported yet")
+    for action in plan["actions"]:
+        prev = (existing.get("services") or {}).get(action["service"])
+        if not prev:
+            continue
+        if prev.get("kind") != action["kind"]:
+            raise NotImplementedError("Changing an existing manifest service kind is not supported")
+        if action["kind"] == "managed_service" and prev.get("template") != action["template"]:
+            raise NotImplementedError("Changing an existing managed service template is not supported")
+        if action["kind"] == "app" and prev.get("port") != action["port"]:
+            raise NotImplementedError("Changing an existing manifest app port is not supported")
     if existing.get("project_id"):
         project_id = existing["project_id"]
         env_id = existing["env_id"]
@@ -206,10 +216,14 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
     restored_services: Dict[str, Any] = dict(current_services)
     for sname, prev_svc in (target.get("services") or {}).items():
         if prev_svc.get("kind") == "app" and prev_svc.get("app_id") and prev_svc.get("deployment_id"):
+            if current_services[sname].get("deployment_id") == prev_svc["deployment_id"]:
+                continue
             rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"])
-            if rb.get("status") != "ACTIVE":
+            # HostingPlatform returns the updated hosted_apps row, not an
+            # app_deployments row. Track the newly created rollback deployment.
+            if rb.get("status") != "RUNNING" or not rb.get("active_deployment_id"):
                 raise RuntimeError(f"Manifest rollback failed for '{sname}'")
-            restored_services[sname] = {**prev_svc, "status": rb["status"], "deployment_id": rb.get("deployment_id", prev_svc["deployment_id"])}
+            restored_services[sname] = {**prev_svc, "status": "ACTIVE", "deployment_id": rb["active_deployment_id"]}
 
     updated = {**existing, "services": restored_services, "history": history, "status": "ROLLED_BACK"}
     Database.save_provider_resource("manifest", proj_key, org_id, updated)

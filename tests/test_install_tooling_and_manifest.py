@@ -169,7 +169,7 @@ services:
                 {"deployment_id": "dep-1", "status": "ACTIVE"},
                 {"deployment_id": "dep-2", "status": "ACTIVE"},
             ]) as m_dep,
-            patch.object(HostingPlatform, "rollback_app", return_value={"deployment_id": "dep-1", "status": "ACTIVE"}) as m_rb,
+            patch.object(HostingPlatform, "rollback_app", return_value={"active_deployment_id": "dep-rollback", "status": "RUNNING"}) as m_rb,
         ):
             r1 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v1, dry_run=False), auth=member))
             self.assertNotEqual(r1["project_id"], "untrusted")
@@ -195,8 +195,9 @@ services:
 
             rb = asyncio.run(rollback_manifest_route("web-stack", confirm=True, auth=member))
             self.assertEqual(rb["status"], "ROLLED_BACK")
-            self.assertEqual(rb["services"]["api"]["deployment_id"], "dep-1")
-            m_rb.assert_called_once()
+            self.assertEqual(rb["services"]["api"]["deployment_id"], "dep-rollback")
+            self.assertEqual(rb["services"]["api"]["image"], "app:v1")
+            m_rb.assert_called_once_with(r1["services"]["api"]["app_id"], org, "dep-1")
 
 
 if __name__ == "__main__":
