@@ -511,16 +511,16 @@ class FereldWorker:
 
     @staticmethod
     def _build_gpu_device_requests(use_gpu, specs: dict, allocated_gpu_uuids: Optional[list] = None) -> list:
-        """Builds Docker NVIDIA GPU DeviceRequest list pinned to allocated UUIDs when available."""
+        """Builds Docker NVIDIA GPU DeviceRequest list pinned to scheduler-allocated UUIDs (fail-closed)."""
         if not use_gpu:
             return []
         gpus = (specs or {}).get("gpus") or []
         has_nvidia = any("nvidia" in str(g.get("name", "")).lower() for g in gpus)
         if has_nvidia:
             uuids = [str(u) for u in (allocated_gpu_uuids or []) if str(u).strip()]
-            if uuids:
-                return [docker.types.DeviceRequest(device_ids=uuids, capabilities=[["gpu"]])]
-            return [docker.types.DeviceRequest(count=-1, capabilities=[["gpu"]])]
+            if not uuids:
+                raise RuntimeError("GPU task refused: missing scheduler-allocated GPU UUIDs (fail-closed)")
+            return [docker.types.DeviceRequest(device_ids=uuids, capabilities=[["gpu"]])]
         return []
 
     @property
@@ -1049,11 +1049,7 @@ fn(*args, **kwargs)
             if use_gpu and not device_requests:
                 req_gpu_str = str(use_gpu).lower()
                 if "apple" not in req_gpu_str and "mps" not in req_gpu_str:
-                    await ws.send(json.dumps({
-                        "type": "LOG",
-                        "task_id": task_id,
-                        "data": "[Worker Warning] GPU requested, but host has no NVIDIA GPU passthrough; running without CUDA DeviceRequest.\n"
-                    }))
+                    raise RuntimeError("GPU requested, but host has no NVIDIA GPU passthrough (fail-closed)")
 
             container_env = {
                 "FERELD_CONTROL_PLANE_URL": c_server_url,

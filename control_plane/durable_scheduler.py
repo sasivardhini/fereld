@@ -47,21 +47,46 @@ def parse_memory_gb(mem: Optional[str]) -> float:
     return 0.25
 
 
-def _gpu_matches(worker_gpus: List[Dict[str, Any]], require_gpu: Union[bool, str, None]) -> bool:
-    if not require_gpu or str(require_gpu).lower() in ("0", "false", "none", ""):
+def _parse_gpu_requirement(require_gpu: Union[bool, int, str, None]) -> tuple:
+    """Returns (count, model_substring_or_none) for bool, int, 'A100:2', '2xA100', or 'T4'."""
+    if not require_gpu or str(require_gpu).strip().lower() in ("0", "false", "none", ""):
+        return 0, None
+    if isinstance(require_gpu, bool):
+        return 1, None
+    if isinstance(require_gpu, int):
+        return max(0, require_gpu), None
+    raw = str(require_gpu).strip()
+    low = raw.lower()
+    if low in ("true", "1", "yes"):
+        return 1, None
+    if low.isdigit():
+        return max(0, int(low)), None
+    if ":" in raw:
+        left, right = raw.rsplit(":", 1)
+        if right.strip().isdigit():
+            return max(1, int(right.strip())), (left.strip().lower() or None)
+    if "x" in low:
+        head, tail = low.split("x", 1)
+        if head.strip().isdigit() and tail.strip():
+            return max(1, int(head.strip())), tail.strip()
+    return 1, low
+
+
+def _gpu_matches(worker_gpus: List[Dict[str, Any]], require_gpu: Union[bool, int, str, None]) -> bool:
+    req_count, req_model = _parse_gpu_requirement(require_gpu)
+    if req_count <= 0:
         return True
     if not worker_gpus:
         return False
-    if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
-        target = require_gpu.lower()
-        return any(target in (g.get("name") or "").lower() for g in worker_gpus)
-    return len(worker_gpus) > 0
+    if req_model:
+        matching = [g for g in worker_gpus if req_model in (g.get("name") or "").lower()]
+        return len(matching) >= req_count
+    return len(worker_gpus) >= req_count
 
 
-def _required_gpu_count(require_gpu: Union[bool, str, None]) -> int:
-    if not require_gpu or str(require_gpu).lower() in ("0", "false", "none", ""):
-        return 0
-    return 1
+def _required_gpu_count(require_gpu: Union[bool, int, str, None]) -> int:
+    req_count, _ = _parse_gpu_requirement(require_gpu)
+    return req_count
 
 
 def _append_outbox(
@@ -577,17 +602,25 @@ class DurableScheduler:
 
                 allocated_gpu_uuids: List[str] = []
                 if req_gpu > 0:
+                    _, req_model = _parse_gpu_requirement(row_d.get("gpu"))
+                    req_vram_mb = int(float(row_d.get("vram_reserved_gb") or 0) * 1024)
                     cur.execute("SELECT COUNT(*) AS cnt FROM gpu_devices WHERE worker_id = ?", (worker_id,))
                     total_registered = int((cur.fetchone() or {"cnt": 0})["cnt"] or 0)
                     if total_registered > 0:
-                        gpu_sql = "SELECT device_uuid FROM gpu_devices WHERE worker_id = ? AND allocated_task_id IS NULL ORDER BY device_uuid ASC"
+                        gpu_sql = "SELECT device_uuid, name, vram_free_mb FROM gpu_devices WHERE worker_id = ? AND allocated_task_id IS NULL ORDER BY device_uuid ASC"
                         if conn.is_postgres:
                             gpu_sql += " FOR UPDATE"
                         cur.execute(gpu_sql, (worker_id,))
-                        free_uuids = [str(r["device_uuid"]) for r in cur.fetchall()]
-                        if len(free_uuids) < req_gpu:
+                        free_rows = [dict(r) for r in cur.fetchall()]
+                        matching_uuids = [
+                            str(r["device_uuid"])
+                            for r in free_rows
+                            if (not req_model or req_model in str(r.get("name") or "").lower())
+                            and (req_vram_mb <= 0 or int(r.get("vram_free_mb") or 0) >= req_vram_mb)
+                        ]
+                        if len(matching_uuids) < req_gpu:
                             continue
-                        allocated_gpu_uuids = free_uuids[:req_gpu]
+                        allocated_gpu_uuids = matching_uuids[:req_gpu]
 
                 new_fence = int(row_d.get("fencing_token") or 0) + 1
                 new_attempt_count = int(row_d.get("attempt_count") or 0) + 1

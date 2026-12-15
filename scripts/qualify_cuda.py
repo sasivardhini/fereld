@@ -10,6 +10,7 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 from typing import Any, Dict
 
 
@@ -94,7 +95,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Community NVIDIA GPU qualification for Fereld")
     parser.add_argument("--no-docker", action="store_true", help="Skip Docker --gpus container test")
     args = parser.parse_args()
-    print(json.dumps(run_cuda_qualification(execute_docker_gpu=not args.no_docker), indent=2))
+    result = run_cuda_qualification(execute_docker_gpu=not args.no_docker)
+    print(json.dumps(result, indent=2))
+    if result.get("status") == "FAILED":
+        sys.exit(1)
 
 
 if __name__ == "__main__":

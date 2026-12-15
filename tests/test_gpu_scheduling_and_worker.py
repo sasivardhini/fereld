@@ -87,6 +87,40 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
         self.assertEqual(hw["gpus"][0]["uuid"], "GPU-abc-123")
         self.assertEqual(hw["gpus"][0]["name"], "NVIDIA Tesla T4")
 
+        # Fail-closed: missing allocated_gpu_uuids must NOT fall back to count=-1
+        with self.assertRaises(RuntimeError):
+            FereldWorker._build_gpu_device_requests(True, specs, allocated_gpu_uuids=None)
+
+    def test_model_aware_multi_gpu_allocation_and_qualify_cuda_exit_code(self):
+        mixed_gpus = [
+            {"uuid": "GPU-T4-0", "name": "NVIDIA Tesla T4", "vram_total_mb": 15360},
+            {"uuid": "GPU-A100-0", "name": "NVIDIA A100-SXM4-80GB", "vram_total_mb": 81920},
+            {"uuid": "GPU-A100-1", "name": "NVIDIA A100-SXM4-80GB", "vram_total_mb": 81920},
+        ]
+        DurableScheduler.upsert_worker_state(
+            "gpu-mixed", "host-mixed", gpus=mixed_gpus, cpu_count=32, ram_gb=128.0, max_containers=8
+        )
+        DurableScheduler.enqueue_task({
+            "task_id": "multi-a100",
+            "org_id": "org-gpu",
+            "app_name": "train",
+            "function_name": "ddp",
+            "image": "python:3.10-slim",
+            "gpu": "A100:2",
+            "payload_b64": "eA==",
+        })
+        claimed = DurableScheduler.claim_next_task_for_worker("gpu-mixed", worker_gpus=mixed_gpus, cpu_count=32, ram_gb=128.0, max_containers=8)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(sorted(claimed["allocated_gpu_uuids"]), ["GPU-A100-0", "GPU-A100-1"])
+
+        # scripts/qualify_cuda.py must exit non-zero when status == "FAILED"
+        import sys
+        from scripts import qualify_cuda
+        with patch.object(sys, "argv", ["qualify_cuda.py"]), patch.object(qualify_cuda, "run_cuda_qualification", return_value={"status": "FAILED"}):
+            with self.assertRaises(SystemExit) as se:
+                qualify_cuda.main()
+            self.assertEqual(se.exception.code, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
