@@ -164,6 +164,36 @@ class DurableScheduler:
                     now,
                 ),
             )
+            for idx, g in enumerate(gpus or []):
+                if not isinstance(g, dict):
+                    continue
+                dev_uuid = str(g.get("uuid") or f"GPU-{worker_id}-{idx}")
+                dev_name = str(g.get("name") or "Unknown-GPU")
+                vram_total_raw = g.get("vram_total_mb") if g.get("vram_total_mb") is not None else g.get("memory_mb")
+                try:
+                    vram_total = int(float(vram_total_raw or 0))
+                except (TypeError, ValueError):
+                    vram_total = 0
+                vram_free_raw = g.get("vram_free_mb")
+                try:
+                    vram_free = int(float(vram_free_raw)) if vram_free_raw is not None else vram_total
+                except (TypeError, ValueError):
+                    vram_free = vram_total
+                mig = g.get("mig_profile")
+                cur.execute(
+                    """
+                    INSERT INTO gpu_devices (device_uuid, worker_id, name, vram_total_mb, vram_free_mb, mig_profile, allocated_task_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+                    ON CONFLICT (device_uuid) DO UPDATE SET
+                        worker_id = EXCLUDED.worker_id,
+                        name = EXCLUDED.name,
+                        vram_total_mb = EXCLUDED.vram_total_mb,
+                        vram_free_mb = EXCLUDED.vram_free_mb,
+                        mig_profile = EXCLUDED.mig_profile,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    (dev_uuid, worker_id, dev_name, vram_total, vram_free, mig, now),
+                )
 
     @staticmethod
     def update_worker_heartbeat(worker_id: str, ping_ms: float = 1.0) -> None:
@@ -545,6 +575,20 @@ class DurableScheduler:
                 if not fits:
                     continue
 
+                allocated_gpu_uuids: List[str] = []
+                if req_gpu > 0:
+                    cur.execute("SELECT COUNT(*) AS cnt FROM gpu_devices WHERE worker_id = ?", (worker_id,))
+                    total_registered = int((cur.fetchone() or {"cnt": 0})["cnt"] or 0)
+                    if total_registered > 0:
+                        gpu_sql = "SELECT device_uuid FROM gpu_devices WHERE worker_id = ? AND allocated_task_id IS NULL ORDER BY device_uuid ASC"
+                        if conn.is_postgres:
+                            gpu_sql += " FOR UPDATE"
+                        cur.execute(gpu_sql, (worker_id,))
+                        free_uuids = [str(r["device_uuid"]) for r in cur.fetchall()]
+                        if len(free_uuids) < req_gpu:
+                            continue
+                        allocated_gpu_uuids = free_uuids[:req_gpu]
+
                 new_fence = int(row_d.get("fencing_token") or 0) + 1
                 new_attempt_count = int(row_d.get("attempt_count") or 0) + 1
                 attempt_id = f"att_{uuid.uuid4().hex[:16]}"
@@ -586,6 +630,11 @@ class DurableScheduler:
                 )
                 if cur.rowcount == 0:
                     continue
+                for dev_uuid in allocated_gpu_uuids:
+                    cur.execute(
+                        "UPDATE gpu_devices SET allocated_task_id = ?, updated_at = ? WHERE device_uuid = ? AND allocated_task_id IS NULL",
+                        (row_d["task_id"], now, dev_uuid),
+                    )
 
                 cur.execute(
                     """
@@ -623,7 +672,12 @@ class DurableScheduler:
 
                 cur.execute("SELECT * FROM tasks WHERE task_id = ?", (row_d["task_id"],))
                 claimed = cur.fetchone()
-                return Database._hydrate_task_row(claimed) if claimed else None
+                if not claimed:
+                    return None
+                hydrated = Database._hydrate_task_row(claimed)
+                if allocated_gpu_uuids:
+                    hydrated["allocated_gpu_uuids"] = allocated_gpu_uuids
+                return hydrated
 
         return None
 
@@ -735,6 +789,8 @@ class DurableScheduler:
             if cur.rowcount == 0:
                 return {"accepted": False, "reason": "concurrent_state_change", "task": None}
 
+            cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
+
             if t.get("attempt_id"):
                 cur.execute(
                     "UPDATE task_attempts SET status = 'COMPLETED', completed_at = ? WHERE attempt_id = ?",
@@ -830,6 +886,8 @@ class DurableScheduler:
                 if cur.rowcount == 0:
                     return {"accepted": False, "reason": "concurrent_state_change", "action": "rejected", "task": None}
 
+                cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
+
                 _append_outbox(
                     cur,
                     task_id,
@@ -864,6 +922,8 @@ class DurableScheduler:
             )
             if cur.rowcount == 0:
                 return {"accepted": False, "reason": "concurrent_state_change", "action": "rejected", "task": None}
+
+            cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
 
             _record_dead_letter(cur, t, error, now)
             _append_outbox(
@@ -938,6 +998,7 @@ class DurableScheduler:
                         (rec_cnt + 1, next_retry, tid, fence),
                     )
                     if cur.rowcount > 0:
+                        cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (ts, tid))
                         _append_outbox(
                             cur,
                             tid,
@@ -970,6 +1031,7 @@ class DurableScheduler:
                         (ts, reason, reason, tid, fence),
                     )
                     if cur.rowcount > 0:
+                        cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (ts, tid))
                         _record_dead_letter(cur, t, reason, ts)
                         _append_outbox(
                             cur,

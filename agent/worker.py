@@ -423,21 +423,24 @@ def detect_hardware():
             else:
                 gpus.append({"name": entry, "memory_mb": 16384})
 
-    # 2. Check for NVIDIA GPUs via nvidia-smi
+    # 2. Check for NVIDIA GPUs via nvidia-smi (capture real UUIDs when available)
     if not gpus:
         try:
             smi = subprocess.run(
-                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                ["nvidia-smi", "--query-gpu=uuid,name,memory.total", "--format=csv,noheader,nounits"],
                 capture_output=True,
                 text=True
             )
             if smi.returncode == 0:
                 for line in smi.stdout.strip().split("\n"):
                     if line.strip():
-                        parts = line.split(",")
-                        name = parts[0].strip()
-                        mem = parts[1].strip() if len(parts) > 1 else "Unknown"
-                        gpus.append({"name": name, "memory_mb": mem})
+                        parts = [p.strip() for p in line.split(",")]
+                        if len(parts) >= 3:
+                            gpus.append({"uuid": parts[0], "name": parts[1], "memory_mb": parts[2]})
+                        elif len(parts) == 2:
+                            gpus.append({"name": parts[0], "memory_mb": parts[1]})
+                        else:
+                            gpus.append({"name": parts[0], "memory_mb": "Unknown"})
         except Exception:
             pass
 
@@ -501,13 +504,16 @@ class OpenModalWorker:
             return ["docker"]
 
     @staticmethod
-    def _build_gpu_device_requests(use_gpu, specs: dict) -> list:
-        """Builds Docker NVIDIA GPU DeviceRequest list when NVIDIA hardware is advertised."""
+    def _build_gpu_device_requests(use_gpu, specs: dict, allocated_gpu_uuids: Optional[list] = None) -> list:
+        """Builds Docker NVIDIA GPU DeviceRequest list pinned to allocated UUIDs when available."""
         if not use_gpu:
             return []
         gpus = (specs or {}).get("gpus") or []
         has_nvidia = any("nvidia" in str(g.get("name", "")).lower() for g in gpus)
         if has_nvidia:
+            uuids = [str(u) for u in (allocated_gpu_uuids or []) if str(u).strip()]
+            if uuids:
+                return [docker.types.DeviceRequest(device_ids=uuids, capabilities=[["gpu"]])]
             return [docker.types.DeviceRequest(count=-1, capabilities=[["gpu"]])]
         return []
 
@@ -1031,8 +1037,9 @@ fn(*args, **kwargs)
                 os.remove(old_path)
 
         if not is_warm_execution:
-            # GPU configuration
-            device_requests = self._build_gpu_device_requests(use_gpu, self.specs)
+            # GPU configuration (pin to scheduler-allocated GPU UUIDs when provided)
+            allocated_gpu_uuids = task_data.get("allocated_gpu_uuids") or []
+            device_requests = self._build_gpu_device_requests(use_gpu, self.specs, allocated_gpu_uuids=allocated_gpu_uuids)
             if use_gpu and not device_requests:
                 req_gpu_str = str(use_gpu).lower()
                 if "apple" not in req_gpu_str and "mps" not in req_gpu_str:
@@ -1046,6 +1053,8 @@ fn(*args, **kwargs)
                 "OPENMODAL_CONTROL_PLANE_URL": c_server_url,
                 "PYTHONPATH": "/workspace"
             }
+            if allocated_gpu_uuids:
+                container_env["CUDA_VISIBLE_DEVICES"] = ",".join(str(u) for u in allocated_gpu_uuids)
             if task_data.get("env"):
                 container_env.update(task_data["env"])
 
@@ -1470,7 +1479,7 @@ fn(*args, **kwargs)
         loop = asyncio.get_running_loop()
 
         try:
-            device_requests = self._build_gpu_device_requests(use_gpu, self.specs)
+            device_requests = self._build_gpu_device_requests(use_gpu, self.specs, allocated_gpu_uuids=msg.get("allocated_gpu_uuids"))
 
             def _spawn_shell():
                 c = self.docker_client.containers.run(
