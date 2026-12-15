@@ -21,25 +21,25 @@ def run_on_rtx_4090():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🎮 [Fereld] Testing Specific GPU Model Routing & Filtering")
+    print("[Fereld] Testing Specific GPU Model Routing & Filtering")
     print("=" * 65)
 
-    print("\n1️⃣  Testing Matching GPU Request (gpu='apple'):")
+    print("\n1. Testing Matching GPU Request (gpu='apple'):")
     try:
         res = run_on_apple_gpu.remote()
-        print(f"\033[32m✔ SUCCESS:\033[0m Task routed to matching worker: {res}")
+        print(f"\033[32mSUCCESS:\033[0m Task routed to matching worker: {res}")
     except Exception as e:
-        print(f"\033[31m❌ Failed:\033[0m {e}")
+        print(f"\033[31mFailed:\033[0m {e}")
 
-    print("\n2️⃣  Testing Non-Existent GPU Request (gpu='4090'):")
+    print("\n2. Testing Non-Existent GPU Request (gpu='4090'):")
     try:
         res = run_on_rtx_4090.remote()
-        print(f"\033[31m❌ Unexpected Success:\033[0m {res}")
+        print(f"\033[31mUnexpected Success:\033[0m {res}")
     except RuntimeError as e:
-        print(f"\033[32m✔ EXPECTED REJECTION:\033[0m Control plane rejected unavailable GPU:")
+        print(f"\033[32mEXPECTED REJECTION:\033[0m Control plane rejected unavailable GPU:")
         print(f"   {e}")
 
     print("\n" + "=" * 65)
-    print("✔ GPU Filtering Verification Complete!")
+    print("GPU Filtering Verification Complete!")
     print("=" * 65)
 

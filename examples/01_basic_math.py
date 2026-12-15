@@ -7,10 +7,10 @@ app = fereld.App("math-pipeline")
 def calculate_primes(limit: int):
     import platform
     import os
-    print(f"🚀 Running remotely inside isolated container!")
-    print(f"🖥️  Container OS: {platform.system()} {platform.release()}")
-    print(f"🐍 Python Version: {platform.python_version()}")
-    print(f"📦 PID: {os.getpid()}")
+    print(f"Running remotely inside isolated container!")
+    print(f"Container OS: {platform.system()} {platform.release()}")
+    print(f"Python Version: {platform.python_version()}")
+    print(f"PID: {os.getpid()}")
     print(f"Calculating primes up to {limit:,}...")
 
     primes = []
@@ -31,6 +31,6 @@ if __name__ == "__main__":
     result = calculate_primes.remote(50000)
     elapsed = time.time() - start
 
-    print("\n🎉 Return value received from remote worker:")
+    print("\nReturn value received from remote worker:")
     print(result)
-    print(f"⏱️ Total round-trip time: {elapsed:.2f}s")
+    print(f"Total round-trip time: {elapsed:.2f}s")

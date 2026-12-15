@@ -34,7 +34,7 @@ def ml_etl_dag(size: int):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 53: Dashboard Visual DAG Graph & Web Console")
+    print("Fereld Example 53: Dashboard Visual DAG Graph & Web Console")
     print("=" * 70)
 
     base_url = "http://localhost:8080"
@@ -42,7 +42,7 @@ def main():
     # 1. Execute Multi-Step DAG Workflow
     print("\n1. Executing multi-step ML ETL DAG pipeline...")
     result = ml_etl_dag.run(10)
-    print(f"✔ Pipeline Result: {result}")
+    print(f"Pipeline Result: {result}")
     assert result["r2_score"] == 0.985
     assert result["sample_sum"] == 45
 
@@ -54,16 +54,16 @@ def main():
     )
     with urllib.request.urlopen(status_req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        print(f"✔ Active Workers: {data['total_workers']}")
-        print(f"✔ Total Workflows: {data['total_workflows']}")
-        print(f"✔ Total Sandboxes: {data['total_sandboxes']}")
-        print(f"✔ Total LoRA Adapters: {data['total_loras']}")
-        print(f"✔ Total Custom Domains: {data['total_domains']}")
+        print(f"Active Workers: {data['total_workers']}")
+        print(f"Total Workflows: {data['total_workflows']}")
+        print(f"Total Sandboxes: {data['total_sandboxes']}")
+        print(f"Total LoRA Adapters: {data['total_loras']}")
+        print(f"Total Custom Domains: {data['total_domains']}")
 
         assert data["total_workflows"] >= 1
         last_wf = data["workflows"][0]
         step_names = [s["step_name"] for s in last_wf["steps"]]
-        print(f"✔ Visual DAG Steps Graph: {' ➔ '.join(step_names)}")
+        print(f"Visual DAG Steps Graph: {' -> '.join(step_names)}")
         assert "extract_dataset" in step_names
         assert "transform_features" in step_names
         assert "train_linear_model" in step_names
@@ -79,10 +79,10 @@ def main():
         assert "Programmatic Agentic Sandboxes" in html
         assert "Custom Vanity Domains" in html
         assert "Multi-Tenant Dynamic LoRA Adapters" in html
-        print("✔ Dashboard UI v1.6.0 validated with DAG graph and web console!")
+        print("Dashboard UI v1.6.0 validated with DAG graph and web console!")
 
     print("=" * 70)
-    print("🎉 Example 53 passed successfully!\n")
+    print("Example 53 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

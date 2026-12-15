@@ -25,7 +25,7 @@ def setup_secret_in_control_plane():
     }
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req) as res:
-        print("🔐 Registered named secret 'production-credentials' in Control Plane.")
+        print("Registered named secret 'production-credentials' in Control Plane.")
 
 setup_secret_in_control_plane()
 
@@ -55,14 +55,14 @@ def inspect_container_secrets():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🔐 [Fereld] Testing Secret Management (fereld.Secret)")
+    print("[Fereld] Testing Secret Management (fereld.Secret)")
     print("=" * 65)
 
     print("\nCalling inspect_container_secrets.remote()...")
     res = inspect_container_secrets.remote()
-    print("\n🎉 Return value from remote container:")
+    print("\nReturn value from remote container:")
     print(json.dumps(res, indent=2))
     print("\n" + "=" * 65)
-    print("✔ Secrets securely injected into container without hardcoding in git!")
+    print("Secrets securely injected into container without hardcoding in git!")
     print("=" * 65)
 

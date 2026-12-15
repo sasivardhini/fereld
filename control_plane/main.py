@@ -19,25 +19,20 @@ async def lifespan(app: FastAPI):
     state._load_from_db()
     if recovery["requeued"] or recovery["failed"]:
         print(
-            f"🔄 [Startup Recovery] Restored {recovery['requeued']} queued task(s) into dispatch queue; "
+            f"[Startup Recovery] Restored {recovery['requeued']} queued task(s) into dispatch queue; "
             f"marked {recovery['failed']} exhausted/unrecoverable task(s) FAILED."
         )
     scheduler.start()
     autoscaler.start()
     dev_note = ""
     if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
-        dev_note = f"\n   [Local Dev Mode] Ephemeral loopback credentials stored in: {DEV_SECRETS_FILE}"
-    banner = f"""
-    ╔════════════════════════════════════════════════════════════════════╗
-    ║       ⚡ Fereld Control Plane v1.7.0 - Online & Ready              ║
-    ║                                                                    ║
-    ║   • Web Dashboard:    http://{HOST}:{PORT}/dashboard
-    ║   • API Documentation: http://{HOST}:{PORT}/docs
-    ║   • OpenAI Gateway:   http://{HOST}:{PORT}/v1/chat/completions
-    ║   • Scale-to-Zero:    http://{HOST}:{PORT}/web/{{app}}/{{fn}}
-    ║   • Storage:          Persistent {database_backend()}
-    ╚════════════════════════════════════════════════════════════════════╝{dev_note}
-    """
+        dev_note = f"\n  local dev credentials: {DEV_SECRETS_FILE}"
+    banner = (
+        f"Fereld control plane 1.7.0 listening on http://{HOST}:{PORT}\n"
+        f"  dashboard: http://{HOST}:{PORT}/dashboard\n"
+        f"  API docs:  http://{HOST}:{PORT}/docs\n"
+        f"  storage:   {database_backend()}{dev_note}"
+    )
     print(banner)
     try:
         yield

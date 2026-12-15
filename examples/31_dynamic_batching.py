@@ -15,19 +15,19 @@ app = fereld.App("example-dynamic-batching")
 @app.function(batched=True, max_batch_size=4, wait_ms=100)
 def embed_batch(texts: list) -> list:
     import time
-    print(f"⚡ [Batch Worker] Processing batch of {len(texts)} items: {texts}")
+    print(f"[Batch Worker] Processing batch of {len(texts)} items: {texts}")
     # Simulate embedding generation
     time.sleep(0.2)
     return [f"EMBEDDING({t.upper()})" for t in texts]
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("⚡ Fereld: Dynamic Micro-Batching Verification")
+    print("Fereld: Dynamic Micro-Batching Verification")
     print("=" * 70)
 
     # 1. Test concurrent individual callers coalescing into micro-batches
     prompts = [f"doc_{i}" for i in range(8)]
-    print(f"👉 Launching 8 concurrent individual calls via .remote()...")
+    print(f"Launching 8 concurrent individual calls via .remote()...")
 
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
@@ -42,14 +42,14 @@ if __name__ == "__main__":
         assert p in results
         assert results[p] == f"EMBEDDING({p.upper()})"
 
-    print("\n✔ All 8 concurrent calls succeeded with exact individual results!")
+    print("\nAll 8 concurrent calls succeeded with exact individual results!")
 
     # 2. Test batched .map() execution
-    print("\n👉 Testing batched .map() over 12 items...")
+    print("\nTesting batched .map() over 12 items...")
     map_inputs = [f"item_{i}" for i in range(12)]
     map_results = list(embed_batch.map(map_inputs))
-    print(f"✔ Batched Map completed with {len(map_results)} results:")
+    print(f"Batched Map completed with {len(map_results)} results:")
     for inp, out in zip(map_inputs, map_results):
         assert out == f"EMBEDDING({inp.upper()})"
 
-    print("\n🎉 Example 31 (Dynamic Micro-Batching) PASSED successfully!")
+    print("\nExample 31 (Dynamic Micro-Batching) PASSED successfully!")

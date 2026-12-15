@@ -22,11 +22,11 @@ def generate_prediction(data: dict) -> dict:
 @app.function(schedule=fereld.Period(seconds=120))
 def health_monitor():
     import time
-    print(f"💓 [Health Monitor] Periodic check at {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"[Health Monitor] Periodic check at {time.strftime('%Y-%m-%d %H:%M:%S')}")
     return "healthy"
 
 @app.function(cpu=2.0, memory="1Gi", retries=3)
 def heavy_batch_processor(batch_id: str):
-    print(f"⚡ Processing batch {batch_id} with 2 CPUs and 1Gi RAM...")
+    print(f"Processing batch {batch_id} with 2 CPUs and 1Gi RAM...")
     return f"Batch {batch_id} completed successfully"
 

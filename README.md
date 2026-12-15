@@ -8,6 +8,10 @@ Status: developer preview. Run only code you trust. See [Limitations](docs/LIMIT
 
 License: Apache 2.0.
 
+![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
+
+The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
+
 ## Quickstart
 
 Requirements: Linux or macOS, Python 3.9 or newer, and a running Docker daemon.

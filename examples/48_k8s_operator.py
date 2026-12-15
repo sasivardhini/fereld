@@ -15,7 +15,7 @@ from deploy.k8s.operator import FereldK8sOperator
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 48: Kubernetes (K8s) Operator & Helm Integration")
+    print("Fereld Example 48: Kubernetes (K8s) Operator & Helm Integration")
     print("=" * 70)
 
     # 1. Verify CRD Definitions and Helm Configuration Files
@@ -31,14 +31,14 @@ def main():
 
     with open(helm_chart_path, "r") as f:
         chart_data = yaml.safe_load(f)
-        print(f"✔ Helm Chart: {chart_data['name']} (v{chart_data['version']}) - {chart_data['description']}")
+        print(f"Helm Chart: {chart_data['name']} (v{chart_data['version']}) - {chart_data['description']}")
         assert chart_data["name"] == "fereld"
         assert chart_data["version"] == "1.6.0"
 
     with open(helm_values_path, "r") as f:
         values_data = yaml.safe_load(f)
-        print(f"✔ Helm Configured Control Plane Replicas: {values_data['controlPlane']['replicaCount']}")
-        print(f"✔ Helm GPU Worker NodeSelector: {values_data['workerDaemonSet']['nodeSelector']}")
+        print(f"Helm Configured Control Plane Replicas: {values_data['controlPlane']['replicaCount']}")
+        print(f"Helm GPU Worker NodeSelector: {values_data['workerDaemonSet']['nodeSelector']}")
         assert values_data["controlPlane"]["service"]["port"] == 8080
 
     # 2. Test Kubernetes Operator CRD Reconciliation
@@ -55,7 +55,7 @@ def main():
         "gpuCount": 2
     }
     gpu_result = operator.reconcile_function(gpu_spec)
-    print(f"✔ Reconciliation Result: {gpu_result}")
+    print(f"Reconciliation Result: {gpu_result}")
     assert gpu_result["status"] == "RECONCILED"
     assert gpu_result["resources"]["nvidia.com/gpu"] == "2"
 
@@ -68,27 +68,27 @@ def main():
         "gpu": False
     }
     cpu_result = operator.reconcile_function(cpu_spec)
-    print(f"✔ Reconciliation Result: {cpu_result}")
+    print(f"Reconciliation Result: {cpu_result}")
     assert cpu_result["status"] == "RECONCILED"
     assert "nvidia.com/gpu" not in cpu_result["resources"]
 
     # 5. Verify Generated Pod Manifests
     print("\n5. Inspecting synthesized Kubernetes Pod manifests...")
     managed = operator.list_managed_functions()
-    print(f"✔ Operator Managed Functions: {managed}")
+    print(f"Operator Managed Functions: {managed}")
     assert "sdxl-inference/generate" in managed
     assert "data-processing/etl_pipeline" in managed
 
     gpu_pod = operator.managed_functions["sdxl-inference/generate"]
-    print(f"✔ Pod Name: {gpu_pod['metadata']['name']}")
-    print(f"✔ Namespace: {gpu_pod['metadata']['namespace']}")
-    print(f"✔ Container Image: {gpu_pod['spec']['containers'][0]['image']}")
-    print(f"✔ Container GPU Limits: {gpu_pod['spec']['containers'][0]['resources']['limits']}")
+    print(f"Pod Name: {gpu_pod['metadata']['name']}")
+    print(f"Namespace: {gpu_pod['metadata']['namespace']}")
+    print(f"Container Image: {gpu_pod['spec']['containers'][0]['image']}")
+    print(f"Container GPU Limits: {gpu_pod['spec']['containers'][0]['resources']['limits']}")
     assert gpu_pod["metadata"]["labels"]["fereld.com/app"] == "sdxl-inference"
     assert gpu_pod["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "2"
 
     print("=" * 70)
-    print("🎉 Example 48 passed successfully!\n")
+    print("Example 48 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

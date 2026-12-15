@@ -148,7 +148,7 @@ class CronScheduler:
             pass
         self.is_running = True
         self.task = asyncio.create_task(self._loop())
-        print("⏰ [Cron Scheduler] Active and monitoring background jobs.")
+        print("[Cron Scheduler] Active and monitoring background jobs.")
 
     def stop(self):
         self.is_running = False
@@ -196,7 +196,7 @@ class CronScheduler:
                 except Exception:
                     pass
             Database.update_sandbox_status(sb_id, "TERMINATED", terminated=True)
-            print(f"⏱️  [Sandbox TTL Expired] Reaped sandbox {sb_id[:8]} (timeout={sb.get('timeout')}s)")
+            print(f"[Sandbox TTL Expired] Reaped sandbox {sb_id[:8]} (timeout={sb.get('timeout')}s)")
 
     async def _loop(self):
         while self.is_running:
@@ -317,7 +317,7 @@ class CronScheduler:
         # 2. Dispatch task to worker
         worker = state.find_available_worker(require_gpu=job.get("gpu", False))
         if not worker:
-            print(f"⏰ [Cron Skipped] {job_key} - No worker available.")
+            print(f"[Cron Skipped] {job_key} - No worker available.")
             return
 
         task_id = str(uuid.uuid4())
@@ -339,7 +339,7 @@ class CronScheduler:
         try:
             authorize_volume_mounts(task.volumes, task.org_id)
         except HTTPException as exc:
-            print(f"⏰ [Cron Skipped] {job_key} - {exc.detail}")
+            print(f"[Cron Skipped] {job_key} - {exc.detail}")
             return
         state.tasks[task_id] = task
         Database.save_task(task.dict())
@@ -348,7 +348,7 @@ class CronScheduler:
         ws = state.worker_sockets.get(worker.worker_id)
         if ws:
             try:
-                print(f"⏰ [Cron Dispatched] {job_key} -> Task {task_id[:8]} on worker {worker.worker_id[:8]}")
+                print(f"[Cron Dispatched] {job_key} -> Task {task_id[:8]} on worker {worker.worker_id[:8]}")
                 await ws.send_json({
                     "type": "RUN_TASK",
                     "task_id": task_id,

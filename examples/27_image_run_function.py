@@ -15,7 +15,7 @@ def bake_model_weights():
     os.makedirs("/opt/models", exist_ok=True)
     with open("/opt/models/weights.bin", "w") as f:
         f.write("FERELD_PRE_BAKED_WEIGHTS_V1")
-    print("🔥 [bake_model_weights] Wrote /opt/models/weights.bin during Docker build!", flush=True)
+    print("[bake_model_weights] Wrote /opt/models/weights.bin during Docker build!", flush=True)
 
 # Build image with the Python function executed at build time
 image = (
@@ -40,10 +40,10 @@ def verify_baked_weights() -> dict:
     }
 
 if __name__ == "__main__":
-    print("🚀 Testing Image.run_function() build-time execution...")
+    print("Testing Image.run_function() build-time execution...")
     res = verify_baked_weights.remote()
-    print("✔ Execution Result:", res)
+    print("Execution Result:", res)
     assert res["file_exists"] is True, f"Expected /opt/models/weights.bin to exist! Got: {res}"
     assert res["content"] == "FERELD_PRE_BAKED_WEIGHTS_V1", f"Unexpected content: {res}"
-    print("🎉 Example 27 (Image.run_function) PASSED perfectly!")
+    print("Example 27 (Image.run_function) PASSED perfectly!")
 

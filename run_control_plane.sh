@@ -7,6 +7,6 @@ if [ -d ".venv" ]; then
 fi
 
 export PYTHONPATH="$(pwd)/control_plane:$PYTHONPATH"
-echo "🚀 Starting Fereld Control Plane on http://localhost:8080 ..."
+echo "Starting Fereld Control Plane on http://localhost:8080 ..."
 python3 -m uvicorn control_plane.main:app --host 0.0.0.0 --port 8080
 

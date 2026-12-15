@@ -13,14 +13,14 @@ class LLMModel:
     @fereld.enter()
     def load_heavy_weights(self):
         """Simulates loading 15GB model weights into GPU memory once."""
-        print(f"🧠 Loading heavy weights for '{self.model_name}'...")
+        print(f"Loading heavy weights for '{self.model_name}'...")
         time.sleep(1) # simulate weight loading
         self.weights_loaded = True
-        print(f"✔ Weights successfully loaded in GPU memory!")
+        print(f"Weights successfully loaded in GPU memory!")
 
     @fereld.method()
     def generate(self, prompt: str, max_tokens: int = 50):
-        print(f"⚡ Generating response for prompt: '{prompt}'...")
+        print(f"Generating response for prompt: '{prompt}'...")
         return {
             "model": self.model_name,
             "prompt": prompt,
@@ -34,6 +34,6 @@ if __name__ == "__main__":
 
     # Invocations run the enter() lifecycle on initialization
     res = model.generate.remote("What is serverless compute?", max_tokens=100)
-    print("\n🎉 Model Result:")
+    print("\nModel Result:")
     print(res)
 

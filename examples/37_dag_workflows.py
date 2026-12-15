@@ -14,7 +14,7 @@ app = fereld.App("example-dag-workflows")
 # Step 1: Ingestion
 @app.function()
 def fetch_dataset(source: str) -> dict:
-    print(f"📥 [ETL Step 1] Fetching dataset from '{source}'...")
+    print(f"[ETL Step 1] Fetching dataset from '{source}'...")
     return {
         "source": source,
         "records": [10, 20, 30, 40, 50],
@@ -25,7 +25,7 @@ def fetch_dataset(source: str) -> dict:
 @app.function()
 def transform_dataset(raw_data: dict) -> dict:
     records = raw_data["records"]
-    print(f"⚙️  [ETL Step 2] Transforming {len(records)} records...")
+    print(f"[ETL Step 2] Transforming {len(records)} records...")
     transformed = [x * 2 for x in records]
     return {
         "source": raw_data["source"],
@@ -37,7 +37,7 @@ def transform_dataset(raw_data: dict) -> dict:
 @app.function()
 def analyze_features(cleaned_data: dict) -> dict:
     data = cleaned_data["transformed_records"]
-    print(f"📊 [ETL Step 3] Analyzing features over {len(data)} items...")
+    print(f"[ETL Step 3] Analyzing features over {len(data)} items...")
     total = sum(data)
     mean = total / len(data) if data else 0.0
     return {
@@ -58,13 +58,13 @@ def etl_pipeline(source_url: str):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🔄 Fereld: DAG Workflow Pipeline Orchestration Verification")
+    print("Fereld: DAG Workflow Pipeline Orchestration Verification")
     print("=" * 70)
 
     # 1. Execute the full DAG workflow
-    print("\n👉 1. Triggering DAG workflow execution...")
+    print("\n1. Triggering DAG workflow execution...")
     result = etl_pipeline.run("https://data.fereld.local/q3_metrics.csv")
-    print(f"\n✔ Final Workflow Result: {result}")
+    print(f"\nFinal Workflow Result: {result}")
 
     assert isinstance(result, dict)
     assert result["status"] == "DAG_PIPELINE_SUCCESS"
@@ -73,7 +73,7 @@ if __name__ == "__main__":
     assert result["mean"] == 60.0
 
     # 2. Verify workflow was tracked in the Control Plane database
-    print("\n👉 2. Verifying workflow telemetry in Control Plane...")
+    print("\n2. Verifying workflow telemetry in Control Plane...")
     import urllib.request
     import json
     from fereld.config import config
@@ -85,7 +85,7 @@ if __name__ == "__main__":
     with urllib.request.urlopen(req, timeout=5) as res:
         data = json.loads(res.read().decode())
         wfs = data.get("workflows", [])
-        print(f"✔ Found {len(wfs)} tracked workflow(s) in Control Plane.")
+        print(f"Found {len(wfs)} tracked workflow(s) in Control Plane.")
         assert len(wfs) > 0
         latest = wfs[0]
         assert latest["status"] == "COMPLETED"
@@ -94,4 +94,4 @@ if __name__ == "__main__":
         for s in latest["steps"]:
             print(f"    - Step: {s['step_name']} ({s['status']}, {s['duration_seconds']}s)")
 
-    print("\n🎉 Example 37 (DAG Workflow Pipeline) PASSED successfully!")
+    print("\nExample 37 (DAG Workflow Pipeline) PASSED successfully!")

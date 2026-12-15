@@ -192,7 +192,7 @@ class SystemState:
             )
             HACoordinator.set_worker_owner_node(info.worker_id)
             gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
-            print(f"🟢 [Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
+            print(f"[Worker Registered] {info.worker_id} ({info.hostname}) - GPUs: [{gpu_desc}]")
         if self.pending_queue:
             asyncio.create_task(self.dispatch_next_pending())
 
@@ -231,7 +231,7 @@ class SystemState:
                 task.worker_id = None
                 task.started_at = None
                 rec_msg = (
-                    f"\n⚠️  [Recovery] Worker '{worker_id}' lost ({reason}). "
+                    f"\n[Recovery] Worker '{worker_id}' lost ({reason}). "
                     f"Re-queuing task {task.task_id[:8]} (attempt {task.attempt_count}, "
                     f"recovery {task.worker_recovery_count}/{task.max_worker_recoveries})...\n"
                 )
@@ -240,7 +240,7 @@ class SystemState:
                 if task.task_id not in self.pending_queue:
                     self.pending_queue.append(task.task_id)
                 should_dispatch = True
-                print(f"🔄 [Task Re-routed] Task {task.task_id[:8]} re-queued after worker '{worker_id}' loss ({reason}).")
+                print(f"[Task Re-routed] Task {task.task_id[:8]} re-queued after worker '{worker_id}' loss ({reason}).")
             else:
                 err_msg = (
                     f"Worker '{worker_id}' lost ({reason}); "
@@ -255,7 +255,7 @@ class SystemState:
                 Database.save_task(task.dict())
                 Database.record_compute_telemetry(task.dict())
                 fail_notifications.append({"task": task, "error": err_msg})
-                print(f"❌ [Task Failed on Worker Loss] {task.task_id[:8]}: {err_msg}")
+                print(f"[Task Failed on Worker Loss] {task.task_id[:8]}: {err_msg}")
 
         return should_dispatch, fail_notifications
 
@@ -286,7 +286,7 @@ class SystemState:
             if worker_id in self.worker_sockets:
                 del self.worker_sockets[worker_id]
             DurableScheduler.mark_worker_offline(worker_id)
-            print(f"🔴 [Worker Disconnected] {worker_id}")
+            print(f"[Worker Disconnected] {worker_id}")
             should_dispatch, fail_notifications = self._recover_or_fail_worker_tasks_locked(worker_id, reason)
 
         for item in fail_notifications:
@@ -345,7 +345,7 @@ class SystemState:
         async with self.lock:
             for wid, w in list(self.workers.items()):
                 if now - w.last_heartbeat > timeout_seconds:
-                    print(f"💀 [Worker Heartbeat Timeout] Evicting dead worker {wid} (last seen {int(now - w.last_heartbeat)}s ago)")
+                    print(f"[Worker Heartbeat Timeout] Evicting dead worker {wid} (last seen {int(now - w.last_heartbeat)}s ago)")
                     evicted.append(wid)
                     if wid in self.worker_sockets:
                         try:
@@ -448,7 +448,7 @@ class SystemState:
                     if task.invocation is not None:
                         msg["invocation"] = task.invocation
                     dispatched_payloads.append((task, worker, ws, msg))
-                    print(f"⚡ [Queue Auto-Dispatch] Dispatched buffered task {tid[:8]} to worker {worker.worker_id} (fence={task.fencing_token})")
+                    print(f"[Queue Auto-Dispatch] Dispatched buffered task {tid[:8]} to worker {worker.worker_id} (fence={task.fencing_token})")
 
         for task, worker, ws, msg in dispatched_payloads:
             try:
@@ -544,7 +544,7 @@ class SystemState:
                     if res["reason"] == "task_not_found" and task and task.status == "RUNNING" and task.worker_id == effective_worker:
                         pass
                     else:
-                        print(f"🛡️ [Fenced Completion Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
+                        print(f"[Fenced Completion Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
                         return False
 
             if task:
@@ -604,7 +604,7 @@ class SystemState:
                     if res["reason"] == "task_not_found" and task and task.status == "RUNNING" and task.worker_id == effective_worker:
                         res = {"accepted": True, "action": "failed", "task": {}}
                     else:
-                        print(f"🛡️ [Fenced Failure Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
+                        print(f"[Fenced Failure Rejected] task={task_id[:8]} worker={effective_worker} fence={fencing_token} reason={res['reason']}")
                         return False
 
                 if task.worker_id and task.worker_id in self.workers:
@@ -623,8 +623,8 @@ class SystemState:
                     task.retries_remaining = updated.get("retries_remaining", max(0, task.retries_remaining - 1))
                     task.retry_count = updated.get("retry_count", task.retry_count + 1)
                     task.next_retry_at = updated.get("next_retry_at")
-                    retry_log = f"\n⚠️  [Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
-                    print(f"🔄 [Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
+                    retry_log = f"\n[Task Failed: {error}] Retrying task {task_id[:8]} (Attempt {task.retry_count}/{task.retries}) in {delay:.1f}s...\n"
+                    print(f"[Task Retry Scheduled] {task_id[:8]} attempt {task.retry_count}/{task.retries} after {delay:.1f}s")
                     asyncio.create_task(self.broadcast_log(task_id, retry_log))
 
                     async def _delayed_requeue(tid: str, wait_s: float):

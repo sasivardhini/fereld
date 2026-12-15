@@ -40,19 +40,19 @@ def train_and_save_checkpoint(epoch: int, loss: float):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("☁️  [Fereld] Testing Shared Cloud Storage for Volumes (S3/MinIO)")
+    print("[Fereld] Testing Shared Cloud Storage for Volumes (S3/MinIO)")
     print("=" * 65)
 
-    print("\n1️⃣  Running Remote Job 1: Saving Epoch 1 Checkpoint...")
+    print("\n1. Running Remote Job 1: Saving Epoch 1 Checkpoint...")
     res1 = train_and_save_checkpoint.remote(epoch=1, loss=0.452)
     print(f"Result: {res1}")
 
-    print("\n2️⃣  Running Remote Job 2: Saving Epoch 2 Checkpoint...")
+    print("\n2. Running Remote Job 2: Saving Epoch 2 Checkpoint...")
     res2 = train_and_save_checkpoint.remote(epoch=2, loss=0.281)
     print(f"Result: {res2}")
 
     print("\n" + "=" * 65)
-    print("✔ Shared Cloud Volume Persistence Verified across executions!")
+    print("Shared Cloud Volume Persistence Verified across executions!")
     print(f"Total Checkpoints in Volume: {res2['total_files_in_volume']}")
     print(f"Files: {res2['files']}")
     print("=" * 65)

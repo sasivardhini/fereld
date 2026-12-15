@@ -22,7 +22,7 @@ def slow_square(x: int) -> int:
 
 def main():
     print("=" * 60)
-    print("🚀 Fereld: Asynchronous Job Spawning (.spawn() & .get())")
+    print("Fereld: Asynchronous Job Spawning (.spawn() & .get())")
     print("=" * 60)
 
     # 1. Spawn a single job non-blocking
@@ -30,7 +30,7 @@ def main():
     t0 = time.time()
     call = slow_square.spawn(7)
     spawn_time = time.time() - t0
-    print(f"✔ Spawn returned immediately in {spawn_time:.4f}s! Task ID: {call.task_id[:8]}")
+    print(f"Spawn returned immediately in {spawn_time:.4f}s! Task ID: {call.task_id[:8]}")
 
     print(f"Current task status: {call.status()}")
     print("Doing local work while remote function executes in parallel...")
@@ -39,7 +39,7 @@ def main():
 
     print("Waiting for result with call.get()...")
     res = call.get(timeout=30)
-    print(f"✔ call.get() returned result: {res} (Expected: 49)")
+    print(f"call.get() returned result: {res} (Expected: 49)")
     assert res == 49, f"Expected 49, got {res}"
 
     # 2. Spawn a fan-out batch of 3 tasks in parallel
@@ -51,10 +51,10 @@ def main():
     t0 = time.time()
     results = [c.get(timeout=30) for c in calls]
     total_time = time.time() - t0
-    print(f"✔ All 3 tasks finished in {total_time:.2f}s! Results: {results} (Expected: [9, 25, 81])")
+    print(f"All 3 tasks finished in {total_time:.2f}s! Results: {results} (Expected: [9, 25, 81])")
     assert results == [9, 25, 81], f"Unexpected results: {results}"
 
-    print("\n🎉 Asynchronous Background Jobs verified successfully!")
+    print("\nAsynchronous Background Jobs verified successfully!")
 
 if __name__ == "__main__":
     main()

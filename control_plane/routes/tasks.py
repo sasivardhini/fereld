@@ -200,7 +200,7 @@ async def create_task(
             )
 
         if not claimed_data:
-            print(f"⏳ [Queue Buffered] Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
+            print(f"[Queue Buffered] Task {task_id[:8]} queued in position #{len(state.pending_queue)}")
             return {
                 "task_id": task_id,
                 "worker_id": "queued",

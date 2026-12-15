@@ -534,14 +534,14 @@ class FereldWorker:
         return f"{base}/ws/worker?token={self.token}"
 
     async def run(self):
-        print(f"\033[36m⚡ [Fereld Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
-        print(f"🖥️  Host: {self.specs['hostname']} | CPUs: {self.specs['cpu_count']} | RAM: {self.specs['ram_gb']}GB")
+        print(f"\033[36m[Fereld Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
+        print(f"Host: {self.specs['hostname']} | CPUs: {self.specs['cpu_count']} | RAM: {self.specs['ram_gb']}GB")
         if self.specs["gpus"]:
             gpu_names = ", ".join(g["name"] for g in self.specs["gpus"])
-            print(f"🎮 GPUs Detected: {len(self.specs['gpus'])}x [{gpu_names}]")
+            print(f"GPUs Detected: {len(self.specs['gpus'])}x [{gpu_names}]")
         else:
-            print("🎮 GPUs Detected: None (CPU Mode)")
-        print(f"🔗 Connecting to Control Plane: {self.server_url} ...")
+            print("GPUs Detected: None (CPU Mode)")
+        print(f"Connecting to Control Plane: {self.server_url} ...")
 
         # Start background warm container reaper & image pre-caching
         asyncio.create_task(self._reap_warm_containers())
@@ -551,7 +551,7 @@ class FereldWorker:
         while True:
             try:
                 async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
-                    print("\033[32m✔ Connected to Control Plane!\033[0m Registered as available worker.")
+                    print("\033[32mConnected to Control Plane!\033[0m Registered as available worker.")
                     retry_delay = 2
 
                     # 1. Send Handshake
@@ -582,7 +582,7 @@ class FereldWorker:
                                 canceled = getattr(self, "_canceled_tasks", None)
                                 if canceled is not None and tid:
                                     canceled.add(tid)
-                                print(f"🛑 [Worker] Canceling task {tid[:8]} (stopping container)...")
+                                print(f"[Worker] Canceling task {tid[:8]} (stopping container)...")
                                 ws_in = getattr(self, "active_ws_inputs", {}).pop(tid, None)
                                 if ws_in:
                                     try:
@@ -649,7 +649,7 @@ class FereldWorker:
                                     try:
                                         self.active_shells[session_id]["sock"]._sock.send(msg.get("data", "").encode())
                                     except Exception as e:
-                                        print(f"⚠️ [Shell Input Send Error]: {e}")
+                                        print(f"[Shell Input Send Error]: {e}")
                             elif msg_type == "SHELL_RESIZE":
                                 session_id = msg.get("session_id")
                                 rows = msg.get("rows", 24)
@@ -687,14 +687,14 @@ class FereldWorker:
 
             except websockets.exceptions.InvalidStatus as e:
                 print(
-                    f"\033[31m❌ Control Plane rejected worker handshake ({e}). "
+                    f"\033[31mControl Plane rejected worker handshake ({e}). "
                     f"Verify --token / FERELD_CLUSTER_TOKEN matches the control plane's cluster token.\033[0m"
                 )
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
             except (websockets.exceptions.ConnectionClosed, ConnectionRefusedError) as e:
                 print(
-                    f"\033[33m⚠ Disconnected from Control Plane at {self.server_url} ({e}). "
+                    f"\033[33mDisconnected from Control Plane at {self.server_url} ({e}). "
                     f"Verify the server URL is reachable and FERELD_CLUSTER_TOKEN matches. Retrying in {retry_delay}s...\033[0m"
                 )
                 await asyncio.sleep(retry_delay)
@@ -726,12 +726,12 @@ class FereldWorker:
                     return True
                 except Exception:
                     try:
-                        print(f"📦 [Image Pre-cache] Pulling base image {img_name} in background...")
+                        print(f"[Image Pre-cache] Pulling base image {img_name} in background...")
                         self.docker_client.images.pull(img_name)
-                        print(f"✔ [Image Pre-cache] Successfully cached {img_name}")
+                        print(f"[Image Pre-cache] Successfully cached {img_name}")
                         return True
                     except Exception as err:
-                        print(f"⚠️  [Image Pre-cache Warning] Could not pull {img_name}: {err}")
+                        print(f"[Image Pre-cache Warning] Could not pull {img_name}: {err}")
                         return False
 
             await loop.run_in_executor(None, _check_and_pull)
@@ -745,13 +745,13 @@ class FereldWorker:
                 lock = self._warm_locks.get(pool_key)
                 idle_seconds = now - item["last_used"]
                 if idle_seconds > item["keep_warm"] and not (lock and lock.locked()):
-                    print(f"💤 [Keep-Warm Expired] Container for \033[33m{pool_key}\033[0m idle {int(idle_seconds)}s > {item['keep_warm']}s. Releasing...")
+                    print(f"[Keep-Warm Expired] Container for \033[33m{pool_key}\033[0m idle {int(idle_seconds)}s > {item['keep_warm']}s. Releasing...")
                     try:
                         container = item["container"]
                         container.stop(timeout=2)
                         container.remove(force=True)
                     except Exception as e:
-                        print(f"⚠️  [Keep-Warm Cleanup Error]: {e}")
+                        print(f"[Keep-Warm Cleanup Error]: {e}")
                     shutil.rmtree(item["workdir"], ignore_errors=True)
                     del self.warm_pool[pool_key]
 
@@ -760,19 +760,19 @@ class FereldWorker:
                 if expires_at and now >= expires_at:
                     container = entry.get("container") if isinstance(entry, dict) else entry
                     self.active_sandboxes.pop(sb_id, None)
-                    print(f"⏱️  [Sandbox Expired] TTL reached for {sb_id[:8]}. Cleaning up container...")
+                    print(f"[Sandbox Expired] TTL reached for {sb_id[:8]}. Cleaning up container...")
                     if container is not None:
                         try:
                             container.stop(timeout=1)
                             container.remove(force=True)
                         except Exception as e:
-                            print(f"⚠️  [Sandbox Cleanup Error]: {e}")
+                            print(f"[Sandbox Cleanup Error]: {e}")
 
             for dbg_tid, dbg_entry in list(self.held_debug_sessions.items()):
                 if now >= dbg_entry.get("expires_at", 0):
                     self.held_debug_sessions.pop(dbg_tid, None)
                     shutil.rmtree(dbg_entry.get("workdir", ""), ignore_errors=True)
-                    print(f"🐛 [Debug Hold Expired] Released workspace for {dbg_tid[:8]}")
+                    print(f"[Debug Hold Expired] Released workspace for {dbg_tid[:8]}")
 
     @staticmethod
     def _build_resource_kwargs(cpu_val, mem_val, allow_network: bool = True) -> dict:
@@ -813,9 +813,9 @@ class FereldWorker:
         if any(k in err_str for k in ("connection", "remotedisconnected", "protocol", "socket", "broken pipe", "filenotfounderror")):
             try:
                 self.docker_client = docker.from_env()
-                print("🔄 [Worker] Refreshed Docker client connection after transient socket error.")
+                print("[Worker] Refreshed Docker client connection after transient socket error.")
             except Exception as re_err:
-                print(f"⚠️  [Worker] Failed to refresh Docker client: {re_err}")
+                print(f"[Worker] Failed to refresh Docker client: {re_err}")
 
     def _container_server_url(self) -> str:
         """Translates loopback control plane URLs for container-to-host networking."""
@@ -851,7 +851,7 @@ class FereldWorker:
                 await ws.send(json.dumps({
                     "type": "LOG",
                     "task_id": task_id,
-                    "data": f"🔨 [Worker] Building custom container layer (\033[36m{target_tag}\033[0m)...\n"
+                    "data": f"[Worker] Building custom container layer (\033[36m{target_tag}\033[0m)...\n"
                 }))
                 dockerfile_content = image_recipe["dockerfile"]
                 build_functions = image_recipe.get("build_functions", [])
@@ -913,7 +913,7 @@ fn(*args, **kwargs)
                 await ws.send(json.dumps({
                     "type": "LOG",
                     "task_id": task_id,
-                    "data": f"✔ [Worker] Image built & cached locally: \033[32m{target_tag}\033[0m\n"
+                    "data": f"[Worker] Image built & cached locally: \033[32m{target_tag}\033[0m\n"
                 }))
             image = target_tag
 
@@ -964,7 +964,7 @@ fn(*args, **kwargs)
                     await ws.send(json.dumps({
                         "type": "LOG",
                         "task_id": task_id,
-                        "data": f"🔥 [Worker] Reusing warm container for \033[33m{pool_key}\033[0m (0ms Cold Start)!\n"
+                        "data": f"[Worker] Reusing warm container for \033[33m{pool_key}\033[0m (0ms Cold Start)!\n"
                     }))
             except Exception:
                 is_warm_execution = False
@@ -1019,7 +1019,7 @@ fn(*args, **kwargs)
             await ws.send(json.dumps({
                 "type": "LOG",
                 "task_id": task_id,
-                "data": f"📁 [Worker Mount] Mounted {file_count} file(s) into \033[36m{remote_path}\033[0m\n"
+                "data": f"[Worker Mount] Mounted {file_count} file(s) into \033[36m{remote_path}\033[0m\n"
             }))
 
         # Write runner and payload into workspace BEFORE container launch
@@ -1052,7 +1052,7 @@ fn(*args, **kwargs)
                     await ws.send(json.dumps({
                         "type": "LOG",
                         "task_id": task_id,
-                        "data": "⚠️  [Worker Warning] GPU requested, but host has no NVIDIA GPU passthrough; running without CUDA DeviceRequest.\n"
+                        "data": "[Worker Warning] GPU requested, but host has no NVIDIA GPU passthrough; running without CUDA DeviceRequest.\n"
                     }))
 
             container_env = {
@@ -1133,7 +1133,7 @@ fn(*args, **kwargs)
                 await ws.send(json.dumps({
                     "type": "LOG",
                     "task_id": task_id,
-                    "data": f"🔒 [Isolated Runtime: {sandbox}] Enforcing hardware/kernel isolation boundary\n"
+                    "data": f"[Isolated Runtime: {sandbox}] Enforcing hardware/kernel isolation boundary\n"
                 }))
             elif sandbox in ("hardened_docker", "hardened"):
                 extra_run_kwargs["security_opt"] = ["no-new-privileges:true"]
@@ -1152,14 +1152,14 @@ fn(*args, **kwargs)
             await ws.send(json.dumps({
                 "type": "LOG",
                 "task_id": task_id,
-                "data": f"📦 [Worker] Booting container with image \033[1m{image}\033[0m{res_str}...\n"
+                "data": f"[Worker] Booting container with image \033[1m{image}\033[0m{res_str}...\n"
             }))
             if ports_val:
                 for p in ports_val:
                     await ws.send(json.dumps({
                         "type": "LOG",
                         "task_id": task_id,
-                        "data": f"🔗 [Port Forwarded] Container port \033[36m{p}\033[0m forwarded to \033[32mhttp://localhost:{p}\033[0m\n"
+                        "data": f"[Port Forwarded] Container port \033[36m{p}\033[0m forwarded to \033[32mhttp://localhost:{p}\033[0m\n"
                     }))
 
             # Start container: keep alive if keep_warm > 0, else execute runner directly
@@ -1220,7 +1220,7 @@ fn(*args, **kwargs)
         keep_warm = 0
         acquired_warm_lock = None
 
-        print(f"\n⚡ [Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
+        print(f"\n[Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
 
         loop = asyncio.get_running_loop()
         c_server_url = self._container_server_url()
@@ -1370,12 +1370,12 @@ fn(*args, **kwargs)
                 if result_json_str is not None:
                     complete_msg["result_json"] = result_json_str
                 await ws.send(json.dumps(complete_msg))
-                print(f"✔ [Task Completed] {task_id[:8]}")
+                print(f"[Task Completed] {task_id[:8]}")
 
                 if keep_warm > 0 and pool_key in self.warm_pool:
                     self.warm_pool[pool_key]["last_used"] = time.time()
             elif task_id in getattr(self, "_canceled_tasks", set()):
-                print(f"🛑 [Task Canceled Cleanly] {task_id[:8]}")
+                print(f"[Task Canceled Cleanly] {task_id[:8]}")
             else:
                 dbg_ctx = None
                 err_msg = "Execution exited without writing result.pkl"
@@ -1414,7 +1414,7 @@ fn(*args, **kwargs)
                     fail_payload["debug_context"] = dbg_ctx
 
                 await ws.send(json.dumps(fail_payload))
-                print(f"❌ [Task Failed] {task_id[:8]} ({err_msg})")
+                print(f"[Task Failed] {task_id[:8]} ({err_msg})")
 
         except Exception as e:
             self._refresh_docker_if_needed(e)
@@ -1437,8 +1437,8 @@ fn(*args, **kwargs)
                     err_payload["fencing_token"] = task_data.get("fencing_token")
                 await ws.send(json.dumps(err_payload))
             except Exception as send_err:
-                print(f"⚠️  [Worker] Could not send TASK_FAILED for {task_id[:8]}: {send_err}")
-            print(f"❌ [Task Error] {task_id[:8]}: {e}")
+                print(f"[Worker] Could not send TASK_FAILED for {task_id[:8]}: {send_err}")
+            print(f"[Task Error] {task_id[:8]}: {e}")
 
         finally:
             try:
@@ -1501,21 +1501,21 @@ fn(*args, **kwargs)
 
             container, sock = await loop.run_in_executor(None, _spawn_shell)
             self.active_shells[session_id] = {"container": container, "sock": sock}
-            print(f"🖥️  [Interactive Shell] Spawned session {session_id} on container {container.short_id}", flush=True)
+            print(f"[Interactive Shell] Spawned session {session_id} on container {container.short_id}", flush=True)
 
             await ws.send(json.dumps({
                 "type": "SHELL_OUTPUT",
                 "session_id": session_id,
-                "data": f"\r\n\033[32m✔ [Container {container.short_id} Online]\033[0m\r\n# "
+                "data": f"\r\n\033[32m[Container {container.short_id} Online]\033[0m\r\n# "
             }))
         except Exception as e:
             import traceback
-            print(f"❌ [Shell Spawn Error]: {e}", flush=True)
+            print(f"[Shell Spawn Error]: {e}", flush=True)
             traceback.print_exc()
             await ws.send(json.dumps({
                 "type": "SHELL_OUTPUT",
                 "session_id": session_id,
-                "data": f"\r\n\033[31m✖ [Container Spawn Failed: {e}]\033[0m\r\n"
+                "data": f"\r\n\033[31m[Container Spawn Failed: {e}]\033[0m\r\n"
             }))
             return
 
@@ -1535,7 +1535,7 @@ fn(*args, **kwargs)
                     )
                     fut.result(timeout=5)
                 except Exception as e:
-                    print(f"⚠️ [Shell PTY Read Error]: {e}")
+                    print(f"[Shell PTY Read Error]: {e}")
                     break
 
             # Shell closed
@@ -1606,7 +1606,7 @@ fn(*args, **kwargs)
                 "runtime": runtime,
                 "sandbox_id": sandbox_id
             }))
-            print(f"📦 [Sandbox Created] {sandbox_id[:8]} ({image}, ttl={int(ttl_s)}s)")
+            print(f"[Sandbox Created] {sandbox_id[:8]} ({image}, ttl={int(ttl_s)}s)")
         except Exception as e:
             self._refresh_docker_if_needed(e)
             try:
@@ -1682,7 +1682,7 @@ fn(*args, **kwargs)
             try:
                 container.stop(timeout=1)
                 container.remove(force=True)
-                print(f"🛑 [Sandbox Terminated] {sandbox_id[:8]}")
+                print(f"[Sandbox Terminated] {sandbox_id[:8]}")
             except Exception:
                 pass
         await ws.send(json.dumps({
@@ -1763,7 +1763,7 @@ def _resolve_worker_cluster_token(server_url: str, cli_token: Optional[str]) -> 
             except Exception:
                 pass
     raise SystemExit(
-        "❌ Missing worker cluster token.\n"
+        "Missing worker cluster token.\n"
         "Pass `--token <FERELD_CLUSTER_TOKEN>` or set `FERELD_CLUSTER_TOKEN` in your environment.\n"
         "For local quickstart, start the control plane first so ~/.fereld/dev-secrets.json is created."
     )
@@ -1790,9 +1790,9 @@ def main():
         )
         asyncio.run(worker.run())
     except KeyboardInterrupt:
-        print("\n👋 Fereld Worker shutting down gracefully.")
+        print("\nFereld Worker shutting down gracefully.")
     except RuntimeError as e:
-        raise SystemExit(f"❌ Worker startup failed: {e}")
+        raise SystemExit(f"Worker startup failed: {e}")
 
 
 if __name__ == "__main__":

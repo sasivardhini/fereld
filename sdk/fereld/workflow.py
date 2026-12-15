@@ -108,7 +108,7 @@ class Workflow:
         })
 
         total_steps = len(all_nodes)
-        print(f"\n\033[35m🔄 [Fereld Workflow: {self.name}]\033[0m Starting DAG execution ({total_steps} step{'s' if total_steps != 1 else ''}) [ID: {workflow_id[:10]}]...")
+        print(f"\n\033[35m[Fereld Workflow: {self.name}]\033[0m Starting DAG execution ({total_steps} step{'s' if total_steps != 1 else ''}) [ID: {workflow_id[:10]}]...")
 
         completed_count = 0
         queue = [n for n, deg in in_degree.items() if deg == 0]
@@ -123,7 +123,7 @@ class Workflow:
 
             step_start = time.time()
             current_node.status = "RUNNING"
-            print(f"  ⚡ (Step {completed_count}/{total_steps}) Executing \033[1m{node_name}\033[0m...")
+            print(f"  (Step {completed_count}/{total_steps}) Executing \033[1m{node_name}\033[0m...")
 
             self._notify_control_plane(
                 f"/v1/workflows/{workflow_id}/steps/{node_name}",
@@ -151,7 +151,7 @@ class Workflow:
                 except Exception as e:
                     last_err = e
                     if attempt <= current_node.retries:
-                        print(f"    ⚠️ Step '{node_name}' failed ({e}). Retrying ({attempt}/{current_node.retries})...")
+                        print(f"    Step '{node_name}' failed ({e}). Retrying ({attempt}/{current_node.retries})...")
                         time.sleep(0.5)
 
             if not success:
@@ -183,7 +183,7 @@ class Workflow:
                     "result_json": json.dumps(res_preview)
                 }
             )
-            print(f"  ✔ (Step {completed_count}/{total_steps}) \033[32m{node_name}\033[0m completed in {current_node.duration}s")
+            print(f"  (Step {completed_count}/{total_steps}) \033[32m{node_name}\033[0m completed in {current_node.duration}s")
 
             # Unlock dependents
             for downstream in dependents[current_node]:
@@ -201,7 +201,7 @@ class Workflow:
             method="PATCH",
             data={"status": "COMPLETED"}
         )
-        print(f"\033[32m✔ Workflow '{self.name}' ({workflow_id[:10]}) COMPLETED successfully in {total_duration}s!\033[0m\n")
+        print(f"\033[32mWorkflow '{self.name}' ({workflow_id[:10]}) COMPLETED successfully in {total_duration}s!\033[0m\n")
 
         # Resolve terminal node result
         if isinstance(terminal_nodes, StepNode):

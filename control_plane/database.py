@@ -1023,7 +1023,6 @@ class Database:
         tot_cpu_sec = round(row["total_cpu_seconds"] or 0, 2)
         tot_gpu_sec = round(row["total_gpu_seconds"] or 0, 2)
         tot_cost = round(row["total_estimated_cost"] or 0, 4)
-        saved_usd = round(tot_cost * 2.5, 4)
 
         cursor.execute(f"""
         SELECT
@@ -1053,7 +1052,6 @@ class Database:
             "total_cpu_seconds": tot_cpu_sec,
             "total_gpu_seconds": tot_gpu_sec,
             "total_estimated_cost_usd": tot_cost,
-            "estimated_cloud_savings_usd": saved_usd,
             "apps": apps_breakdown
         }
 

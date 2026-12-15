@@ -24,7 +24,7 @@ def serve_deepseek(prompt: str, temperature: float = 0.7):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 47: Continuous Batching Native LLM Engine (@app.llm)")
+    print("Fereld Example 47: Continuous Batching Native LLM Engine (@app.llm)")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"
@@ -39,7 +39,7 @@ def main():
     with urllib.request.urlopen(req_models, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         models = [m["id"] for m in data.get("data", [])]
-        print(f"✔ Available Models: {models}")
+        print(f"Available Models: {models}")
         assert "deepseek-ai/DeepSeek-V3" in models, "Expected registered DeepSeek model in /v1/models"
 
     # 2. Invoke via OpenAI Gateway (/v1/chat/completions)
@@ -64,7 +64,7 @@ def main():
         assert res["object"] == "chat.completion"
         assert res["model"] == "deepseek-ai/DeepSeek-V3"
         content = res["choices"][0]["message"]["content"]
-        print(f"✔ Gateway Response: {content}")
+        print(f"Gateway Response: {content}")
         assert "deepseek-ai/DeepSeek-V3" in content
 
     # 3. Stream tokens from the model
@@ -81,7 +81,7 @@ def main():
         method="POST"
     )
     streamed = []
-    print("🌊 Stream: \033[36m", end="", flush=True)
+    print("Stream: \033[36m", end="", flush=True)
     with urllib.request.urlopen(req_stream, timeout=30) as resp:
         for line in resp:
             line_str = line.decode("utf-8").strip()
@@ -99,7 +99,7 @@ def main():
     assert len(streamed) >= 3
 
     print("=" * 70)
-    print("🎉 Example 47 passed successfully!\n")
+    print("Example 47 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

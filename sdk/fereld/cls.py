@@ -85,7 +85,7 @@ class RemoteClassInstance:
             for attr_name in dir(instance):
                 attr = getattr(instance, attr_name)
                 if callable(attr) and (getattr(attr, "__fereld_enter__", False) or getattr(attr, "__openmodal_enter__", False)):
-                    print(f"🔥 [Fereld @enter] Initializing lifecycle: {attr_name}()")
+                    print(f"[Fereld @enter] Initializing lifecycle: {attr_name}()")
                     attr()
 
             try:
@@ -97,11 +97,11 @@ class RemoteClassInstance:
                 for attr_name in dir(instance):
                     attr = getattr(instance, attr_name)
                     if callable(attr) and (getattr(attr, "__fereld_exit__", False) or getattr(attr, "__openmodal_exit__", False)):
-                        print(f"🧹 [Fereld @exit] Running teardown lifecycle: {attr_name}()")
+                        print(f"[Fereld @exit] Running teardown lifecycle: {attr_name}()")
                         try:
                             attr()
                         except Exception as e:
-                            print(f"⚠️ Error in @exit lifecycle hook: {e}")
+                            print(f"Error in @exit lifecycle hook: {e}")
 
         runner_fn.__name__ = f"{user_cls.__name__}_{name}"
 

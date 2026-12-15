@@ -23,7 +23,7 @@ def protected_api(data: dict) -> dict:
 
 def main():
     print("=" * 60)
-    print("🔐 Fereld: Webhook Authentication & Bearer Protection")
+    print("Fereld: Webhook Authentication & Bearer Protection")
     print("=" * 60)
 
     base_url = fereld.config.control_plane_url
@@ -39,7 +39,7 @@ def main():
     )
     with urllib.request.urlopen(req, timeout=10) as res:
         pub_res = json.loads(res.read().decode())
-        print(f"✔ Public endpoint response: {pub_res['message']}")
+        print(f"Public endpoint response: {pub_res['message']}")
         assert pub_res["data"]["user"] == "guest"
 
     # 2. Test protected endpoint without auth header (Expect 401)
@@ -53,7 +53,7 @@ def main():
         with urllib.request.urlopen(req, timeout=10) as res:
             raise AssertionError("Protected endpoint should have rejected unauthorized request!")
     except urllib.error.HTTPError as e:
-        print(f"✔ Successfully rejected with HTTP {e.code}: {e.read().decode().strip()}")
+        print(f"Successfully rejected with HTTP {e.code}: {e.read().decode().strip()}")
         assert e.code == 401
 
     # 3. Test protected endpoint WITH valid Bearer token (Expect 200)
@@ -68,10 +68,10 @@ def main():
     )
     with urllib.request.urlopen(req, timeout=10) as res:
         prot_res = json.loads(res.read().decode())
-        print(f"✔ Protected endpoint response: {prot_res['message']}")
+        print(f"Protected endpoint response: {prot_res['message']}")
         assert prot_res["data"]["action"] == "secret_task"
 
-    print("\n🎉 Webhook Authentication verified successfully!")
+    print("\nWebhook Authentication verified successfully!")
 
 if __name__ == "__main__":
     main()

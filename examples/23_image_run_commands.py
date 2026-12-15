@@ -37,10 +37,10 @@ def verify_build_layer() -> dict:
     }
 
 if __name__ == "__main__":
-    print("🚀 Testing Image.run_commands()...")
+    print("Testing Image.run_commands()...")
     res = verify_build_layer.remote()
-    print("✔ Execution Result:", res)
+    print("Execution Result:", res)
     assert res["marker"] == "Fereld Build Layer Active", f"Expected marker file, got: {res}"
     assert res["version"] == "v1.0", f"Expected version v1.0, got: {res}"
-    print("🎉 Example 23 (Image.run_commands) PASSED perfectly!")
+    print("Example 23 (Image.run_commands) PASSED perfectly!")
 

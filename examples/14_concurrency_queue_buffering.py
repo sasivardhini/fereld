@@ -17,7 +17,7 @@ def heavy_compute_job(item_id: int):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🚦 [Fereld] Testing Concurrency Limits & Queue Buffering")
+    print("[Fereld] Testing Concurrency Limits & Queue Buffering")
     print("=" * 65)
 
     print("\nTriggering parallel map across 6 concurrent items (capacity limit is 4)...")
@@ -25,12 +25,12 @@ if __name__ == "__main__":
     results = heavy_compute_job.map(list(range(6)))
     total_time = time.time() - start_time
 
-    print("\n🎉 All 6 Tasks Completed Successfully:")
+    print("\nAll 6 Tasks Completed Successfully:")
     for r in results:
         print(f"  • Item #{r['item_id']} completed")
 
-    print(f"\n⏱️  Total Duration: {total_time:.2f}s")
+    print(f"\nTotal Duration: {total_time:.2f}s")
     print("=" * 65)
-    print("✔ Concurrency queuing verified! Tasks exceeding capacity were safely buffered and processed.")
+    print("Concurrency queuing verified! Tasks exceeding capacity were safely buffered and processed.")
     print("=" * 65)
 

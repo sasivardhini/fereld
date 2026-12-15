@@ -48,7 +48,7 @@ def run_fast_model_inference(input_text: str) -> dict:
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 43: Model Memory Snapshots & Instant Restore")
+    print("Fereld Example 43: Model Memory Snapshots & Instant Restore")
     print("=" * 70)
 
     # 1. Clean existing snapshot for clean test
@@ -59,7 +59,7 @@ def main():
         os.remove(snap_path)
 
     # 2. First Run: Cold Start (Generates and dumps memory snapshot)
-    print("❄ Invocation 1 (Cold Start: Loading 100,000 model weights into memory)...")
+    print("Invocation 1 (Cold Start: Loading 100,000 model weights into memory)...")
     res1 = run_fast_model_inference.remote("Translate English to French")
     print(f"   • Status:       {'COLD START' if res1['is_cold'] else 'WARM'}")
     print(f"   • Init Latency: \033[33m{res1['init_latency_ms']:.2f}ms\033[0m")
@@ -67,25 +67,25 @@ def main():
     assert res1["is_cold"] is True
 
     # 3. Second Run: Instant Memory Snapshot Restore
-    print("\n⚡ Invocation 2 (Fast Snapshot Restore from disk memory dump)...")
+    print("\nInvocation 2 (Fast Snapshot Restore from disk memory dump)...")
     res2 = run_fast_model_inference.remote("Summarize legal document")
-    print(f"   • Status:       {'COLD START' if res2['is_cold'] else '⚡ FAST SNAPSHOT RESTORE'}")
+    print(f"   • Status:       {'COLD START' if res2['is_cold'] else 'FAST SNAPSHOT RESTORE'}")
     print(f"   • Init Latency: \033[1;32m{res2['init_latency_ms']:.2f}ms\033[0m")
     print(f"   • Result:       {res2['prediction']}")
     assert res2["is_cold"] is False
 
     speedup = res1["init_latency_ms"] / max(res2["init_latency_ms"], 0.01)
-    print(f"\n🚀 \033[1;32mCold-Start Speedup Factor: {speedup:.1f}x faster!\033[0m")
+    print(f"\n\033[1;32mCold-Start Speedup Factor: {speedup:.1f}x faster!\033[0m")
     assert speedup > 5.0, "Expected significant speedup with memory snapshots"
 
     # 4. Inspect snapshot registry
     snapshots = fereld.Snapshot.list()
-    print(f"✔ Active Memory Snapshots ({len(snapshots)}):")
+    print(f"Active Memory Snapshots ({len(snapshots)}):")
     for s in snapshots:
         print(f"   - {s['snapshot_id']}: {s['size_bytes'] / 1024:.1f} KB")
 
     print("=" * 70)
-    print("🎉 Example 43 passed successfully!\n")
+    print("Example 43 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

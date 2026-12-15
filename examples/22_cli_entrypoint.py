@@ -13,14 +13,14 @@ app = fereld.App(name="cli-runner-demo")
 
 @app.function()
 def square_compute(num: int) -> int:
-    print(f"🔢 [Remote Compute] Squaring {num} remotely...")
+    print(f"[Remote Compute] Squaring {num} remotely...")
     return num * num
 
 @app.local_entrypoint()
 def main(count: int = 4, tag: str = "Default-Run"):
-    print(f"🚀 [Local Entrypoint] Running with count={count}, tag='{tag}'...")
+    print(f"[Local Entrypoint] Running with count={count}, tag='{tag}'...")
     print("Calling square_compute.remote(count)...")
     result = square_compute.remote(count)
-    print(f"✔ Remote Result: {count}^2 = {result}")
+    print(f"Remote Result: {count}^2 = {result}")
     return {"tag": tag, "input": count, "squared": result}
 

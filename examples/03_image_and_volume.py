@@ -31,7 +31,7 @@ def train_and_cache(epoch: int):
     with open(state_file, "w") as f:
         f.write(str(runs))
 
-    print(f"📦 [Volume] Persistent run count updated: {runs}")
+    print(f"[Volume] Persistent run count updated: {runs}")
 
     return {
         "status": "success",
@@ -43,9 +43,9 @@ def train_and_cache(epoch: int):
 if __name__ == "__main__":
     print("Testing Custom Image & Persistent Volume...")
     res = train_and_cache.remote(epoch=1)
-    print("\n🎉 Result 1:", res)
+    print("\nResult 1:", res)
 
     print("\nRunning second invocation to verify volume persistence...")
     res2 = train_and_cache.remote(epoch=2)
-    print("\n🎉 Result 2:", res2)
+    print("\nResult 2:", res2)
 

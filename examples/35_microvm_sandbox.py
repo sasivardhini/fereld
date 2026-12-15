@@ -46,30 +46,30 @@ def standard_workload(name: str) -> str:
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🔒 Fereld: MicroVM Hardened Sandbox Isolation Verification")
+    print("Fereld: MicroVM Hardened Sandbox Isolation Verification")
     print("=" * 70)
 
     # 1. Execute untrusted workload in MicroVM sandbox
-    print("\n👉 1. Invoking secure workload with sandbox='microvm'...")
+    print("\n1. Invoking secure workload with sandbox='microvm'...")
     res = execute_untrusted_workload.remote("sec-audit-001")
-    print(f"✔ MicroVM execution result: {res}")
+    print(f"MicroVM execution result: {res}")
     assert res["status"] == "SECURE_SANDBOX_OK"
     assert res["tmp_verified"] is True
     assert res["workload_id"] == "sec-audit-001"
 
     # 2. Parallel .map() execution inside MicroVM sandboxes
-    print("\n👉 2. Mapping multiple untrusted payloads across MicroVM sandboxes...")
+    print("\n2. Mapping multiple untrusted payloads across MicroVM sandboxes...")
     workload_ids = [f"job_{i}" for i in range(4)]
     results = list(execute_untrusted_workload.map(workload_ids))
-    print(f"✔ Completed {len(results)} MicroVM sandboxed tasks:")
+    print(f"Completed {len(results)} MicroVM sandboxed tasks:")
     for r in results:
         assert r["status"] == "SECURE_SANDBOX_OK"
         print(f"   • {r['workload_id']}: PID {r['pid']} (Tmpfs verified: {r['tmp_verified']})")
 
     # 3. Standard workload execution
-    print("\n👉 3. Invoking standard workload with default sandbox='docker'...")
+    print("\n3. Invoking standard workload with default sandbox='docker'...")
     std_res = standard_workload.remote("standard-user")
-    print(f"✔ Standard execution result: {std_res}")
+    print(f"Standard execution result: {std_res}")
     assert std_res == "STANDARD_DOCKER_OK:standard-user"
 
-    print("\n🎉 Example 35 (MicroVM Sandbox Isolation) PASSED successfully!")
+    print("\nExample 35 (MicroVM Sandbox Isolation) PASSED successfully!")

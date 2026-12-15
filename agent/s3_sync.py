@@ -27,7 +27,7 @@ def get_s3_client(vol_cfg: Dict[str, Any]):
     try:
         return boto3.client("s3", **kwargs)
     except Exception as e:
-        print(f"⚠️  [S3 Client Error] Failed to initialize S3 client: {e}")
+        print(f"[S3 Client Error] Failed to initialize S3 client: {e}")
         return None
 
 def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
@@ -74,9 +74,9 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
                 downloaded += 1
 
         if downloaded > 0:
-            print(f"☁️  [S3 Sync Down] Downloaded {downloaded} file(s) from s3://{bucket}/{prefix} -> {local_dir}")
+            print(f"[S3 Sync Down] Downloaded {downloaded} file(s) from s3://{bucket}/{prefix} -> {local_dir}")
     except Exception as e:
-        print(f"⚠️  [S3 Sync Down Error] Could not sync from s3://{bucket}/{prefix}: {e}")
+        print(f"[S3 Sync Down Error] Could not sync from s3://{bucket}/{prefix}: {e}")
 
     return downloaded
 
@@ -112,9 +112,9 @@ def sync_volume_up(vol_cfg: Dict[str, Any], local_dir: str) -> int:
                 uploaded += 1
 
         if uploaded > 0:
-            print(f"☁️  [S3 Sync Up] Uploaded {uploaded} file(s) from {local_dir} -> s3://{bucket}/{prefix}")
+            print(f"[S3 Sync Up] Uploaded {uploaded} file(s) from {local_dir} -> s3://{bucket}/{prefix}")
     except Exception as e:
-        print(f"⚠️  [S3 Sync Up Error] Could not upload to s3://{bucket}/{prefix}: {e}")
+        print(f"[S3 Sync Up Error] Could not upload to s3://{bucket}/{prefix}: {e}")
 
     return uploaded
 

@@ -29,7 +29,7 @@ def serve_medical(prompt: str):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping")
+    print("Fereld Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"
@@ -44,7 +44,7 @@ def main():
     with urllib.request.urlopen(req_lora, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         adapters = [a["adapter_id"] for a in data.get("adapters", [])]
-        print(f"✔ Registered LoRA Adapters: {adapters}")
+        print(f"Registered LoRA Adapters: {adapters}")
         assert "finance-lora-v1" in adapters
         assert "medical-lora-v2" in adapters
 
@@ -67,7 +67,7 @@ def main():
     with urllib.request.urlopen(req_fin, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         content = res["choices"][0]["message"]["content"]
-        print(f"✔ Finance LoRA Response: {content}")
+        print(f"Finance LoRA Response: {content}")
         assert "finance-lora-v1" in content
 
     # 3. Hot-Swap to medical-lora-v2 on same base model
@@ -89,7 +89,7 @@ def main():
     with urllib.request.urlopen(req_med, timeout=30) as resp:
         res = json.loads(resp.read().decode("utf-8"))
         content = res["choices"][0]["message"]["content"]
-        print(f"✔ Medical LoRA Response: {content}")
+        print(f"Medical LoRA Response: {content}")
         assert "medical-lora-v2" in content
 
     # 4. Stream tokens with dynamic LoRA
@@ -117,10 +117,10 @@ def main():
             if tok:
                 streamed.append(tok)
     assert len(streamed) >= 3
-    print(f"✔ Streamed {len(streamed)} chunks with dynamic LoRA successfully!")
+    print(f"Streamed {len(streamed)} chunks with dynamic LoRA successfully!")
 
     print("=" * 70)
-    print("🎉 Example 50 passed successfully!\n")
+    print("Example 50 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

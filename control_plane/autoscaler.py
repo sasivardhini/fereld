@@ -45,7 +45,7 @@ class CloudBurstAutoscaler:
                     await self.check_and_scale()
                     await self.reap_idle_workers()
             except Exception as e:
-                print(f"⚠️ [Autoscaler Error]: {e}")
+                print(f"[Autoscaler Error]: {e}")
             await asyncio.sleep(1.0)
 
     async def check_and_scale(self) -> Optional[str]:
