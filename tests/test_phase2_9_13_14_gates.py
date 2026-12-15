@@ -2943,6 +2943,16 @@ policies:
         self.assertEqual(applied1["services"]["backend"]["app_id"], applied2["services"]["backend"]["app_id"])
         self.assertEqual(teardown_manifest(org, "private-ai-app")["status"], "TORN_DOWN")
 
+        # All 10 complete AI application stack templates parse, plan, and dry-run cleanly
+        from control_plane.routes.hosting import list_stack_templates
+        stacks = asyncio.run(list_stack_templates(auth={"org_id": org, "role": "read_only"}))["stacks"]
+        self.assertEqual(len(stacks), 10)
+        for s_name, s_info in stacks.items():
+            parsed = parse_manifest(s_info["yaml"])
+            planned = apply_manifest(org, parsed, dry_run=True)
+            self.assertTrue(planned["dry_run"], s_name)
+            self.assertGreaterEqual(len(planned["plan"]["actions"]), 2, s_name)
+
 
 if __name__ == "__main__":
     unittest.main()
