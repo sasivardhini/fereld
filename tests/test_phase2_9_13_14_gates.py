@@ -788,6 +788,7 @@ class Phase291314GateTests(unittest.TestCase):
         import shutil
         import urllib.request
         import uuid
+        import socket
         require_live = os.getenv("OPENMODAL_REQUIRE_LIVE_DOCKER", "").strip() == "1"
         if not shutil.which("docker"):
             if require_live:
@@ -831,16 +832,25 @@ class Phase291314GateTests(unittest.TestCase):
         )
         gw_cfg = Path(self._tmp.name) / "live_Caddyfile"
         proxy_cfg = Path(self._tmp.name) / "proxy_Caddyfile"
-        proxy_cfg.write_text(":80 {\n  respond \"booting\" 503\n}\n")
+        # App containers publish on the host's 127.0.0.1. On Linux a bridged Caddy container cannot reach the
+        # host loopback, so Caddy runs with host networking on a free port; Docker Desktop forwards
+        # host.docker.internal to the host loopback, so there Caddy stays bridged.
+        linux_host_net = sys.platform.startswith("linux")
+        caddy_listen = 80
+        if linux_host_net:
+            with socket.socket() as _s:
+                _s.bind(("127.0.0.1", 0))
+                caddy_listen = _s.getsockname()[1]
+        proxy_cfg.write_text(f":{caddy_listen} {{\n  respond \"booting\" 503\n}}\n")
         caddy_name = f"openmodal-live-caddy-{uuid.uuid4().hex[:8]}"
         has_caddy_img = subprocess.run(["docker", "image", "inspect", "caddy:2-alpine"], capture_output=True, timeout=10).returncode == 0
         caddy_port = None
         if has_caddy_img:
+            net_args = ["--network=host"] if linux_host_net else ["--add-host=host.docker.internal:host-gateway", "-p", "127.0.0.1::80"]
             subprocess.run(
                 [
                     "docker", "run", "-d", "--name", caddy_name,
-                    "--add-host=host.docker.internal:host-gateway",
-                    "-p", "127.0.0.1::80",
+                    *net_args,
                     "-v", f"{proxy_cfg}:/etc/caddy/Caddyfile",
                     "caddy:2-alpine",
                 ],
@@ -848,13 +858,18 @@ class Phase291314GateTests(unittest.TestCase):
                 capture_output=True,
                 timeout=30,
             )
-            p_out = subprocess.check_output(["docker", "port", caddy_name, "80"], text=True).strip().splitlines()[-1]
-            caddy_port = int(p_out.rsplit(":", 1)[1])
+            if linux_host_net:
+                caddy_port = caddy_listen
+            else:
+                p_out = subprocess.check_output(["docker", "port", caddy_name, "80"], text=True).strip().splitlines()[-1]
+                caddy_port = int(p_out.rsplit(":", 1)[1])
 
         def _sync_and_verify_caddy(expected_file: str) -> None:
             if not caddy_port:
                 return
-            rendered = gw_cfg.read_text().replace("live-http.openmodal.local", "http://live-http.openmodal.local").replace("127.0.0.1:", "host.docker.internal:")
+            rendered = gw_cfg.read_text().replace("live-http.openmodal.local", f"http://live-http.openmodal.local:{caddy_listen}")
+            if not linux_host_net:
+                rendered = rendered.replace("127.0.0.1:", "host.docker.internal:")
             proxy_cfg.write_text(rendered)
             subprocess.run(["docker", "exec", caddy_name, "caddy", "reload", "--config", "/etc/caddy/Caddyfile"], check=True, capture_output=True, timeout=15)
             for _ in range(15):
