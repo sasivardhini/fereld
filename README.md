@@ -52,7 +52,7 @@ Fereld used to be called OpenModal. Old setups keep working for now: `import ope
 - Workers: connect another machine with `fereld worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
 - Application hosting: deploy a Git repository or Docker Compose project, keep a release history, and roll back to an earlier image digest. See the [hosting guide](docs/hosting.md).
 - Managed services: Postgres, Redis and other templates run as containers next to your apps.
-- Sandboxes: run untrusted code under gVisor (`runsc`) with networking restricted. See [sandbox runtimes](docs/sandbox-runtimes.md).
+- Sandboxes: run trusted workloads with additional gVisor (`runsc`) isolation and restricted networking. Hostile multi-tenant workloads are not qualified. See [sandbox runtimes](docs/sandbox-runtimes.md).
 - Inference forwarding: an OpenAI-compatible `/v1/inference/chat/completions` route that forwards to a local Ollama, llama.cpp, vLLM or SGLang server and records token usage per organization.
 - Coding agents: an MCP server (`fereld-mcp`) that lets an agent plan deployments, with a human approval required before changes run. See [agent integrations](docs/AGENT_INTEGRATIONS.md).
 - Access control: API keys stored hashed, organizations, roles and an audit log.

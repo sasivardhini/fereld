@@ -563,14 +563,18 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
         from agent.worker import FereldWorker, _resolve_worker_cluster_token
         from fereld.config import Config
 
-        # NVIDIA worker receives Docker DeviceRequest(count=-1, capabilities=[['gpu']])
-        reqs = FereldWorker._build_gpu_device_requests(True, {"gpus": [{"name": "NVIDIA RTX 4090"}]})
+        # GPU execution must be bound to a scheduler reservation, never all devices.
+        specs = {"gpus": [{"name": "NVIDIA RTX 4090", "uuid": "GPU-test-4090"}]}
+        with self.assertRaises(RuntimeError):
+            FereldWorker._build_gpu_device_requests(True, specs)
+        reqs = FereldWorker._build_gpu_device_requests(True, specs, ["GPU-test-4090"])
         self.assertEqual(len(reqs), 1)
-        self.assertEqual(reqs[0].count, -1)
+        self.assertEqual(reqs[0].device_ids, ["GPU-test-4090"])
+        self.assertNotEqual(reqs[0].count, -1)
         self.assertEqual(reqs[0].capabilities, [["gpu"]])
 
-        reqs_named = FereldWorker._build_gpu_device_requests("4090", {"gpus": [{"name": "NVIDIA RTX 4090"}]})
-        self.assertEqual(len(reqs_named), 1)
+        reqs_named = FereldWorker._build_gpu_device_requests("4090", specs, ["GPU-test-4090"])
+        self.assertEqual(reqs_named[0].device_ids, ["GPU-test-4090"])
 
         # Apple MPS / CPU workers do NOT emit NVIDIA DeviceRequests
         self.assertEqual(FereldWorker._build_gpu_device_requests("apple", {"gpus": [{"name": "Apple M5 (Metal/MPS)"}]}), [])

@@ -80,6 +80,16 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
         self.assertEqual(len(reqs), 1)
         self.assertEqual(reqs[0].device_ids, ["GPU-UUID-0"])
         self.assertNotEqual(reqs[0].count, -1)
+        for invalid in (["GPU-unknown"], ["GPU-UUID-0", "GPU-UUID-0"]):
+            with self.assertRaises(RuntimeError):
+                FereldWorker._build_gpu_device_requests(True, specs, invalid)
+
+    def test_gpu_tasks_do_not_reuse_warm_containers(self):
+        from agent.worker import _task_warm_key
+        task = {"org_id": "org-gpu", "keep_warm": 60, "gpu": True}
+        self.assertIsNone(_task_warm_key(task))
+
+    def test_worker_hardware_discovery(self):
 
         fake_smi = subprocess.CompletedProcess(["nvidia-smi"], 0, stdout="GPU-abc-123, NVIDIA Tesla T4, 15360\n", stderr="")
         with patch.dict(os.environ, {"FERELD_GPUS": ""}, clear=False), patch("subprocess.run", return_value=fake_smi):
@@ -87,7 +97,8 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
         self.assertEqual(hw["gpus"][0]["uuid"], "GPU-abc-123")
         self.assertEqual(hw["gpus"][0]["name"], "NVIDIA Tesla T4")
 
-        # Fail-closed: missing allocated_gpu_uuids must NOT fall back to count=-1
+        # Missing allocated UUIDs must never expose every device.
+        specs = {"gpus": [{"uuid": "GPU-abc-123", "name": "NVIDIA Tesla T4"}]}
         with self.assertRaises(RuntimeError):
             FereldWorker._build_gpu_device_requests(True, specs, allocated_gpu_uuids=None)
 

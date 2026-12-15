@@ -14,7 +14,7 @@ Each of these was a one-off run on the maintainer's own hardware. None is repeat
 | --- | --- | --- |
 | README quickstart (`install.sh`, `fereld_up.sh`, `hello.py`) | macOS arm64, Docker Desktop, warm pip cache and cached `python:3.10-slim` image, 15 Dec 2026 | install 23 s, start 3 s, first task returned `144` in 0.8 s |
 | Ollama forwarding and token metering | macOS arm64, Ollama 0.32.1, `smollm2:135m` and `qwen2.5:7b` | Completion returned through `/v1/inference/chat/completions`; recorded token count matched the upstream response |
-| CUDA on a worker | Google Colab, Linux x86_64, one Tesla T4, driver 580.82.07, CUDA 13.0 | `nvidia-smi` detected, PyTorch 1024x1024 matmul ran |
+| CUDA hardware check (not a Fereld worker dispatch) | Google Colab, Linux x86_64, one Tesla T4, driver 580.82.07, CUDA 13.0 | `nvidia-smi` detected, PyTorch 1024x1024 matmul ran |
 | Scheduler failover | Two control-plane processes on one host sharing PostgreSQL | Leadership moved in 0.62 s, fencing token went from 1 to 2 |
 | Temporal timers | Local Temporal 1.32.3, SDK 1.35.0 | A timer workflow completed; a cancelled timer returned `CANCELED` |
 

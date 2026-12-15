@@ -7,7 +7,7 @@ from typing import Optional, Dict, Any, Union, List
 from ..state import state, TaskRecord
 from ..database import Database
 from ..volume_access import authorize_volume_mounts
-from ..durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
+from ..durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS, _gpu_matches
 from ..auth import (
     verify_api_key,
     require_role,
@@ -48,13 +48,7 @@ def _has_matching_worker(require_gpu: Union[bool, str], require_region: Optional
     for w in state.workers.values():
         if require_region and w.region.lower() != require_region.lower():
             continue
-        if require_gpu:
-            if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
-                if any(require_gpu.lower() in (g.get("name") or "").lower() for g in w.gpus):
-                    return True
-            elif len(w.gpus) > 0:
-                return True
-        else:
+        if _gpu_matches(w.gpus, require_gpu):
             return True
     return False
 
@@ -238,6 +232,7 @@ async def create_task(
                 "image_recipe": req.image_recipe,
                 "volumes": req.volumes,
                 "gpu": req.gpu,
+                "allocated_gpu_uuids": claimed_data.get("allocated_gpu_uuids", []),
                 "cpu": req.cpu,
                 "memory": req.memory,
                 "timeout": req.timeout,

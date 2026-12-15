@@ -6,7 +6,7 @@ from fastapi import HTTPException, WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
 from .volume_access import authorize_volume_mounts
-from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS
+from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS, _gpu_matches
 from .ha_coordinator import HACoordinator
 
 class WorkerInfo(BaseModel):
@@ -307,16 +307,7 @@ class SystemState:
                 if w.region.lower() != require_region.lower():
                     continue
 
-            if require_gpu:
-                if isinstance(require_gpu, str) and require_gpu.lower() not in ("true", "1", "yes"):
-                    target_model = require_gpu.lower()
-                    has_match = any(target_model in (g.get("name") or "").lower() for g in w.gpus)
-                    if has_match:
-                        candidates.append(w)
-                else:
-                    if len(w.gpus) > 0:
-                        candidates.append(w)
-            else:
+            if _gpu_matches(w.gpus, require_gpu):
                 candidates.append(w)
 
         if not candidates:
@@ -434,6 +425,7 @@ class SystemState:
                         "image_recipe": task.image_recipe,
                         "volumes": task.volumes,
                         "gpu": task.gpu,
+                        "allocated_gpu_uuids": claimed.get("allocated_gpu_uuids", []),
                         "cpu": task.cpu,
                         "memory": task.memory,
                         "timeout": task.timeout,

@@ -31,6 +31,10 @@ except ImportError:
 
 def _task_warm_key(task: dict) -> Optional[str]:
     invocation = task.get("invocation")
+    # A task lease releases its GPU reservation at completion. A retained
+    # container could otherwise keep access to a device allocated to another task.
+    if task.get("gpu"):
+        return None
     if not task.get("keep_warm") or task.get("mounts") or (invocation and invocation.get("mode") == "asgi_ws"):
         return None
     fields = ("app_name", "function_name", "image", "image_recipe", "volumes", "gpu", "cpu", "memory", "ports", "sandbox")
@@ -520,6 +524,9 @@ class FereldWorker:
             uuids = [str(u) for u in (allocated_gpu_uuids or []) if str(u).strip()]
             if not uuids:
                 raise RuntimeError("GPU task refused: missing scheduler-allocated GPU UUIDs (fail-closed)")
+            known = {str(g["uuid"]) for g in gpus if g.get("uuid")}
+            if len(set(uuids)) != len(uuids) or not set(uuids).issubset(known):
+                raise RuntimeError("GPU task refused: invalid or unknown allocated GPU UUID")
             return [docker.types.DeviceRequest(device_ids=uuids, capabilities=[["gpu"]])]
         return []
 
@@ -1055,10 +1062,12 @@ fn(*args, **kwargs)
                 "FERELD_CONTROL_PLANE_URL": c_server_url,
                 "PYTHONPATH": "/workspace"
             }
-            if allocated_gpu_uuids:
-                container_env["CUDA_VISIBLE_DEVICES"] = ",".join(str(u) for u in allocated_gpu_uuids)
             if task_data.get("env"):
                 container_env.update(task_data["env"])
+            if allocated_gpu_uuids:
+                # Operator/scheduler allocation takes precedence over task env.
+                container_env["CUDA_VISIBLE_DEVICES"] = ",".join(str(u) for u in allocated_gpu_uuids)
+                container_env["NVIDIA_VISIBLE_DEVICES"] = container_env["CUDA_VISIBLE_DEVICES"]
 
             # Resource constraints (CPU & Memory)
             cpu_val = task_data.get("cpu")

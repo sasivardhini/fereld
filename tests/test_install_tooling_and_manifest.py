@@ -143,6 +143,8 @@ policies:
         org = Database.create_organization("manifest-reconcile-org")["org_id"]
         member = {"org_id": org, "role": "member"}
         agent = {"org_id": org, "role": "agent", "is_agent": True}
+        # A public Dict entry cannot supply project IDs or deployment history.
+        Database.kv_set("manifests", "manifest:web-stack", {"project_id": "untrusted"}, org)
 
         # Managed service + image-backed app manifest fails closed when Docker hosting runtime is disabled
         yaml_v1 = """
@@ -170,9 +172,14 @@ services:
             patch.object(HostingPlatform, "rollback_app", return_value={"deployment_id": "dep-1", "status": "ACTIVE"}) as m_rb,
         ):
             r1 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v1, dry_run=False), auth=member))
+            self.assertNotEqual(r1["project_id"], "untrusted")
+            self.assertEqual(Database.kv_get("manifests", "manifest:web-stack", org), {"project_id": "untrusted"})
             self.assertEqual(r1["services"]["db"]["service_id"], "svc-1")
             self.assertEqual(r1["services"]["api"]["deployment_id"], "dep-1")
             m_svc.assert_called_once()
+            repeated = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v1, dry_run=False), auth=member))
+            self.assertEqual(repeated["services"], r1["services"])
+            m_dep.assert_called_once()
 
             yaml_v2 = yaml_v1.replace("app:v1", "app:v2")
             r2 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v2, dry_run=False), auth=member))

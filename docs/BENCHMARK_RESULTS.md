@@ -18,6 +18,6 @@ Use a disposable PostgreSQL database and verify that the `python:3.10-slim` Dock
 
 ```bash
 git checkout 0164b9a
-FERELD_TEST_POSTGRES_URL="$DISPOSABLE_POSTGRES_URL" \
+OPENMODAL_TEST_POSTGRES_URL="$DISPOSABLE_POSTGRES_URL" \
   python scripts/benchmark_suite.py --json-out docs/benchmark_results.json
 ```

@@ -1,6 +1,7 @@
 """Universal `fereld.yaml` application manifest parser and dependency planner."""
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -113,14 +114,20 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
     for action in plan["actions"]:
         if action["kind"] in ("inference", "worker"):
             raise NotImplementedError(f"Live manifest reconciliation is unavailable for {action['kind']} service '{action['service']}'")
+        if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() != "docker":
+            raise NotImplementedError("FERELD_HOSTING_RUNTIME=docker is required for live manifest deployment")
         if action["kind"] == "app":
             if not action.get("image"):
                 raise NotImplementedError(f"App service '{action['service']}' requires an explicit 'image' for live manifest reconciliation")
-            if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() != "docker":
-                raise NotImplementedError("FERELD_HOSTING_RUNTIME=docker is required for live app manifest deployment")
 
-    proj_key = f"manifest:{manifest['name']}"
-    existing = Database.kv_get("manifests", proj_key, org_id) or {}
+    # Deployment records are control-plane state, not tenant-writable Dict data.
+    # Do not import legacy public Dict entries: their provenance cannot be trusted.
+    proj_key = json.dumps([org_id, manifest["name"]], separators=(",", ":"))
+    existing = Database.get_provider_resource("manifest", proj_key, org_id) or {}
+    prior_names = set(existing.get("services") or {})
+    desired_names = set(manifest["services"])
+    if prior_names - desired_names:
+        raise NotImplementedError("Removing manifest services is not supported yet")
     if existing.get("project_id"):
         project_id = existing["project_id"]
         env_id = existing["env_id"]
@@ -139,17 +146,25 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
                 new_services[sname] = prev
             else:
                 res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
-                new_services[sname] = {"kind": "managed_service", "service_id": res["service_id"], "status": res["status"]}
+                if res["status"] != "RUNNING":
+                    raise RuntimeError(f"Manifest service '{sname}' failed to provision")
+                new_services[sname] = {"kind": "managed_service", "service_id": res["service_id"], "status": res["status"], "template": action["template"]}
         elif action["kind"] == "app":
             prev = prior_services.get(sname)
             if prev and prev.get("app_id"):
+                if prev.get("image") == str(action["image"]) and prev.get("status") == "ACTIVE" and prev.get("port") == action["port"]:
+                    new_services[sname] = prev
+                    continue
                 app_id = prev["app_id"]
             else:
                 app = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=int(action["port"]))
                 app_id = app["app_id"]
             dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{manifest['name']}", str(action["image"]))
+            if dep["status"] != "ACTIVE":
+                raise RuntimeError(f"Manifest application '{sname}' failed to deploy")
             new_services[sname] = {
                 "kind": "app",
+                "port": action["port"],
                 "app_id": app_id,
                 "deployment_id": dep["deployment_id"],
                 "image": str(action["image"]),
@@ -157,7 +172,7 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
             }
 
     history = list(existing.get("history") or [])
-    if existing.get("services"):
+    if existing.get("services") and new_services != prior_services:
         history.append({"services": prior_services, "order": existing.get("order") or []})
     state = {
         "name": manifest["name"],
@@ -168,7 +183,7 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
         "order": plan["order"],
         "history": history[-10:],
     }
-    Database.kv_set("manifests", proj_key, state, org_id)
+    Database.save_provider_resource("manifest", proj_key, org_id, state)
     return {"dry_run": False, **state}
 
 
@@ -177,22 +192,27 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
     from .database import Database
     from .hosting import HostingPlatform
 
-    proj_key = f"manifest:{name}"
-    existing = Database.kv_get("manifests", proj_key, org_id)
+    proj_key = json.dumps([org_id, name], separators=(",", ":"))
+    existing = Database.get_provider_resource("manifest", proj_key, org_id)
     if not existing:
         return None
     history = list(existing.get("history") or [])
     if not history:
         raise ValueError("No previous manifest revision available for rollback")
     target = history.pop()
-    restored_services: Dict[str, Any] = dict(existing.get("services") or {})
+    current_services = existing.get("services") or {}
+    if set(target.get("services") or {}) != set(current_services):
+        raise ValueError("Rollback across changes in stack membership is not supported")
+    restored_services: Dict[str, Any] = dict(current_services)
     for sname, prev_svc in (target.get("services") or {}).items():
         if prev_svc.get("kind") == "app" and prev_svc.get("app_id") and prev_svc.get("deployment_id"):
             rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"])
-            restored_services[sname] = {**prev_svc, "status": rb.get("status", "ACTIVE"), "deployment_id": rb.get("deployment_id", prev_svc["deployment_id"])}
+            if rb.get("status") != "ACTIVE":
+                raise RuntimeError(f"Manifest rollback failed for '{sname}'")
+            restored_services[sname] = {**prev_svc, "status": rb["status"], "deployment_id": rb.get("deployment_id", prev_svc["deployment_id"])}
 
     updated = {**existing, "services": restored_services, "history": history, "status": "ROLLED_BACK"}
-    Database.kv_set("manifests", proj_key, updated, org_id)
+    Database.save_provider_resource("manifest", proj_key, org_id, updated)
     return updated
 
 

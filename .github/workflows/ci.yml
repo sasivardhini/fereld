@@ -191,8 +191,8 @@ jobs:
           python-version: "3.10"
       - name: Run ./install.sh, ./fereld_up.sh, first task, and measure timings
         run: |
-          docker pull python:3.10-slim
           t0=$(date +%s)
+          docker pull python:3.10-slim
           ./install.sh
           t1=$(date +%s)
           ./fereld_up.sh

@@ -54,7 +54,7 @@ if __name__ == "__main__":
   <ul>
     <li>Deploys Git repositories and Docker Compose projects behind Caddy, with rollback to earlier image digests.</li>
     <li>Runs Postgres, Redis and other services next to your apps.</li>
-    <li>Runs untrusted code in gVisor sandboxes with networking restricted.</li>
+    <li>Runs trusted workloads in gVisor sandboxes with networking restricted; hostile multi-tenant execution is not qualified.</li>
     <li>Forwards OpenAI-style chat requests to a local Ollama or llama.cpp server and counts tokens.</li>
     <li>Lets a coding agent plan deployments over MCP, with a person approving changes.</li>
   </ul>
