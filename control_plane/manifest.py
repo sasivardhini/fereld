@@ -1,7 +1,7 @@
 """Universal `fereld.yaml` application manifest parser and dependency planner."""
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import yaml
 
@@ -86,7 +86,13 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
         elif svc.get("runtime"):
             actions.append({"service": sname, "kind": "worker", "runtime": svc["runtime"], "cpu": svc.get("cpu", 1)})
         else:
-            actions.append({"service": sname, "kind": "app", "port": int(svc.get("port") or 8080), "build": svc.get("build")})
+            actions.append({
+                "service": sname,
+                "kind": "app",
+                "port": int(svc.get("port") or 8080),
+                "build": svc.get("build"),
+                "image": svc.get("image"),
+            })
 
     return {
         "name": manifest["name"],
@@ -95,6 +101,99 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "order": order,
         "actions": actions,
     }
+
+
+def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Reconciles runnable manifest services (`managed_service` and Docker-backed `app`), failing closed otherwise."""
+    import os
+    from .database import Database
+    from .hosting import HostingPlatform
+
+    plan = plan_manifest(manifest)
+    for action in plan["actions"]:
+        if action["kind"] in ("inference", "worker"):
+            raise NotImplementedError(f"Live manifest reconciliation is unavailable for {action['kind']} service '{action['service']}'")
+        if action["kind"] == "app":
+            if not action.get("image"):
+                raise NotImplementedError(f"App service '{action['service']}' requires an explicit 'image' for live manifest reconciliation")
+            if os.getenv("OPENMODAL_HOSTING_RUNTIME", "").strip().lower() != "docker":
+                raise NotImplementedError("OPENMODAL_HOSTING_RUNTIME=docker is required for live app manifest deployment")
+
+    proj_key = f"manifest:{manifest['name']}"
+    existing = Database.kv_get("manifests", proj_key, org_id) or {}
+    if existing.get("project_id"):
+        project_id = existing["project_id"]
+        env_id = existing["env_id"]
+    else:
+        proj = HostingPlatform.create_project(org_id, manifest["name"], description="Managed by fereld manifest")
+        project_id = proj["project_id"]
+        env_id = proj["default_env_id"]
+
+    prior_services = dict(existing.get("services") or {})
+    new_services: Dict[str, Any] = {}
+    for action in plan["actions"]:
+        sname = action["service"]
+        if action["kind"] == "managed_service":
+            prev = prior_services.get(sname)
+            if prev and prev.get("service_id"):
+                new_services[sname] = prev
+            else:
+                res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
+                new_services[sname] = {"kind": "managed_service", "service_id": res["service_id"], "status": res["status"]}
+        elif action["kind"] == "app":
+            prev = prior_services.get(sname)
+            if prev and prev.get("app_id"):
+                app_id = prev["app_id"]
+            else:
+                app = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=int(action["port"]))
+                app_id = app["app_id"]
+            dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{manifest['name']}", str(action["image"]))
+            new_services[sname] = {
+                "kind": "app",
+                "app_id": app_id,
+                "deployment_id": dep["deployment_id"],
+                "image": str(action["image"]),
+                "status": dep["status"],
+            }
+
+    history = list(existing.get("history") or [])
+    if existing.get("services"):
+        history.append({"services": prior_services, "order": existing.get("order") or []})
+    state = {
+        "name": manifest["name"],
+        "project_id": project_id,
+        "env_id": env_id,
+        "policies": manifest["policies"],
+        "services": new_services,
+        "order": plan["order"],
+        "history": history[-10:],
+    }
+    Database.kv_set("manifests", proj_key, state, org_id)
+    return {"dry_run": False, **state}
+
+
+def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
+    """Rolls back manifest `app` services to the previous recorded manifest revision."""
+    from .database import Database
+    from .hosting import HostingPlatform
+
+    proj_key = f"manifest:{name}"
+    existing = Database.kv_get("manifests", proj_key, org_id)
+    if not existing:
+        return None
+    history = list(existing.get("history") or [])
+    if not history:
+        raise ValueError("No previous manifest revision available for rollback")
+    target = history.pop()
+    restored_services: Dict[str, Any] = dict(existing.get("services") or {})
+    for sname, prev_svc in (target.get("services") or {}).items():
+        if prev_svc.get("kind") == "app" and prev_svc.get("app_id") and prev_svc.get("deployment_id"):
+            rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"])
+            restored_services[sname] = {**prev_svc, "status": rb.get("status", "ACTIVE"), "deployment_id": rb.get("deployment_id", prev_svc["deployment_id"])}
+
+    updated = {**existing, "services": restored_services, "history": history, "status": "ROLLED_BACK"}
+    Database.kv_set("manifests", proj_key, updated, org_id)
+    return updated
 
 
 STACK_TEMPLATES: Dict[str, Dict[str, Any]] = {

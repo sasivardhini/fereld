@@ -133,6 +133,64 @@ policies:
             with self.assertRaises(ValueError):
                 parse_manifest(bad_yaml)
 
+    def test_reconcile_manifest_and_rollback(self):
+        import asyncio
+        import os
+        from fastapi import HTTPException
+        from control_plane.hosting import HostingPlatform
+        from control_plane.routes.hosting import ManifestApplyReq, apply_manifest_route, rollback_manifest_route
+
+        org = Database.create_organization("manifest-reconcile-org")["org_id"]
+        member = {"org_id": org, "role": "member"}
+        agent = {"org_id": org, "role": "agent", "is_agent": True}
+
+        # Managed service + image-backed app manifest fails closed when Docker hosting runtime is disabled
+        yaml_v1 = """
+version: "1"
+name: web-stack
+services:
+  db:
+    template: redis
+  api:
+    port: 8080
+    image: app:v1
+    depends_on: [db]
+"""
+        with self.assertRaises(HTTPException) as ctx_disabled:
+            asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v1, dry_run=False), auth=member))
+        self.assertEqual(ctx_disabled.exception.status_code, 501)
+
+        with (
+            patch.dict(os.environ, {"OPENMODAL_HOSTING_RUNTIME": "docker"}),
+            patch.object(HostingPlatform, "provision_managed_service", return_value={"service_id": "svc-1", "status": "RUNNING"}) as m_svc,
+            patch.object(HostingPlatform, "deploy_app", side_effect=[
+                {"deployment_id": "dep-1", "status": "ACTIVE"},
+                {"deployment_id": "dep-2", "status": "ACTIVE"},
+            ]) as m_dep,
+            patch.object(HostingPlatform, "rollback_app", return_value={"deployment_id": "dep-1", "status": "ACTIVE"}) as m_rb,
+        ):
+            r1 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v1, dry_run=False), auth=member))
+            self.assertEqual(r1["services"]["db"]["service_id"], "svc-1")
+            self.assertEqual(r1["services"]["api"]["deployment_id"], "dep-1")
+            m_svc.assert_called_once()
+
+            yaml_v2 = yaml_v1.replace("app:v1", "app:v2")
+            r2 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=yaml_v2, dry_run=False), auth=member))
+            self.assertEqual(r2["services"]["api"]["deployment_id"], "dep-2")
+            self.assertEqual(m_dep.call_count, 2)
+
+            with self.assertRaises(HTTPException) as ctx_agent:
+                asyncio.run(rollback_manifest_route("web-stack", confirm=True, auth=agent))
+            self.assertEqual(ctx_agent.exception.status_code, 403)
+            with self.assertRaises(HTTPException) as ctx_conf:
+                asyncio.run(rollback_manifest_route("web-stack", confirm=False, auth=member))
+            self.assertEqual(ctx_conf.exception.status_code, 400)
+
+            rb = asyncio.run(rollback_manifest_route("web-stack", confirm=True, auth=member))
+            self.assertEqual(rb["status"], "ROLLED_BACK")
+            self.assertEqual(rb["services"]["api"]["deployment_id"], "dep-1")
+            m_rb.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

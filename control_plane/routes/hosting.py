@@ -306,13 +306,33 @@ class ManifestApplyReq(BaseModel):
 
 @router.post("/manifests/apply")
 async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(require_role("member", allow_agent=True))):
-    from ..manifest import parse_manifest, plan_manifest
+    from ..manifest import parse_manifest, plan_manifest, reconcile_manifest
 
-    if not req.dry_run:
+    try:
+        parsed = parse_manifest(req.yaml_content)
+        if req.dry_run:
+            return {"dry_run": True, "plan": plan_manifest(parsed)}
         if auth.get("is_agent"):
             raise HTTPException(status_code=403, detail="Agent credentials may only plan manifests")
-        raise HTTPException(status_code=501, detail="Manifest deployment is unavailable")
-    try:
-        return {"dry_run": True, "plan": plan_manifest(parse_manifest(req.yaml_content))}
+        return reconcile_manifest(auth.get("org_id", "default-org"), parsed)
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/manifests/{name}/rollback")
+async def rollback_manifest_route(name: str, confirm: bool = False, auth: dict = Depends(require_role("member"))):
+    from ..manifest import rollback_manifest
+
+    if auth.get("is_agent"):
+        raise HTTPException(status_code=403, detail="Agent credentials cannot roll back manifest stacks directly")
+    if not confirm:
+        raise HTTPException(status_code=400, detail="Explicit confirmation (?confirm=true) required to roll back manifest")
+    try:
+        res = rollback_manifest(auth.get("org_id", "default-org"), name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not res:
+        raise HTTPException(status_code=404, detail="Manifest deployment not found")
+    return res

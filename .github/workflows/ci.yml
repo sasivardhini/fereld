@@ -179,6 +179,39 @@ jobs:
       - name: Verify SDK to control plane to Docker worker
         run: bash scripts/ci_runtime_smoke.sh
 
+  clean-install:
+    name: Clean-machine Linux install and time-to-first-task
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Run ./install.sh, ./fereld_up.sh, first task, and measure timings
+        run: |
+          docker pull python:3.10-slim
+          t0=$(date +%s)
+          ./install.sh
+          t1=$(date +%s)
+          ./fereld_up.sh
+          t2=$(date +%s)
+          trap './fereld_down.sh || true' EXIT
+          .venv/bin/python - <<'PY'
+          import time, fereld
+          app = fereld.App("ci-clean-install")
+          @app.function(cpu=1.0, memory=256)
+          def square(x: int) -> int:
+              return x * x
+          t_start = time.perf_counter()
+          out = square.remote(12)
+          assert out == 144, f"Expected 144, got {out}"
+          print(f"first_task_seconds={time.perf_counter() - t_start:.3f}")
+          PY
+          t3=$(date +%s)
+          echo "install_seconds=$((t1 - t0)) startup_seconds=$((t2 - t1)) total_to_first_task_seconds=$((t3 - t0))"
+
   hosting:
     name: Real Compose hosting smoke test
     runs-on: ubuntu-latest
