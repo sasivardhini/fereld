@@ -169,8 +169,11 @@ class TestPlatformFeatures(unittest.TestCase):
                 await state.notify_task_complete(tid, "", result_json=json.dumps({"value": res}))
 
         fake_ws.send_json = AsyncMock(side_effect=_fake_send_json)
-        orig_worker = state.workers.get(wid)
-        orig_ws = state.worker_sockets.get(wid)
+        # Only this test's worker may be selected; earlier tests can leave workers in shared state.
+        saved_workers = dict(state.workers)
+        saved_sockets = dict(state.worker_sockets)
+        state.workers.clear()
+        state.worker_sockets.clear()
         state.workers[wid] = WorkerInfo(worker_id=wid, hostname="mac-test", gpus=[], max_containers=4)
         state.worker_sockets[wid] = fake_ws
 
@@ -217,14 +220,10 @@ class TestPlatformFeatures(unittest.TestCase):
             self.assertEqual(status, 503)
             self.assertIn("H100", raw_fb.decode("utf-8"))
         finally:
-            if orig_worker is None:
-                state.workers.pop(wid, None)
-            else:
-                state.workers[wid] = orig_worker
-            if orig_ws is None:
-                state.worker_sockets.pop(wid, None)
-            else:
-                state.worker_sockets[wid] = orig_ws
+            state.workers.clear()
+            state.workers.update(saved_workers)
+            state.worker_sockets.clear()
+            state.worker_sockets.update(saved_sockets)
 
     def test_sandbox_hardening_and_ttl_reaping(self):
         from agent.worker import FereldWorker
