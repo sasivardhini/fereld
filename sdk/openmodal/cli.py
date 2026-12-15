@@ -945,6 +945,11 @@ def main():
     init_parser.add_argument("--list", action="store_true", help="List available complete AI stack templates")
     doctor_parser = subparsers.add_parser("doctor", help="Check local environment, Docker, GPU, and control plane")
     doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    plan_parser = subparsers.add_parser("plan", help="Dry-run plan an openmodal.yaml manifest")
+    plan_parser.add_argument("manifest", help="Path to openmodal.yaml")
+    destroy_parser = subparsers.add_parser("destroy", help="Tear down a manifest-managed stack")
+    destroy_parser.add_argument("name", help="Manifest stack name")
+    destroy_parser.add_argument("--yes", action="store_true", help="Confirm destructive teardown")
 
     # openmodal test [pattern]
     test_parser = subparsers.add_parser("test", help="Run OpenModal regression test suite across examples")
@@ -1290,6 +1295,18 @@ def main():
         script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "scripts", "doctor.py"))
         cmd = [sys.executable, script_path] + (["--json"] if getattr(args, "json", False) else [])
         subprocess.run(cmd, check=False)
+
+    elif args.command == "plan":
+        with open(args.manifest, "r", encoding="utf-8") as fh:
+            res = api_request("/v1/hosting/manifests/apply", method="POST", data={"yaml_content": fh.read(), "dry_run": True})
+        print(json.dumps(res, indent=2))
+
+    elif args.command == "destroy":
+        if not getattr(args, "yes", False):
+            print("Refusing destructive teardown without --yes")
+            sys.exit(2)
+        res = api_request(f"/v1/hosting/manifests/{args.name}?confirm=true", method="DELETE")
+        print(json.dumps(res, indent=2))
 
     elif args.command == "status":
         res = api_request("/api/status")

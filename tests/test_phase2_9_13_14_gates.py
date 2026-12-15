@@ -2772,10 +2772,18 @@ class Phase291314GateTests(unittest.TestCase):
                 started = InferenceEngineAdapter.start_local_server("ollama", host="127.0.0.1", port=hp, ready_timeout=2.0)
                 self.assertEqual(seen_envs[-1].get("OLLAMA_HOST"), f"127.0.0.1:{hp}")
                 self.assertEqual(InferenceEngineAdapter.resolve_endpoint("ollama"), f"http://127.0.0.1:{hp}/v1")
-                recovered = InferenceEngineAdapter.recover_local_servers()
-                self.assertTrue(any(r["process_id"] == started["process_id"] for r in recovered))
+                with patch.object(InferenceEngineAdapter, "_is_expected_inference_pid", return_value=True):
+                    recovered = InferenceEngineAdapter.recover_local_servers()
+                    self.assertTrue(any(r["process_id"] == started["process_id"] for r in recovered))
                 self.assertTrue(InferenceEngineAdapter.stop_local_server(started["process_id"]))
                 fake_proc.terminate.assert_called_once()
+
+            # Recycled/unrelated OS PID must NOT be signaled
+            from control_plane.database import Database as _Db
+            _Db.kv_set("inference_servers", "ollama:11888", {"process_id": "ollama:11888", "pid": 12345, "engine": "ollama", "endpoint": "http://127.0.0.1:11888/v1", "status": "RUNNING"}, "default-org")
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess(["ps"], 0, stdout="/usr/bin/python3 unrelated.py\n", stderr="")), patch("os.kill") as m_kill:
+                self.assertFalse(InferenceEngineAdapter.stop_local_server("ollama:11888"))
+                m_kill.assert_not_called()
 
             # Readiness failure must terminate process and raise RuntimeError
             dead_proc = MagicMock(pid=99999)
@@ -2952,6 +2960,15 @@ policies:
             planned = apply_manifest(org, parsed, dry_run=True)
             self.assertTrue(planned["dry_run"], s_name)
             self.assertGreaterEqual(len(planned["plan"]["actions"]), 2, s_name)
+
+        from control_plane.routes.hosting import destroy_manifest_route, get_manifest_state
+        state = asyncio.run(get_manifest_state("private-ai-app", auth={"org_id": org, "role": "read_only"}))
+        self.assertEqual(state["name"], "private-ai-app")
+        with self.assertRaises(HTTPException) as ctx_d:
+            asyncio.run(destroy_manifest_route("private-ai-app", confirm=True, auth={"org_id": org, "role": "agent", "is_agent": True}))
+        self.assertEqual(ctx_d.exception.status_code, 403)
+        destroyed = asyncio.run(destroy_manifest_route("private-ai-app", confirm=True, auth={"org_id": org, "role": "member"}))
+        self.assertEqual(destroyed["status"], "TORN_DOWN")
 
 
 if __name__ == "__main__":
