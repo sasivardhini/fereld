@@ -169,11 +169,14 @@ class TestPlatformFeatures(unittest.TestCase):
                 await state.notify_task_complete(tid, "", result_json=json.dumps({"value": res}))
 
         fake_ws.send_json = AsyncMock(side_effect=_fake_send_json)
-        # Only this test's worker may be selected; earlier tests can leave workers in shared state.
+        # Only this test's worker and tasks may be dispatched; earlier tests can leave
+        # workers and queued tasks in the shared in-memory state.
         saved_workers = dict(state.workers)
         saved_sockets = dict(state.worker_sockets)
+        saved_queue = list(state.pending_queue)
         state.workers.clear()
         state.worker_sockets.clear()
+        state.pending_queue.clear()
         state.workers[wid] = WorkerInfo(worker_id=wid, hostname="mac-test", gpus=[], max_containers=4)
         state.worker_sockets[wid] = fake_ws
 
@@ -186,7 +189,7 @@ class TestPlatformFeatures(unittest.TestCase):
                 "stream": False,
             }).encode("utf-8")
             status, raw = asyncio.run(_asgi_request(app, "POST", "/v1/chat/completions", headers=headers, body=req_body))
-            self.assertEqual(status, 200)
+            self.assertEqual(status, 200, raw)
             body = json.loads(raw.decode("utf-8"))
             self.assertEqual(body["choices"][0]["message"]["content"], "REAL:SELECT 1|lora=sql-lora|path=/models/sql-lora")
 
@@ -197,7 +200,7 @@ class TestPlatformFeatures(unittest.TestCase):
                 "stream": True,
             }).encode("utf-8")
             status, raw_sse = asyncio.run(_asgi_stream_request(app, "POST", "/v1/chat/completions", headers=headers, body=req_stream))
-            self.assertEqual(status, 200)
+            self.assertEqual(status, 200, raw_sse)
             sse_text = raw_sse.decode("utf-8")
             self.assertIn("REAL:Hi", sse_text)
             self.assertIn("data: [DONE]", sse_text)
@@ -224,6 +227,7 @@ class TestPlatformFeatures(unittest.TestCase):
             state.workers.update(saved_workers)
             state.worker_sockets.clear()
             state.worker_sockets.update(saved_sockets)
+            state.pending_queue[:] = saved_queue
 
     def test_sandbox_hardening_and_ttl_reaping(self):
         from agent.worker import FereldWorker
