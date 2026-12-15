@@ -1,116 +1,95 @@
-# ⚡ Fereld
+# Fereld
 
-**Your servers. Your GPUs. Your AI cloud.**
+Fereld is a self-hosted platform for deploying applications and running Python workloads on machines you control.
 
-Deploy full-stack web apps, execute Python CPU/GPU workloads, serve private LLMs, and run isolated AI agents on infrastructure you already own.
+You run a control plane on one machine and connect workers from your servers or workstations. Fereld schedules tasks onto those workers, runs them in Docker containers, and manages application deployments behind a Caddy reverse proxy.
 
-- **PyPI**: `pip install fereld` ([pypi.org/project/fereld](https://pypi.org/project/fereld/))
-- **npm**: `npm install fereld` ([npmjs.com/package/fereld](https://www.npmjs.com/package/fereld))
+Status: developer preview. Run only code you trust. See [Limitations](docs/LIMITATIONS.md).
 
-> **Preview Security Notice:** Fereld is currently a self-hosted preview for trusted teams, homelabs, and private clusters. Run trusted workloads only. Live public ACME TLS, multi-node cloud bursting, and 7-day 1,000-worker soak qualification are still in progress; see [docs/RELEASE_QUALIFICATION.md](docs/RELEASE_QUALIFICATION.md) and [SECURITY.md](SECURITY.md).
+License: Apache 2.0.
 
----
+## Quickstart
 
-## Local quickstart
+Requirements: Linux or macOS, Python 3.9 or newer, and a running Docker daemon.
 
 ```bash
-git clone https://github.com/sasivardhini/fereld.git && cd fereld
+git clone https://github.com/sasivardhini/fereld.git
+cd fereld
 ./install.sh
-source .venv/bin/activate
 ./openmodal_up.sh
 ```
 
-Open `http://127.0.0.1:8080/dashboard` or run your first remote Python workload:
+This starts the control plane and one local worker on `http://127.0.0.1:8080`. The dashboard is at `http://127.0.0.1:8080/dashboard`.
+
+Save this as `hello.py` and run it with `.venv/bin/python hello.py`:
 
 ```python
 import openmodal
 
-app = openmodal.App("hello-ai")
+app = openmodal.App("hello")
 
 @app.function(cpu=1.0, memory=512)
 def square(x: int) -> int:
     return x * x
 
-with app.run():
-    print(square.remote(12))
+if __name__ == "__main__":
+    print(square.remote(12))  # runs in a container on a worker, prints 144
 ```
 
-Run `./openmodal_down.sh` to stop the local control plane and worker.
+Stop everything with `./openmodal_down.sh`.
 
-For production PostgreSQL + Docker Compose setup, see [docs/DEPLOYMENT_PROFILES.md](docs/DEPLOYMENT_PROFILES.md) and [docs/PRODUCTION_OPERATIONS.md](docs/PRODUCTION_OPERATIONS.md).
+On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `openmodal_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
 
----
+The project was renamed from OpenModal. The Python import name, CLI command (`openmodal`), scripts and environment variables (`OPENMODAL_*`) still use the old name.
 
-## Three Core Workflows
+## What it does
 
-### 1. Deploy Full-Stack Apps & Managed Databases
-- Push-to-deploy Git repositories with exact commit checkout, immutable OCI digest rollbacks, health-probed Caddy gateway switching, and managed **PostgreSQL**, **Redis**, **MySQL**, **MongoDB**, **Qdrant**, and **MinIO** services.
-- Pinned one-click AI infrastructure templates: **Ollama**, **Open WebUI**, **vLLM**, **ComfyUI**, **n8n**, **Dify**, **Flowise**, and **Langfuse**.
+- Remote Python functions: decorate a function with `@app.function` and call `.remote()`, `.map()` or `.spawn()`. Examples are in [examples/](examples/).
+- Workers: connect another machine with `openmodal worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
+- Application hosting: deploy a Git repository or Docker Compose project, keep a release history, and roll back to an earlier image digest. See the [hosting guide](docs/hosting.md).
+- Managed services: Postgres, Redis and other templates run as containers next to your apps.
+- Sandboxes: run untrusted code under gVisor (`runsc`) with networking restricted. See [sandbox runtimes](docs/sandbox-runtimes.md).
+- Inference forwarding: an OpenAI-compatible `/v1/inference/chat/completions` route that forwards to a local Ollama, llama.cpp, vLLM or SGLang server and records token usage per organization.
+- Coding agents: an MCP server (`fereld-mcp`) that lets an agent plan deployments, with a human approval required before changes run. See [agent integrations](docs/AGENT_INTEGRATIONS.md).
+- Access control: API keys stored hashed, organizations, roles and an audit log.
 
-### 2. Execute Python & GPU Workloads on Owned Hardware
-- Connect any Linux server, workstation, or GPU machine behind NAT via outbound WebSocket (`openmodal worker join --region local`).
-- Run `@app.function`, `@app.workflow` DAGs, cron jobs, distributed KV/queues, and OpenAI-compatible inference forwarding (`/v1/inference/chat/completions`, JSON + SSE streaming with per-org token metering).
+## What is tested
 
-### 3. Operate Infrastructure Safely via Coding Agents (MCP)
-Fereld ships an official stdio Model Context Protocol server (`fereld-mcp` / `python -m openmodal.mcp_server`) for Claude Code, Cursor, Codex, and Antigravity with dry-run planning (`openmodal_plan_deploy`) and explicit human-approval gating (`openmodal_execute_deploy`).
+Every push to `main` runs [CI](.github/workflows/ci.yml) on GitHub-hosted Ubuntu runners:
 
-```json
-{
-  "mcpServers": {
-    "openmodal": {
-      "command": "python",
-      "args": ["-m", "openmodal.mcp_server"],
-      "env": {
-        "OPENMODAL_API_URL": "http://127.0.0.1:8080",
-        "OPENMODAL_API_KEY": "<scoped-api-key>",
-        "OPENMODAL_MCP_REQUIRE_APPROVAL": "1"
-      }
-    }
-  }
-}
-```
+| CI job | What it exercises |
+| --- | --- |
+| test-and-lint (Python 3.10, 3.11) | Unit and integration tests against PostgreSQL 17, a 90% coverage gate on core modules, Ruff, package build |
+| Real Docker worker smoke test | SDK call, control plane and a Docker worker, end to end |
+| Real Compose hosting smoke test | Deploying an HTTP app, routing through Caddy, upgrading and rolling back |
+| Real gVisor sandbox smoke test | A task running under `runsc`, blocked outbound network, headless Chromium inside gVisor |
+| Real PostgreSQL persistence and runtime | Storage, SQLite-to-Postgres migration, task execution backed by Postgres |
+| TypeScript SDK and dashboard | Build, plus a Playwright test of the dashboard against a live backend |
+| Docker images | Control plane and worker images build |
 
----
+Tested by hand, not in CI: Ollama inference forwarding on a Mac, and CUDA on one NVIDIA Tesla T4 (Google Colab). See [benchmark results](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
 
-## Architecture Overview
+Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, Firecracker and Kata, SkyPilot cloud provisioning, Temporal beyond timer workflows, public ACME certificates, clusters with more than a few workers, and long-running soak tests.
+
+## Architecture
 
 ```
-Developer / Coding Agent (SDK · CLI · MCP · OpenAI API)
-                        │
-                        ▼
-Control Plane (FastAPI · PostgreSQL / SQLite · Caddy)
-  ├── Durable Scheduler & Monotonic Fencing
-  ├── App Hosting & Managed Service Templates
-  ├── Inference Gateway & Token Metering
-  └── RBAC · Audit Log Chain · OpenTelemetry / Prometheus
-                        │  (Outbound WebSocket)
-                        ▼
-Worker Nodes (Docker · gVisor runsc · NVIDIA GPUs)
+SDK / CLI / MCP client / OpenAI-compatible client
+                    |
+                    v
+Control plane: FastAPI, PostgreSQL or SQLite, Caddy
+  scheduler with leases and fencing, hosting, inference gateway, RBAC, audit log
+                    |  outbound WebSocket from each worker
+                    v
+Workers: Docker, optional gVisor, optional NVIDIA GPUs
 ```
 
----
+More detail: [architecture](docs/ARCHITECTURE.md), [API and SDK](docs/API_AND_SDK.md), [deployment profiles](docs/DEPLOYMENT_PROFILES.md), [production operations](docs/PRODUCTION_OPERATIONS.md), [disaster recovery](docs/DISASTER_RECOVERY.md).
 
-## Verified Capabilities & Limitations
+## How this is built
 
-| Capability | Current Status | Notes |
-| --- | --- | --- |
-| Self-hosted control plane + PostgreSQL 17 / SQLite | Verified | `psycopg_pool`, versioned migrations, `SKIP LOCKED` claims |
-| Application hosting, immutable digest rollback & Caddy probe | Verified | Live Docker tests; public ACME TLS requires external DNS |
-| Managed Postgres / Redis / Qdrant / AI templates | Verified | Live Docker Postgres & Redis connectivity tests pass |
-| Isolated Python & gVisor (`runsc`) sandboxes | Verified | `--internal` + filtering proxy egress enforcement |
-| OpenAI-compatible forwarding + SSE streaming + metering | Verified | Live local `vLLM` / `SGLang` / `llama.cpp` endpoints |
-| SkyPilot cloud bursting / Temporal live workers / Firecracker | Partial / External | Adapters implemented; live external cluster qualification pending |
+Fereld is written by one maintainer with heavy use of AI coding assistants. I review and test what goes in, and CI has to pass before anything merges. If something in the code or docs looks wrong, please open an issue.
 
-See [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md) for measured local benchmarks and remaining release gates.
+## Contributing and security
 
----
-
-## Documentation & Community
-
-- [Architecture](docs/ARCHITECTURE.md) · [API & SDK](docs/API_AND_SDK.md) · [Hosting Guide](docs/hosting.md)
-- [Disaster Recovery](docs/DISASTER_RECOVERY.md) · [Sandbox Runtimes](docs/sandbox-runtimes.md)
-- [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md)
-
-## License
-
-Licensed under the [Apache License 2.0](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [roadmap](ROADMAP.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.

@@ -1,27 +1,20 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+## Reporting a vulnerability
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 1.6.x   | :white_check_mark: |
-| < 1.6   | :x:                |
+Please do not open a public issue for security problems.
 
-## Reporting a Vulnerability
+Report them privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**, or go to https://github.com/sasivardhini/fereld/security/advisories/new.
 
-The OpenModal team takes security seriously. If you discover a vulnerability in OpenModal, please report it responsibly:
+Include what you found, how to reproduce it, and which part is affected (control plane, worker, SDK, CLI, MCP server or dashboard). Fereld is maintained by one person, so I can't promise a fixed response time, but I aim to acknowledge reports within a week and will tell you when a fix is released.
 
-1. **Do not create a public GitHub issue.**
-2. Send an email to `security@openmodal.dev` with:
-   - A description of the vulnerability.
-   - Steps or proof-of-concept to reproduce the issue.
-   - The affected component (Control Plane, Worker Agent, or Python SDK).
-3. You will receive an acknowledgment within 48 hours.
-4. We will coordinate a fix and release a patched version before public disclosure.
+## Supported versions
 
-## Security Architecture
+Fereld is a developer preview. Only the latest commit on `main` and the latest published package receive fixes.
 
-OpenModal enforces several core security invariants:
-- **Sandbox Isolation**: Containerized tasks run within isolated namespaces with unprivileged execution, ephemeral filesystems, and bounded resource limits (CPU/Memory).
-- **Constant-Time Authentication**: Control plane token comparisons use `hmac.compare_digest` to prevent timing attacks.
-- **Storage Safety**: Volume access and snapshot identifiers are validated to prevent directory traversal attacks (CWE-22).
+## Scope and current limits
+
+Fereld is meant for code you trust, on machines you control. Known gaps are listed in [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and the threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). In particular:
+
+- Ordinary Docker tasks are not a security boundary against hostile code. Use the gVisor (`runsc`) sandbox runtime for untrusted code.
+- No independent security review or penetration test has been done.
