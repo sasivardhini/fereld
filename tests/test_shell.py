@@ -41,7 +41,7 @@ async def test_shell():
         print("-----------------------------\n")
 
         assert "Linux" in received or "Python 3.10" in received, "Interactive shell did not execute commands"
-        print("✔ Interactive Remote Shell test PASSED!")
+        print("Interactive Remote Shell test PASSED!")
 
 if __name__ == "__main__":
     asyncio.run(test_shell())

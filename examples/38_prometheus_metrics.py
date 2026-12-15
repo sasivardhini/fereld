@@ -3,7 +3,7 @@ Example 38: Prometheus & OpenTelemetry Metrics Engine (/metrics)
 
 Demonstrates querying and validating the standard Prometheus exposition metrics
 endpoint for scraping task latency percentiles, worker GPU VRAM gauges,
-active container capacities, and cloud cost-savings counters into Prometheus & Grafana.
+active container capacities and CPU/GPU counters into Prometheus and Grafana.
 """
 
 import urllib.request
@@ -12,24 +12,24 @@ from fereld.config import config
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("📊 Fereld: Prometheus & OpenTelemetry Metrics Verification")
+    print("Fereld: Prometheus & OpenTelemetry Metrics Verification")
     print("=" * 70)
 
     # 1. Fetch raw Prometheus metrics from Control Plane
     url = f"{config.control_plane_url}/metrics"
-    print(f"\n👉 1. Scraping Prometheus endpoint at {url}...")
+    print(f"\n1. Scraping Prometheus endpoint at {url}...")
 
     req = urllib.request.Request(url, headers={"User-Agent": "Prometheus/2.50.0"})
     with urllib.request.urlopen(req, timeout=5) as res:
         content_type = res.headers.get("Content-Type", "")
         raw_metrics = res.read().decode("utf-8")
 
-        print(f"✔ Content-Type: {content_type}")
+        print(f"Content-Type: {content_type}")
         assert "text/plain" in content_type
         assert "version=0.0.4" in content_type
 
     # 2. Parse and validate Prometheus metric exposition lines
-    print("\n👉 2. Parsing metric families and gauge/counter values...")
+    print("\n2. Parsing metric families and gauge/counter values...")
     parsed_metrics = {}
     for line in raw_metrics.splitlines():
         line = line.strip()
@@ -44,7 +44,7 @@ if __name__ == "__main__":
             m_name, m_val = parts[0].strip(), parts[1].strip()
         parsed_metrics[m_name] = float(m_val)
 
-    print(f"✔ Successfully parsed {len(parsed_metrics)} unique Prometheus time-series metrics.")
+    print(f"Successfully parsed {len(parsed_metrics)} unique Prometheus time-series metrics.")
 
     # Check essential metrics exist
     essential_prefixes = [
@@ -53,7 +53,6 @@ if __name__ == "__main__":
         "fereld_workers_active",
         "fereld_worker_active_containers",
         "fereld_worker_max_containers",
-        "fereld_cost_savings_dollars_total",
         "fereld_workflows_total"
     ]
 
@@ -69,6 +68,6 @@ if __name__ == "__main__":
     assert p50_key in parsed_metrics
     assert p95_key in parsed_metrics
     assert p99_key in parsed_metrics
-    print(f"\n✔ Latency Percentiles Verified: p50={parsed_metrics[p50_key]}s, p95={parsed_metrics[p95_key]}s, p99={parsed_metrics[p99_key]}s")
+    print(f"\nLatency Percentiles Verified: p50={parsed_metrics[p50_key]}s, p95={parsed_metrics[p95_key]}s, p99={parsed_metrics[p99_key]}s")
 
-    print("\n🎉 Example 38 (Prometheus & OpenTelemetry Metrics Engine) PASSED successfully!")
+    print("\nExample 38 (Prometheus & OpenTelemetry Metrics Engine) PASSED successfully!")

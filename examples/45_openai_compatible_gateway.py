@@ -20,7 +20,7 @@ def serve_echo_llm(prompt: str, temperature: float = 0.7):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 45: Drop-in OpenAI-Compatible API Gateway")
+    print("Fereld Example 45: Drop-in OpenAI-Compatible API Gateway")
     print("=" * 70)
 
     base_url = f"{config.control_plane_url}/v1"
@@ -38,7 +38,7 @@ def main():
             raise AssertionError("Expected 404 for unknown model")
     except urllib.error.HTTPError as err:
         assert err.code == 404, f"Expected 404, got {err.code}"
-        print("✔ Verified unknown model returns explicit 404")
+        print("Verified unknown model returns explicit 404")
 
     # 1. Test GET /v1/models
     print("\n1. Testing GET /v1/models...")
@@ -48,10 +48,10 @@ def main():
     )
     with urllib.request.urlopen(req_models, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        print(f"✔ Status: {resp.status}")
+        print(f"Status: {resp.status}")
         models = data.get("data", [])
         model_ids = [m["id"] for m in models]
-        print(f"✔ Available Models: {model_ids}")
+        print(f"Available Models: {model_ids}")
         assert "fereld-demo/echo-llm" in model_ids
         model_id = "fereld-demo/echo-llm"
 
@@ -81,9 +81,9 @@ def main():
         choice = res["choices"][0]
         content = choice["message"]["content"]
         usage = res["usage"]
-        print(f"✔ Completion ID: {res['id']}")
-        print(f"✔ Response Message: {content}")
-        print(f"✔ Tokens: {usage['prompt_tokens']} prompt + {usage['completion_tokens']} completion = {usage['total_tokens']} total")
+        print(f"Completion ID: {res['id']}")
+        print(f"Response Message: {content}")
+        print(f"Tokens: {usage['prompt_tokens']} prompt + {usage['completion_tokens']} completion = {usage['total_tokens']} total")
         assert len(content) > 0
 
     # 3. Test POST /v1/chat/completions (Real-Time SSE Streaming)
@@ -107,7 +107,7 @@ def main():
     )
 
     streamed_chunks = []
-    print("🌊 Stream: \033[32m", end="", flush=True)
+    print("Stream: \033[32m", end="", flush=True)
     with urllib.request.urlopen(req_stream, timeout=30) as resp:
         assert "text/event-stream" in resp.headers.get("content-type", "")
         for line in resp:
@@ -127,9 +127,9 @@ def main():
     print("\033[0m\n")
 
     assert len(streamed_chunks) >= 3, "Expected streaming tokens from inference gateway"
-    print(f"✔ Streamed {len(streamed_chunks)} chunks successfully!")
+    print(f"Streamed {len(streamed_chunks)} chunks successfully!")
     print("=" * 70)
-    print("🎉 Example 45 passed successfully!\n")
+    print("Example 45 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

@@ -31,15 +31,15 @@ def inspect_container_limits() -> dict:
     if mem_limit_bytes:
         limit_mb = round(mem_limit_bytes / (1024 * 1024), 1)
         info["cgroup_memory_mb"] = limit_mb
-        print(f"✔ Linux cgroup memory limit verified: {limit_mb} MB (Target: ~512 MB)")
+        print(f"Linux cgroup memory limit verified: {limit_mb} MB (Target: ~512 MB)")
     else:
-        print("ℹ️ Cgroup memory file not directly readable or unrestricted in Docker desktop.")
+        print("ℹ Cgroup memory file not directly readable or unrestricted in Docker desktop.")
 
     return info
 
 def main():
     print("=" * 60)
-    print("🛡️  Fereld: Container Resource Constraints (CPU & RAM)")
+    print("Fereld: Container Resource Constraints (CPU & RAM)")
     print("=" * 60)
 
     print("\nExecuting inspect_container_limits.remote() with cpu=2.0 and memory='512Mi'...")
@@ -49,9 +49,9 @@ def main():
     assert res["memory_requested"] == "512Mi"
     if "cgroup_memory_mb" in res:
         assert 500 <= res["cgroup_memory_mb"] <= 525, f"Unexpected memory limit: {res['cgroup_memory_mb']}"
-        print(f"✔ Enforced memory limit verified at {res['cgroup_memory_mb']} MB!")
+        print(f"Enforced memory limit verified at {res['cgroup_memory_mb']} MB!")
 
-    print("\n🎉 Resource Constraints verified successfully!")
+    print("\nResource Constraints verified successfully!")
 
 if __name__ == "__main__":
     main()

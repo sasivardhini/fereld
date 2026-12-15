@@ -323,7 +323,7 @@ class App:
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=5):
-                print(f"\033[32m✔ [LLM Engine Registered]\033[0m \033[1m{model_id}\033[0m ({engine.upper()}) -> OpenAI Gateway Live")
+                print(f"\033[32m[LLM Engine Registered]\033[0m \033[1m{model_id}\033[0m ({engine.upper()}) -> OpenAI Gateway Live")
         except Exception:
             pass
 
@@ -374,7 +374,7 @@ class App:
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=5):
-                print(f"\033[32m✔ [LoRA Adapter Registered]\033[0m \033[1m{adapter_name}\033[0m -> Base: \033[36m{base_model}\033[0m")
+                print(f"\033[32m[LoRA Adapter Registered]\033[0m \033[1m{adapter_name}\033[0m -> Base: \033[36m{base_model}\033[0m")
         except Exception:
             pass
 
@@ -417,7 +417,7 @@ class App:
             )
             with urllib.request.urlopen(req, timeout=5):
                 sched_desc = f"every {schedule.seconds}s" if schedule.type == "PERIOD" else f"cron({schedule.expr})"
-                print(f"\033[32m✔ [Cron Scheduled]\033[0m {self.name}/{remote_fn.name}() -> \033[1m{sched_desc}\033[0m")
+                print(f"\033[32m[Cron Scheduled]\033[0m {self.name}/{remote_fn.name}() -> \033[1m{sched_desc}\033[0m")
         except Exception:
             pass
 
@@ -466,6 +466,6 @@ class App:
                 url_path = f"/web/{self.name}/{remote_fn.name}"
                 full_url = f"{config.control_plane_url}{url_path}"
                 tag = "ASGI Web App Live" if is_asgi else f"Web Endpoint Live: {method.upper()}"
-                print(f"\033[32m✔ [{tag}]\033[0m \033[1m{full_url}\033[0m")
+                print(f"\033[32m[{tag}]\033[0m \033[1m{full_url}\033[0m")
         except Exception:
             pass

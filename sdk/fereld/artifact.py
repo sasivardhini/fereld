@@ -42,7 +42,7 @@ class Artifact:
                 check_data = json.loads(res.read().decode())
                 if check_data.get("exists"):
                     blob_exists = True
-                    print(f"⚡ [Deduplicated Blob] {remote_name} (sha256={sha256[:12]}...) reused existing blob (0 bytes transferred)")
+                    print(f"[Deduplicated Blob] {remote_name} (sha256={sha256[:12]}...) reused existing blob (0 bytes transferred)")
         except Exception:
             blob_exists = False
 
@@ -151,7 +151,7 @@ class Artifact:
 
             with open(out_file, "wb") as f:
                 f.write(content)
-            print(f"✔ [Downloaded] {filename} -> {out_file}")
+            print(f"[Downloaded] {filename} -> {out_file}")
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:
         """

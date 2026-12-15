@@ -51,7 +51,7 @@ def api_request(path: str, method: str = "GET", data: dict = None):
 
 async def run_interactive_shell(image: str, gpu: str):
     ws_url = f"{config.ws_url}/ws/shell?token={config.api_key}&image={image}&gpu={gpu}"
-    print(f"\033[36m⚡ [Fereld]\033[0m Connecting interactive shell (image: \033[1m{image}\033[0m)...")
+    print(f"\033[36m[Fereld]\033[0m Connecting interactive shell (image: \033[1m{image}\033[0m)...")
 
     try:
         async with websockets.connect(ws_url) as ws:
@@ -126,7 +126,7 @@ def deploy_script(script_path: str):
         print(f"\033[31m[Deploy Error]\033[0m File not found: {script_path}")
         sys.exit(1)
 
-    print(f"\033[36m🚀 [Fereld Deploy]\033[0m Inspecting \033[1m{os.path.basename(abs_path)}\033[0m...")
+    print(f"\033[36m[Fereld Deploy]\033[0m Inspecting \033[1m{os.path.basename(abs_path)}\033[0m...")
 
     module_name = f"fereld_deploy_{os.path.splitext(os.path.basename(abs_path))[0]}"
     spec = importlib.util.spec_from_file_location(module_name, abs_path)
@@ -148,14 +148,14 @@ def deploy_script(script_path: str):
     from .app import App
     apps = [v for v in module.__dict__.values() if isinstance(v, App)]
     if not apps:
-        print(f"\033[33m⚠️ No Fereld App instance found in {script_path}!\033[0m")
+        print(f"\033[33mNo Fereld App instance found in {script_path}!\033[0m")
         return
 
     for app in apps:
-        print(f"\n🎉 \033[1m\033[32mSuccessfully Deployed App:\033[0m \033[1m{app.name}\033[0m")
+        print(f"\n\033[1m\033[32mSuccessfully Deployed App:\033[0m \033[1m{app.name}\033[0m")
 
         if app.registered_endpoints:
-            print(f"  \033[36m🌐 Web Endpoints ({len(app.registered_endpoints)}):\033[0m")
+            print(f"  \033[36mWeb Endpoints ({len(app.registered_endpoints)}):\033[0m")
             for ep_name, ep_body in app.registered_endpoints.items():
                 url = f"{config.control_plane_url}/web/{app.name}/{ep_name}"
                 method = ep_body.get("method", "POST")
@@ -163,7 +163,7 @@ def deploy_script(script_path: str):
                 print(f"    • {method} \033[4m{url}\033[0m{auth_tag} (Scale-to-zero live)")
 
         if app.registered_crons:
-            print(f"  \033[35m⏰ Scheduled Cron Jobs ({len(app.registered_crons)}):\033[0m")
+            print(f"  \033[35mScheduled Cron Jobs ({len(app.registered_crons)}):\033[0m")
             for cron_name, cron_body in app.registered_crons.items():
                 stype = cron_body.get("schedule_type")
                 expr = cron_body.get("schedule_expr")
@@ -171,7 +171,7 @@ def deploy_script(script_path: str):
                 print(f"    • {app.name}/{cron_name} -> \033[1m{desc}\033[0m")
 
         if app.registered_functions:
-            print(f"  \033[33m⚡ Serverless Functions ({len(app.registered_functions)}):\033[0m")
+            print(f"  \033[33mServerless Functions ({len(app.registered_functions)}):\033[0m")
             for fn_name, fn_obj in app.registered_functions.items():
                 meta = []
                 if fn_obj.gpu:
@@ -189,7 +189,7 @@ def deploy_script(script_path: str):
 def volume_ls(vol_name: str, path: str = ""):
     res = api_request(f"/v1/volumes/{vol_name}/ls?path={path}")
     files = res.get("files", [])
-    print(f"\n📁 \033[1mVolume: {vol_name}\033[0m (Path: /{path.lstrip('/')}) [{len(files)} items]")
+    print(f"\n\033[1mVolume: {vol_name}\033[0m (Path: /{path.lstrip('/')}) [{len(files)} items]")
     print(f"{'TYPE':<8} {'SIZE':<14} {'NAME'}")
     print("-" * 55)
     for f in files:
@@ -221,7 +221,7 @@ def volume_put(vol_name: str, local_path: str, remote_path: str = ""):
         method="POST"
     )
     with urllib.request.urlopen(req, timeout=30):
-        print(f"\033[32m✔ Successfully uploaded\033[0m {local_path} ({len(file_bytes):,} B) -> \033[36m{vol_name}:{dest}\033[0m")
+        print(f"\033[32mSuccessfully uploaded\033[0m {local_path} ({len(file_bytes):,} B) -> \033[36m{vol_name}:{dest}\033[0m")
 
 def volume_get(vol_name: str, remote_path: str, local_path: str):
     url = f"{config.control_plane_url}/v1/volumes/{vol_name}/download?path={remote_path}"
@@ -233,16 +233,16 @@ def volume_get(vol_name: str, remote_path: str, local_path: str):
         dest = os.path.join(dest, os.path.basename(remote_path))
     with open(dest, "wb") as f:
         f.write(content)
-    print(f"\033[32m✔ Downloaded\033[0m \033[36m{vol_name}:{remote_path}\033[0m -> {dest} ({len(content):,} B)")
+    print(f"\033[32mDownloaded\033[0m \033[36m{vol_name}:{remote_path}\033[0m -> {dest} ({len(content):,} B)")
 
 def volume_rm(vol_name: str, remote_path: str):
     api_request(f"/v1/volumes/{vol_name}/file?path={remote_path}", method="DELETE")
-    print(f"\033[33m✔ Deleted\033[0m \033[36m{vol_name}:{remote_path}\033[0m")
+    print(f"\033[33mDeleted\033[0m \033[36m{vol_name}:{remote_path}\033[0m")
 
 def show_ps():
     res = api_request("/api/ps")
     tasks = res.get("active_tasks", [])
-    print(f"\n⚡ \033[1mFereld Active Tasks & Containers ({len(tasks)})\033[0m")
+    print(f"\n\033[1mFereld Active Tasks & Containers ({len(tasks)})\033[0m")
     if not tasks:
         print("  (No active tasks running currently)")
         print()
@@ -261,14 +261,14 @@ async def stream_or_show_logs(task_id: str, follow: bool = False):
     res = api_request(f"/v1/tasks/{task_id}/logs")
     logs = res.get("logs", [])
     status = res.get("status", "")
-    print(f"\n📜 \033[1mLogs for Task {task_id[:8]}\033[0m [Status: {status}]")
+    print(f"\n\033[1mLogs for Task {task_id[:8]}\033[0m [Status: {status}]")
     print("-" * 60)
     for line in logs:
         sys.stdout.write(line)
     sys.stdout.flush()
 
     if follow and status in ("QUEUED", "RUNNING"):
-        print("\033[36m⚡ Streaming live logs (--follow)...\033[0m")
+        print("\033[36mStreaming live logs (--follow)...\033[0m")
         ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
         try:
             async with websockets.connect(ws_url) as ws:
@@ -279,14 +279,14 @@ async def stream_or_show_logs(task_id: str, follow: bool = False):
                         sys.stdout.write(data.get("data", ""))
                         sys.stdout.flush()
                     elif data.get("type") == "error":
-                        print(f"\n\033[31m❌ Task Error:\033[0m {data.get('error')}")
+                        print(f"\n\033[31mTask Error:\033[0m {data.get('error')}")
                         break
                     elif data.get("type") == "done":
                         break
         except Exception:
             pass
     elif res.get("error"):
-        print(f"\n\033[31m❌ Task Error:\033[0m {res['error']}")
+        print(f"\n\033[31mTask Error:\033[0m {res['error']}")
     print()
 
 def run_script(target: str, raw_args: list):
@@ -407,19 +407,19 @@ def run_script(target: str, raw_args: list):
             cast_kwargs[k] = v
 
     fn_display = getattr(actual_fn, '__name__', 'entrypoint')
-    print(f"\033[36m⚡ [fereld run]\033[0m Invoking \033[1m{fn_display}\033[0m with {cast_kwargs}...")
+    print(f"\033[36m[fereld run]\033[0m Invoking \033[1m{fn_display}\033[0m with {cast_kwargs}...")
     if isinstance(target_fn, RemoteFunction):
         res = target_fn.remote(**cast_kwargs)
     else:
         res = target_fn(**cast_kwargs)
 
     if res is not None:
-        print(f"\n✔ Result: {res}")
+        print(f"\nResult: {res}")
 
 def app_list():
     res = api_request("/v1/apps")
     apps = res.get("apps", [])
-    print(f"\n📦 \033[1mFereld Deployed Apps ({len(apps)})\033[0m")
+    print(f"\n\033[1mFereld Deployed Apps ({len(apps)})\033[0m")
     if not apps:
         print("  (No apps deployed currently. Deploy one with: fereld deploy <file.py>)")
         print()
@@ -434,7 +434,7 @@ def app_list():
 
 def app_stop(app_name: str):
     res = api_request(f"/v1/apps/{app_name}/stop", method="POST")
-    print(f"\033[33m✔ Deployed app '{app_name}' stopped and undeployed.\033[0m")
+    print(f"\033[33mDeployed app '{app_name}' stopped and undeployed.\033[0m")
     if res.get("removed_endpoints"):
         print(f"  • Removed endpoints: {res['removed_endpoints']}")
     if res.get("removed_crons"):
@@ -444,7 +444,7 @@ def task_cancel(task_id: str):
     res = api_request(f"/v1/tasks/{task_id}/cancel", method="POST")
     status = res.get("status")
     if status == "canceled":
-        print(f"\033[33m✔ Task {task_id[:8]} canceled successfully.\033[0m")
+        print(f"\033[33mTask {task_id[:8]} canceled successfully.\033[0m")
     elif status == "already_finished":
         print(f"\033[36mℹ Task {task_id[:8]} was already finished ({res.get('current_status')}).\033[0m")
     else:
@@ -464,7 +464,7 @@ def run_worker_join(server: str, token: str, max_containers: int, gpus: str, reg
     env = os.environ.copy()
     if gpus:
         env["FERELD_GPUS"] = gpus
-    print(f"🔌 Joining Fereld Cluster at \033[36m{server}\033[0m [Region: \033[32m{region}\033[0m] (max containers: {max_containers})...")
+    print(f"Joining Fereld Cluster at \033[36m{server}\033[0m [Region: \033[32m{region}\033[0m] (max containers: {max_containers})...")
     try:
         proc = subprocess.run(cmd, env=env)
         if proc.returncode != 0:
@@ -480,12 +480,12 @@ def run_tunnel(port: int, image: str = "python:3.10-slim", gpu: str = "false"):
     def _tunnel_server():
         import http.server
         import socketserver
-        print(f"⚡ [Fereld Tunnel] Serving on port {port} inside container...", flush=True)
+        print(f"[Fereld Tunnel] Serving on port {port} inside container...", flush=True)
         Handler = http.server.SimpleHTTPRequestHandler
         with socketserver.TCPServer(("", port), Handler) as httpd:
             httpd.serve_forever()
 
-    print(f"🔗 [Fereld Tunnel] Forwarding container port \033[36m{port}\033[0m to \033[32mhttp://localhost:{port}\033[0m...")
+    print(f"[Fereld Tunnel] Forwarding container port \033[36m{port}\033[0m to \033[32mhttp://localhost:{port}\033[0m...")
     _tunnel_server.remote()
 
 def run_login(server: Optional[str] = None, token: Optional[str] = None):
@@ -515,14 +515,14 @@ def run_login(server: Optional[str] = None, token: Optional[str] = None):
     }
     config_file.write_text(json.dumps(data, indent=2))
     os.chmod(config_file, 0o600)
-    print(f"\033[32m✔ Authenticated successfully!\033[0m Configuration saved to \033[1m{config_file}\033[0m")
+    print(f"\033[32mAuthenticated successfully!\033[0m Configuration saved to \033[1m{config_file}\033[0m")
 
 def launch_jupyter(port: int = 8888, gpu: str = "apple", image: str = "python:3.10-slim"):
     import webbrowser
     from .app import App
     from .image import Image
 
-    print(f"🪐 Launching Fereld Jupyter Lab (GPU: \033[33m{gpu}\033[0m, Port: \033[36m{port}\033[0m)...")
+    print(f"Launching Fereld Jupyter Lab (GPU: \033[33m{gpu}\033[0m, Port: \033[36m{port}\033[0m)...")
     img = Image.debian_slim().pip_install("jupyterlab")
     app = App("jupyter-service")
 
@@ -540,12 +540,12 @@ def launch_jupyter(port: int = 8888, gpu: str = "apple", image: str = "python:3.
             f"--ServerApp.token={token}",
             f"--NotebookApp.token={token}"
         ]
-        print(f"⚡ [Jupyter Lab] Running on 0.0.0.0:{port} inside container...", flush=True)
+        print(f"[Jupyter Lab] Running on 0.0.0.0:{port} inside container...", flush=True)
         subprocess.run(cmd)
 
     url = f"http://localhost:{port}/lab?token={token}"
     print("=" * 72)
-    print("🪐 Fereld GPU Jupyter Lab Server Active!")
+    print("Fereld GPU Jupyter Lab Server Active!")
     print("=" * 72)
     print(f"  • Forwarded URL: \033[32m{url}\033[0m")
     print(f"  • Security Token:\033[33m{token}\033[0m")
@@ -571,18 +571,17 @@ def run_tests(pattern: str = "*", stop_on_fail: bool = False):
 def show_usage(app_name: Optional[str] = None):
     res = api_request("/v1/telemetry/usage")
     if not res:
-        print("❌ Could not fetch compute telemetry.")
+        print("Could not fetch compute telemetry.")
         return
 
     print("\n" + "=" * 65)
-    print("⚡ \033[1mFereld Compute Telemetry & Cost Savings\033[0m")
+    print("\033[1mFereld compute usage\033[0m")
     print("=" * 65)
     print(f"  • Total Tasks Executed:   \033[1m{res.get('total_tasks', 0)}\033[0m")
     print(f"  • Total CPU Core-Seconds: \033[36m{res.get('total_cpu_seconds', 0.0):.2f}s\033[0m")
     print(f"  • Total GPU Runtime:      \033[33m{res.get('total_gpu_seconds', 0.0):.2f}s\033[0m")
     print(f"  • Total Duration:         {res.get('total_duration_seconds', 0.0):.2f}s")
     print(f"  • Self-Hosted Compute:    \033[32m${res.get('total_estimated_cost_usd', 0.0):.4f}\033[0m")
-    print(f"  • Est. Cloud Savings:     \033[1;32m${res.get('estimated_cloud_savings_usd', 0.0):.2f}\033[0m (vs AWS / Modal)")
     print("-" * 65)
 
     apps = res.get("apps", [])
@@ -598,7 +597,7 @@ def show_usage(app_name: Optional[str] = None):
 def org_list():
     res = api_request("/v1/orgs")
     orgs = res.get("organizations", []) if res else []
-    print(f"\n🏢 \033[1mFereld Organizations ({len(orgs)})\033[0m")
+    print(f"\n\033[1mFereld Organizations ({len(orgs)})\033[0m")
     for o in orgs:
         print(f"  • \033[36m{o['name']}\033[0m (ID: {o['org_id']})")
     print()
@@ -606,12 +605,12 @@ def org_list():
 def org_create(name: str):
     res = api_request("/v1/orgs", method="POST", data={"name": name})
     if res and res.get("org_id"):
-        print(f"\033[32m✔ Organization created successfully!\033[0m ID: \033[1m{res['org_id']}\033[0m, Name: {res['name']}")
+        print(f"\033[32mOrganization created successfully!\033[0m ID: \033[1m{res['org_id']}\033[0m, Name: {res['name']}")
 
 def token_list():
     res = api_request("/v1/keys")
     keys = res.get("keys", []) if res else []
-    print(f"\n🔑 \033[1mFereld API Keys ({len(keys)})\033[0m")
+    print(f"\n\033[1mFereld API Keys ({len(keys)})\033[0m")
     for k in keys:
         role_color = "\033[32m" if k['role'] == 'admin' else ("\033[33m" if k['role'] == 'member' else "\033[34m")
         print(f"  • \033[1m{k['name']:<18}\033[0m [{role_color}{k['role']}\033[0m] Org: {k['org_id']:<14} Token: {k['token_masked']} (ID: {k['key_id']})")
@@ -620,7 +619,7 @@ def token_list():
 def token_create(name: str, role: str = "member", org_id: str = "default-org"):
     res = api_request("/v1/keys", method="POST", data={"name": name, "role": role, "org_id": org_id})
     if res and res.get("token"):
-        print("\033[32m✔ API Key created successfully!\033[0m")
+        print("\033[32mAPI Key created successfully!\033[0m")
         print(f"  • Name:  {res['name']}")
         print(f"  • Role:  \033[33m{res['role']}\033[0m")
         print(f"  • Org:   {res['org_id']}")
@@ -629,7 +628,7 @@ def token_create(name: str, role: str = "member", org_id: str = "default-org"):
 def token_revoke(key_id: str):
     res = api_request(f"/v1/keys/{key_id}", method="DELETE")
     if res and res.get("status") == "revoked":
-        print(f"\033[33m✔ API Key '{key_id}' revoked.\033[0m")
+        print(f"\033[33mAPI Key '{key_id}' revoked.\033[0m")
 
 def show_metrics():
     url = f"{config.control_plane_url}/metrics"
@@ -637,7 +636,7 @@ def show_metrics():
     try:
         with urllib.request.urlopen(req, timeout=5) as res:
             content = res.read().decode("utf-8")
-            print("\n📊 \033[1mFereld Prometheus & OpenTelemetry Metrics\033[0m")
+            print("\n\033[1mFereld Prometheus & OpenTelemetry Metrics\033[0m")
             print("=" * 65)
             for line in content.splitlines():
                 if line.startswith("#"):
@@ -651,12 +650,12 @@ def show_metrics():
                         print(f"  {line}")
             print("=" * 65)
     except Exception as e:
-        print(f"❌ Error fetching /metrics: {e}")
+        print(f"Error fetching /metrics: {e}")
 
 def workflow_list():
     res = api_request("/v1/workflows")
     wfs = res.get("workflows", [])
-    print(f"\n🔄 \033[1mFereld DAG Workflows ({len(wfs)})\033[0m")
+    print(f"\n\033[1mFereld DAG Workflows ({len(wfs)})\033[0m")
     print(f"{'WORKFLOW ID':<15} {'NAME':<25} {'STATUS':<15} {'STEPS'}")
     print("-" * 65)
     for wf in wfs:
@@ -669,26 +668,25 @@ def workflow_list():
 def workflow_show(workflow_id: str):
     wf = api_request(f"/v1/workflows/{workflow_id}")
     if not wf:
-        print(f"❌ Workflow '{workflow_id}' not found.")
+        print(f"Workflow '{workflow_id}' not found.")
         return
-    print(f"\n🔄 \033[1mWorkflow: {wf['name']}\033[0m [{wf['workflow_id']}]")
+    print(f"\n\033[1mWorkflow: {wf['name']}\033[0m [{wf['workflow_id']}]")
     print(f"  • App:      {wf.get('app_name')}")
     print(f"  • Status:   {wf.get('status')}")
     print(f"  • Steps ({len(wf.get('steps', []))}):")
     for s in wf.get("steps", []):
-        icon = "✔" if s["status"] == "COMPLETED" else "⏳"
         dur = f"{s.get('duration_seconds', 0.0):.2f}s"
-        print(f"    {icon} \033[1m{s['step_name']}\033[0m [{s['status']}] ({dur})")
+        print(f"    \033[1m{s['step_name']}\033[0m [{s['status']}] ({dur})")
     print()
 
 def autoscale_status():
     res = api_request("/v1/autoscaler/status")
     if not res:
-        print("❌ Could not connect to autoscaler.")
+        print("Could not connect to autoscaler.")
         return
-    print("\n🚀 \033[1mFereld Cloud-Bursting Autoscaler\033[0m")
+    print("\n\033[1mFereld Cloud-Bursting Autoscaler\033[0m")
     print("=" * 60)
-    print(f"  • Enabled:            {'✔ Yes' if res.get('enabled') else '❌ No'}")
+    print(f"  • Enabled:            {'Yes' if res.get('enabled') else 'No'}")
     print(f"  • Queue Depth:        {res.get('queue_depth', 0)} task(s)")
     print(f"  • Available Capacity: {res.get('total_available_capacity', 0)} slots")
     print(f"  • Cloud Workers:      {res.get('active_cloud_workers_count', 0)} / {res.get('max_cloud_workers', 4)} max")
@@ -703,7 +701,7 @@ def autoscale_status():
 
 def autoscale_check():
     res = api_request("/v1/autoscaler/check", method="POST")
-    print("\n🚀 \033[1mCloud-Burst Autoscaler Evaluation Triggered\033[0m")
+    print("\n\033[1mCloud-Burst Autoscaler Evaluation Triggered\033[0m")
     print(f"  • New Worker: {res.get('new_worker_provisioned') or 'None (Queue capacity healthy)'}")
     print(f"  • Workers Reaped: {res.get('workers_reaped') or 'None'}")
     print()
@@ -711,7 +709,7 @@ def autoscale_check():
 def artifact_list():
     res = api_request("/v1/artifacts")
     arts = res.get("artifacts", [])
-    print(f"\n📦 \033[1mFereld Model Artifact Registry ({len(arts)})\033[0m")
+    print(f"\n\033[1mFereld Model Artifact Registry ({len(arts)})\033[0m")
     print(f"{'ARTIFACT NAME':<25} {'VERSION':<10} {'SIZE':<12} {'CREATED'}")
     print("-" * 65)
     for a in arts:
@@ -723,9 +721,9 @@ def artifact_list():
 def artifact_show(name: str, version: str = "latest"):
     art = api_request(f"/v1/artifacts/{name}/{version}")
     if not art:
-        print(f"❌ Artifact '{name}' not found.")
+        print(f"Artifact '{name}' not found.")
         return
-    print(f"\n📦 \033[1mArtifact: {art['name']}\033[0m (version: {art['version']})")
+    print(f"\n\033[1mArtifact: {art['name']}\033[0m (version: {art['version']})")
     sz_mb = art.get("total_bytes", 0) / (1024 * 1024)
     print(f"  • Total Size: {sz_mb:.2f} MB")
     print(f"  • Files ({len(art.get('manifest', {}))}):")
@@ -742,14 +740,14 @@ def artifact_upload(name: str, local_path: str, version: str = "v1"):
         art.upload_dir(local_path)
     else:
         art.upload_file(local_path)
-    print(f"\033[32m✔ Artifact '{name}' (version {version}) uploaded & indexed successfully!\033[0m")
+    print(f"\033[32mArtifact '{name}' (version {version}) uploaded & indexed successfully!\033[0m")
 
 def cluster_ha_status():
     res = api_request("/v1/cluster/ha/status")
     if not res:
-        print("❌ Could not connect to cluster HA manager.")
+        print("Could not connect to cluster HA manager.")
         return
-    print("\n🏛 \033[1mFereld Distributed Control Plane High Availability (HA)\033[0m")
+    print("\n\033[1mFereld Distributed Control Plane High Availability (HA)\033[0m")
     print("=" * 65)
     print(f"  • Storage Engine Backend: \033[36m{res.get('backend', 'sqlite').upper()}\033[0m")
     print(f"  • Local Node ID:          \033[1m{res.get('current_node_id')}\033[0m ({'Leader' if res.get('is_leader') else 'Follower'})")
@@ -768,10 +766,10 @@ def cluster_ha_status():
 def billing_status(org_id: str = "default-org"):
     res = api_request(f"/v1/billing/wallet?org_id={org_id}")
     if not res:
-        print("❌ Could not connect to billing service.")
+        print("Could not connect to billing service.")
         return
     wallet = res.get("wallet", {})
-    print("\n💳 \033[1mFereld Multi-Tenant Cloud Billing\033[0m")
+    print("\n\033[1mFereld Multi-Tenant Cloud Billing\033[0m")
     print("=" * 65)
     print(f"  • Organization:   \033[36m{wallet.get('org_id')}\033[0m")
     bal = wallet.get('balance_usd', 0.0)
@@ -790,12 +788,12 @@ def billing_status(org_id: str = "default-org"):
 def billing_topup(amount: float, org_id: str = "default-org"):
     res = api_request("/v1/billing/topup", method="POST", data={"amount_usd": amount, "org_id": org_id})
     if res and res.get("status") == "TOPPED_UP":
-        print(f"\033[32m✔ Wallet topped up successfully!\033[0m Added: +${amount:.2f} USD | New Balance: \033[1;32m${res['new_balance_usd']:.2f} USD\033[0m")
+        print(f"\033[32mWallet topped up successfully!\033[0m Added: +${amount:.2f} USD | New Balance: \033[1;32m${res['new_balance_usd']:.2f} USD\033[0m")
 
 def llm_list():
     res = api_request("/v1/models")
     models = res.get("data", []) if res else []
-    print(f"\n🤖 \033[1mFereld OpenAI-Compatible Models ({len(models)})\033[0m")
+    print(f"\n\033[1mFereld OpenAI-Compatible Models ({len(models)})\033[0m")
     print(f"{'MODEL ID':<45} {'OBJECT':<10} {'OWNED BY'}")
     print("-" * 70)
     for m in models:
@@ -807,7 +805,7 @@ def sandbox_list(app_name: Optional[str] = None):
     url = f"/v1/sandboxes?app_name={app_name}" if app_name else "/v1/sandboxes"
     res = api_request(url)
     sandboxes = res.get("sandboxes", []) if res else []
-    print(f"\n📦 \033[1mFereld Active Sandboxes ({len(sandboxes)})\033[0m")
+    print(f"\n\033[1mFereld Active Sandboxes ({len(sandboxes)})\033[0m")
     print(f"{'SANDBOX ID':<20} {'APP':<20} {'IMAGE':<25} {'STATUS':<12} {'WORKER'}")
     print("-" * 85)
     for s in sandboxes:
@@ -818,7 +816,7 @@ def sandbox_list(app_name: Optional[str] = None):
 def lora_list():
     res = api_request("/v1/lora")
     loras = res.get("adapters", []) if res else []
-    print(f"\n🎯 \033[1mFereld Dynamic LoRA Adapters ({len(loras)})\033[0m")
+    print(f"\n\033[1mFereld Dynamic LoRA Adapters ({len(loras)})\033[0m")
     print(f"{'ADAPTER ID':<25} {'BASE MODEL':<35} {'APP'}")
     print("-" * 75)
     for lora in loras:
@@ -828,26 +826,26 @@ def lora_list():
 def domain_list():
     res = api_request("/v1/domains")
     domains = res.get("domains", []) if res else []
-    print(f"\n🌍 \033[1mFereld Custom Vanity Domains ({len(domains)})\033[0m")
+    print(f"\n\033[1mFereld Custom Vanity Domains ({len(domains)})\033[0m")
     print(f"{'DOMAIN':<30} {'TARGET ENDPOINT':<30} {'SSL / TLS STATUS'}")
     print("-" * 75)
     for d in domains:
-        print(f"\033[36m{d['domain']:<30}\033[0m {d.get('app_name')}/{d.get('endpoint_name'):<20} \033[32m🔒 {d.get('ssl_status', 'ACTIVE')}\033[0m")
+        print(f"\033[36m{d['domain']:<30}\033[0m {d.get('app_name')}/{d.get('endpoint_name'):<20} \033[32m{d.get('ssl_status', 'ACTIVE')}\033[0m")
     print("=" * 75 + "\n")
 
 def domain_add(domain: str, app_name: str, endpoint_name: str):
     res = api_request("/v1/domains", method="POST", data={"domain": domain, "app_name": app_name, "endpoint_name": endpoint_name})
     if res and res.get("status") == "CONNECTED":
-        print(f"\033[32m✔ Domain {domain} connected successfully!\033[0m Routing to \033[1m{app_name}/{endpoint_name}\033[0m with automatic TLS.")
+        print(f"\033[32mDomain {domain} connected successfully!\033[0m Routing to \033[1m{app_name}/{endpoint_name}\033[0m with automatic TLS.")
 
 def domain_remove(domain: str):
     res = api_request(f"/v1/domains/{domain}", method="DELETE")
     if res and res.get("status") == "DELETED":
-        print(f"\033[32m✔ Domain {domain} removed.\033[0m")
+        print(f"\033[32mDomain {domain} removed.\033[0m")
 
 def run_debug(target: str, unknown_args: list):
     os.environ["FERELD_DEBUG"] = "1"
-    print(f"\033[36m⚡ [Fereld Post-Mortem Debugger]\033[0m Enabled. Running \033[1m{target}\033[0m...")
+    print(f"\033[36m[Fereld Post-Mortem Debugger]\033[0m Enabled. Running \033[1m{target}\033[0m...")
     run_script(target, unknown_args)
 
 def main():
@@ -982,7 +980,7 @@ def main():
     org_create_p.add_argument("name", help="Organization name")
 
     # fereld usage
-    usage_parser = subparsers.add_parser("usage", help="View compute telemetry and cost savings breakdown")
+    usage_parser = subparsers.add_parser("usage", help="Show compute usage per app")
     usage_parser.add_argument("--app", default=None, help="Filter usage by application name")
 
     # fereld launch jupyter [--port 8888] [--gpu apple] [--image python:3.10-slim]
@@ -1249,19 +1247,19 @@ def main():
                     k, v = pair.split("=", 1)
                     env_vars[k.strip()] = v.strip()
             api_request("/v1/secrets", method="POST", data={"name": args.name, "env_vars": env_vars})
-            print(f"\033[32m✔ Secret '{args.name}' saved!\033[0m Keys: {list(env_vars.keys())}")
+            print(f"\033[32mSecret '{args.name}' saved!\033[0m Keys: {list(env_vars.keys())}")
 
         elif args.secret_cmd == "list":
             res = api_request("/v1/secrets")
             secrets = res.get("secrets", [])
-            print(f"\n🔐 \033[1mFereld Secrets ({len(secrets)})\033[0m")
+            print(f"\n\033[1mFereld Secrets ({len(secrets)})\033[0m")
             for s in secrets:
                 print(f"  • \033[36m{s['secret_name']}\033[0m -> Keys: {s['keys']}")
             print()
 
         elif args.secret_cmd == "delete":
             api_request(f"/v1/secrets/{args.name}", method="DELETE")
-            print(f"\033[33m✔ Secret '{args.name}' deleted.\033[0m")
+            print(f"\033[33mSecret '{args.name}' deleted.\033[0m")
 
     elif args.command == "init":
         from control_plane.manifest import STACK_TEMPLATES
@@ -1305,14 +1303,14 @@ def main():
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
             return
-        print("\n⚡ \033[1mFereld Cluster Status\033[0m")
+        print("\n\033[1mFereld Cluster Status\033[0m")
         print(f"  • Active Workers: {res.get('total_workers', 0)}")
         print(f"  • Total Tasks:    {res.get('total_tasks', 0)}")
         print(f"  • Web Endpoints:  {res.get('total_endpoints', 0)}")
         print(f"  • Cron Jobs:      {res.get('total_cron', 0)}")
         workers = res.get("workers", [])
         if not workers:
-            print("  ⚠ No workers connected. Join one with: fereld worker join --server <CONTROL_PLANE_URL>")
+            print("  No workers connected. Join one with: fereld worker join --server <CONTROL_PLANE_URL>")
         for w in workers:
             gpus = [g.get("name") for g in w.get("gpus", [])]
             gpu_str = f" | GPUs: {gpus}" if gpus else " | Mode: CPU"

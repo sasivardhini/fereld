@@ -17,6 +17,6 @@ if __name__ == "__main__":
     results = process_number.map(numbers)
     elapsed = time.time() - start
 
-    print("\n🎉 Parallel Results:")
+    print("\nParallel Results:")
     print(results)
-    print(f"⏱️ Finished in {elapsed:.2f}s")
+    print(f"Finished in {elapsed:.2f}s")

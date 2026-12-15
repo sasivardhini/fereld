@@ -22,15 +22,15 @@ def throttled_worker(worker_id: int) -> dict:
     }
 
 if __name__ == "__main__":
-    print("🚀 Testing Per-Function Concurrency Limits (concurrency_limit=2)...")
+    print("Testing Per-Function Concurrency Limits (concurrency_limit=2)...")
 
     # Spawn 5 tasks concurrently
     calls = [throttled_worker.spawn(i) for i in range(5)]
-    print(f"⚡ Spawned 5 tasks: {[c.task_id[:8] for c in calls]}")
+    print(f"Spawned 5 tasks: {[c.task_id[:8] for c in calls]}")
 
     time.sleep(0.4)
     statuses = [c.status() for c in calls]
-    print(f"📊 Initial Status Snapshot: {statuses}")
+    print(f"Initial Status Snapshot: {statuses}")
 
     running_count = statuses.count("RUNNING")
     queued_count = statuses.count("QUEUED")
@@ -42,10 +42,10 @@ if __name__ == "__main__":
 
     # Wait for all tasks to complete
     results = [c.get() for c in calls]
-    print("✔ All 5 tasks completed successfully:", results)
+    print("All 5 tasks completed successfully:", results)
     assert len(results) == 5
     for r in results:
         assert r["status"] == "COMPLETED"
 
-    print("🎉 Example 24 (Per-Function Concurrency Limit) PASSED perfectly!")
+    print("Example 24 (Per-Function Concurrency Limit) PASSED perfectly!")
 

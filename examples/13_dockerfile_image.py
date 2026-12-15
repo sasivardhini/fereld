@@ -36,12 +36,12 @@ def test_dockerfile_env():
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🔨 [Fereld] Testing Image.from_dockerfile()")
+    print("[Fereld] Testing Image.from_dockerfile()")
     print("=" * 65)
 
     print("\nCalling test_dockerfile_env.remote()...")
     res = test_dockerfile_env.remote()
-    print("\n🎉 Return value from remote container:")
+    print("\nReturn value from remote container:")
     print(res)
 
     # Clean up test dockerfile
@@ -49,6 +49,6 @@ if __name__ == "__main__":
         os.remove(DOCKERFILE_PATH)
 
     print("\n" + "=" * 65)
-    print("✔ Image.from_dockerfile verified! Built, cached, and executed.")
+    print("Image.from_dockerfile verified! Built, cached, and executed.")
     print("=" * 65)
 

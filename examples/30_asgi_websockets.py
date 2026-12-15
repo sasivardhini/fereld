@@ -34,29 +34,29 @@ def websocket_app():
 
 async def test_websocket_client():
     ws_url = "ws://localhost:8080/web/example-asgi-ws/websocket_app/ws"
-    print(f"🔌 Connecting client to ASGI WebSocket: {ws_url}...")
+    print(f"Connecting client to ASGI WebSocket: {ws_url}...")
 
     async with websockets.connect(ws_url) as ws:
         # Message 1
         msg1 = "Hello Fereld WebSocket!"
-        print(f"📤 Sending: '{msg1}'")
+        print(f"Sending: '{msg1}'")
         await ws.send(msg1)
         resp1 = await ws.recv()
-        print(f"📥 Received: '{resp1}'")
+        print(f"Received: '{resp1}'")
         assert resp1 == f"ECHO_FROM_FERELD: {msg1}", f"Unexpected response: {resp1}"
 
         # Message 2
         msg2 = "Streaming Bidirectional Test"
-        print(f"📤 Sending: '{msg2}'")
+        print(f"Sending: '{msg2}'")
         await ws.send(msg2)
         resp2 = await ws.recv()
-        print(f"📥 Received: '{resp2}'")
+        print(f"Received: '{resp2}'")
         assert resp2 == f"ECHO_FROM_FERELD: {msg2}", f"Unexpected response: {resp2}"
 
-    print("✔ WebSocket Client Session Closed Cleanly.")
+    print("WebSocket Client Session Closed Cleanly.")
 
 if __name__ == "__main__":
-    print("🚀 Testing Full Bidirectional WebSockets in ASGI Web Apps...")
+    print("Testing Full Bidirectional WebSockets in ASGI Web Apps...")
     asyncio.run(test_websocket_client())
-    print("🎉 Example 30 (WebSockets in ASGI Web Apps) PASSED perfectly!")
+    print("Example 30 (WebSockets in ASGI Web Apps) PASSED perfectly!")
 

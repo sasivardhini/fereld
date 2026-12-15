@@ -14,7 +14,7 @@ def generate_llm_response(prompt: str):
     Simulates an LLM token generation stream inside the remote container.
     Yields tokens one by one with simulated inference latency.
     """
-    print(f"🤖 [Remote Container] Generating completion for prompt: '{prompt}'...")
+    print(f"[Remote Container] Generating completion for prompt: '{prompt}'...")
     tokens = [
         "Fereld ", "is ", "a ", "lightning-fast, ", "zero-cost, ", 
         "bring-your-own-hardware ", "serverless ", "cloud ", "platform!\n",
@@ -28,7 +28,7 @@ def generate_llm_response(prompt: str):
 
 if __name__ == "__main__":
     print("=" * 65)
-    print("🚀 [Fereld] Testing Real-Time LLM Token Streaming (.remote_gen)")
+    print("[Fereld] Testing Real-Time LLM Token Streaming (.remote_gen)")
     print("=" * 65)
 
     prompt = "Why choose Fereld?"
@@ -45,6 +45,6 @@ if __name__ == "__main__":
 
     total_time = time.time() - start_time
     print("\n" + "=" * 65)
-    print(f"✔ Stream Completed: Received {token_count} tokens in {total_time:.2f}s ({token_count / total_time:.1f} tokens/sec)")
+    print(f"Stream Completed: Received {token_count} tokens in {total_time:.2f}s ({token_count / total_time:.1f} tokens/sec)")
     print("=" * 65)
 

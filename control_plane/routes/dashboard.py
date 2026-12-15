@@ -142,14 +142,10 @@ async def dashboard_ui():
                 <h1 class="text-lg font-bold tracking-tight text-white flex items-center gap-2">
                     Fereld <span class="text-xs bg-cyan-950 text-cyan-400 border border-cyan-800 px-2 py-0.5 rounded-full font-mono">v1.7.0</span>
                 </h1>
-                <p class="text-xs text-slate-400">Self-hosted Serverless Python • Agent Sandboxes • Dynamic LoRA • Custom Domains & TLS • OpenAI Gateway • DAG Workflows</p>
+                <p class="text-xs text-slate-400">Control plane dashboard</p>
             </div>
         </div>
         <div class="flex items-center space-x-4">
-            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-950/80 text-emerald-400 border border-emerald-800">
-                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                Wallet: <span id="header-wallet-balance" class="font-bold ml-1">—</span>
-            </span>
             <div class="flex items-center gap-2 text-xs text-slate-400 border-l border-slate-800 pl-4">
                 <span id="auth-indicator" class="text-amber-400">Locked</span>
                 <input id="api-key-input" type="password" placeholder="API Key..." class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white font-mono w-32 focus:outline-none focus:border-cyan-500">
@@ -233,7 +229,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📦 Deployed Applications (`fereld deploy`)
+                    Deployed Applications (`fereld deploy`)
                 </h2>
                 <span id="apps-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 apps</span>
             </div>
@@ -263,7 +259,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🌐 Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @fereld.asgi_app)
+                    Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @fereld.asgi_app)
                 </h2>
                 <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 live</span>
             </div>
@@ -294,7 +290,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    ⏰ Automated Scheduled & Cron Jobs (@app.function(schedule=...))
+                    Automated Scheduled & Cron Jobs (@app.function(schedule=...))
                 </h2>
                 <span id="cron-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 jobs</span>
             </div>
@@ -326,7 +322,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    💾 Persistent Volumes & S3 Storage (`fereld.Volume`)
+                    Persistent Volumes & S3 Storage (`fereld.Volume`)
                 </h2>
                 <span id="volumes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 volumes</span>
             </div>
@@ -355,7 +351,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🖥️ Connected Worker Nodes
+                    Connected Worker Nodes
                 </h2>
                 <span id="worker-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 nodes</span>
             </div>
@@ -388,7 +384,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🔐 Organizations & RBAC API Keys
+                    Organizations & RBAC API Keys
                 </h2>
                 <span id="keys-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 keys</span>
             </div>
@@ -414,7 +410,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🔄 DAG Workflows & Orchestration (@app.workflow)
+                    DAG Workflows & Orchestration (@app.workflow)
                 </h2>
                 <span id="workflows-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 workflows</span>
             </div>
@@ -443,7 +439,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📦 Content-Addressable Model Artifact Registry (fereld.Artifact)
+                    Content-Addressable Model Artifact Registry (fereld.Artifact)
                 </h2>
                 <span id="artifacts-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 artifacts</span>
             </div>
@@ -473,7 +469,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🤖 Programmatic Agentic Sandboxes (fereld.Sandbox)
+                    Programmatic Agentic Sandboxes (fereld.Sandbox)
                 </h2>
                 <span id="sandboxes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 sandboxes</span>
             </div>
@@ -503,7 +499,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🌍 Custom Vanity Domains & Automated TLS (fereld domain)
+                    Custom Vanity Domains & Automated TLS (fereld domain)
                 </h2>
                 <span id="domains-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 domains</span>
             </div>
@@ -531,7 +527,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    🎯 Multi-Tenant Dynamic LoRA Adapters (@app.lora)
+                    Multi-Tenant Dynamic LoRA Adapters (@app.lora)
                 </h2>
                 <span id="lora-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 adapters</span>
             </div>
@@ -560,7 +556,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    💻 In-Browser Interactive Remote Shell (fereld shell)
+                    In-Browser Interactive Remote Shell (fereld shell)
                 </h2>
                 <div class="flex items-center gap-2">
                     <span id="shell-status-badge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">Online</span>
@@ -585,7 +581,7 @@ async def dashboard_ui():
         <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl overflow-hidden shadow-sm">
             <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-white flex items-center gap-2">
-                    📋 Function Invocations (SQLite Persisted)
+                    Function Invocations (SQLite Persisted)
                 </h2>
                 <span id="task-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0 tasks</span>
             </div>
@@ -678,13 +674,13 @@ async def dashboard_ui():
           if (!res.ok) {
             if (authInd) {
               authInd.className = 'text-amber-400';
-              authInd.innerText = '🔒 Enter API Key';
+              authInd.innerText = 'Enter API Key';
             }
             return;
           }
           if (authInd) {
             authInd.className = 'text-emerald-400';
-            authInd.innerText = '🔓 Connected';
+            authInd.innerText = 'Connected';
           }
           const data = await res.json();
 
@@ -709,12 +705,6 @@ async def dashboard_ui():
             if (rtEl) rtEl.innerText = String((data.tasks || []).length);
             document.getElementById('stat-cpu-time').innerText = `${(data.telemetry.total_cpu_seconds || 0).toFixed(1)}s`;
             document.getElementById('stat-gpu-time').innerText = `${(data.telemetry.total_gpu_seconds || 0).toFixed(1)}s`;
-          }
-
-          // Multi-Tenant Billing Wallet
-          if (data.wallet) {
-            const wEl = document.getElementById('header-wallet-balance');
-            if (wEl) wEl.innerText = `$${(data.wallet.balance_usd || 0).toFixed(2)}`;
           }
 
           // Keys Table
@@ -822,7 +812,7 @@ async def dashboard_ui():
                 </td>
                 <td class="px-5 py-3 font-medium text-white">${ep.app_name} / ${ep.function_name}()</td>
                 <td class="px-5 py-3 text-slate-400 font-mono text-[11px]">${ep.image}</td>
-                <td class="px-5 py-3 text-xs">${ep.gpu ? '⚡ Yes' : 'No'}</td>
+                <td class="px-5 py-3 text-xs">${ep.gpu ? 'Yes' : 'No'}</td>
                 <td class="px-5 py-3 text-amber-400 font-semibold font-mono">${ep.total_invocations}</td>
               </tr>
             `).join('');
@@ -845,7 +835,7 @@ async def dashboard_ui():
                 </td>
                 <td class="px-5 py-3 font-sans">
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-950/80 text-indigo-300 border border-indigo-800 text-[11px] font-mono">
-                    🌐 ${w.region || 'local'} <span class="text-slate-400 text-[10px]">(${w.ping_ms ? w.ping_ms.toFixed(1) : '1.0'}ms)</span>
+                    ${w.region || 'local'} <span class="text-slate-400 text-[10px]">(${w.ping_ms ? w.ping_ms.toFixed(1) : '1.0'}ms)</span>
                   </span>
                 </td>
                 <td class="px-5 py-3 text-amber-400 font-semibold">${w.active_tasks}</td>
@@ -888,7 +878,7 @@ async def dashboard_ui():
                     ${t.concurrency_limit ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800 ml-1.5 font-normal">limit: ${t.concurrency_limit}</span>` : ''}
                   </td>
                   <td class="px-5 py-3 text-slate-400 text-[11px]">${t.image}</td>
-                  <td class="px-5 py-3 font-sans text-xs">${t.gpu ? '⚡ Yes' : 'No'}</td>
+                  <td class="px-5 py-3 font-sans text-xs">${t.gpu ? 'Yes' : 'No'}</td>
                   <td class="px-5 py-3 font-sans">${statusBadge}</td>
                   <td class="px-5 py-3 text-slate-400">${t.worker_id ? t.worker_id.substring(0, 8) : '-'}</td>
                   <td class="px-5 py-3 text-slate-300 font-sans">${duration}</td>
@@ -911,7 +901,7 @@ async def dashboard_ui():
                   const sColor = s.status === 'COMPLETED' ? 'bg-emerald-950 text-emerald-300 border-emerald-800' : (s.status === 'RUNNING' ? 'bg-amber-950 text-amber-300 border-amber-800 animate-pulse' : 'bg-slate-800 text-slate-400 border-slate-700');
                   const sDur = s.duration_seconds ? ` (${s.duration_seconds.toFixed(2)}s)` : '';
                   return `<span class="inline-block px-2 py-0.5 rounded text-[11px] border ${sColor} mr-1 font-mono">${s.step_name}${sDur}</span>`;
-                }).join(' ➔ ');
+                }).join(' -> ');
                 return `
                   <tr class="hover:bg-slate-800/30">
                     <td class="px-5 py-3 text-cyan-400 font-mono">${wf.workflow_id.substring(0, 12)}</td>
@@ -938,7 +928,7 @@ async def dashboard_ui():
                 return `
                   <tr class="hover:bg-slate-800/30">
                     <td class="px-5 py-3 font-semibold text-white font-sans flex items-center gap-2">
-                      <span class="text-cyan-400">📦</span> ${a.name}
+                      <span class="text-cyan-400"></span> ${a.name}
                     </td>
                     <td class="px-5 py-3 text-cyan-400 font-mono">${a.version}</td>
                     <td class="px-5 py-3 text-slate-300 font-mono">${mb} MB</td>
@@ -1003,7 +993,7 @@ async def dashboard_ui():
                 <tr class="hover:bg-slate-800/30">
                   <td class="px-5 py-3 text-cyan-400 font-mono font-bold">${escapeHtml(d.domain)}</td>
                   <td class="px-5 py-3 text-white font-sans">${escapeHtml(d.app_name)}/${escapeHtml(d.endpoint_name)}</td>
-                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800">🔒 TLS Active</span></td>
+                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-950 text-emerald-400 border border-emerald-800">TLS Active</span></td>
                 </tr>
               `).join('');
             }

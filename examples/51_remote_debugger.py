@@ -17,7 +17,7 @@ def faulty_computation(x: int, y: int):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 51: Interactive Remote Post-Mortem Debugger")
+    print("Fereld Example 51: Interactive Remote Post-Mortem Debugger")
     print("=" * 70)
 
     # 1. Enable Debug Mode
@@ -27,7 +27,7 @@ def main():
     # 2. Test Successful Remote Call with Debug Enabled
     print("\n2. Calling faulty_computation.remote(100, 5)...")
     res = faulty_computation.remote(100, 5)
-    print(f"✔ Successful execution returned: {res}")
+    print(f"Successful execution returned: {res}")
     assert res == 20
 
     # 3. Trigger Remote Exception with Post-Mortem Trapping
@@ -38,14 +38,14 @@ def main():
     except RuntimeError as e:
         caught_exception = True
         err_str = str(e)
-        print(f"✔ Caught expected runtime error: {err_str}")
+        print(f"Caught expected runtime error: {err_str}")
         assert "Remote Error" in err_str or "result.pkl" in err_str
 
     assert caught_exception, "Expected post-mortem debugger to catch remote exception"
-    print("✔ Post-mortem debugger hook successfully verified!")
+    print("Post-mortem debugger hook successfully verified!")
 
     print("=" * 70)
-    print("🎉 Example 51 passed successfully!\n")
+    print("Example 51 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

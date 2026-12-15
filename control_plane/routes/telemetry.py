@@ -12,7 +12,6 @@ async def get_usage_summary(auth: dict = Depends(require_role("read_only"))):
     - Total CPU cores & seconds
     - Total GPU seconds
     - Estimated self-hosted compute cost ($USD)
-    - Estimated cloud savings ($USD saved vs AWS / Modal)
     - Per-app consumption breakdown
     """
     org_id = None if auth.get("is_root_admin") else auth.get("org_id", "default-org")

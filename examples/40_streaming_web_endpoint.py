@@ -24,7 +24,7 @@ def stream_llm_inference(prompt: str = "Explain quantum computing"):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 40: Real-Time Token Streaming Web Endpoint (SSE)")
+    print("Fereld Example 40: Real-Time Token Streaming Web Endpoint (SSE)")
     print("=" * 70)
 
     endpoint_url = "http://localhost:8080/web/streaming-app/stream_llm_inference"
@@ -39,8 +39,8 @@ def main():
         method="POST"
     )
 
-    print(f"📡 Sending request to: \033[36m{endpoint_url}\033[0m")
-    print("🌊 Stream received: \033[32m", end="", flush=True)
+    print(f"Sending request to: \033[36m{endpoint_url}\033[0m")
+    print("Stream received: \033[32m", end="", flush=True)
 
     streamed_tokens = []
     start_time = time.time()
@@ -69,11 +69,11 @@ def main():
     ttft_ms = (first_token_time - start_time) * 1000 if first_token_time else 0.0
 
     print("\033[0m\n")
-    print(f"✔ Stream completed in {total_time:.2f}s ({len(streamed_tokens)} tokens)")
-    print(f"⚡ Time to First Token (TTFT): {ttft_ms:.1f}ms")
+    print(f"Stream completed in {total_time:.2f}s ({len(streamed_tokens)} tokens)")
+    print(f"Time to First Token (TTFT): {ttft_ms:.1f}ms")
     assert len(streamed_tokens) > 10, "Expected multiple streamed tokens"
     print("=" * 70)
-    print("🎉 Example 40 passed successfully!\n")
+    print("Example 40 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

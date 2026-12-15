@@ -17,11 +17,11 @@ def worker_task(batch_id: int):
     d = fereld.Dict.from_name("metrics-store")
 
     item = q.get(timeout=3)
-    print(f"📦 Container retrieved from distributed queue: {item}")
+    print(f"Container retrieved from distributed queue: {item}")
 
     processed_val = f"Processed item #{item} in batch {batch_id}"
     d[f"result_{item}"] = processed_val
-    print(f"💾 Stored result in distributed Dict: result_{item}")
+    print(f"Stored result in distributed Dict: result_{item}")
 
     return {"status": "success", "item": item, "batch_id": batch_id}
 
@@ -30,7 +30,7 @@ if __name__ == "__main__":
     task_queue.put(101)
     task_queue.put(102)
     task_queue.put(103)
-    print(f"✔ Queue size: {task_queue.qsize()}")
+    print(f"Queue size: {task_queue.qsize()}")
 
     print("\n2. Launching remote worker to consume from queue...")
     res = worker_task.remote(batch_id=1)

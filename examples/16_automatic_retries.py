@@ -24,15 +24,15 @@ def flaky_compute(job_key: str) -> str:
 
     print(f"Executing remote attempt #{attempt} for job '{job_key}'...")
     if attempt == 1:
-        print("💥 Simulating transient container crash / OOM!")
+        print("Simulating transient container crash / OOM!")
         raise RuntimeError("Transient network / memory error")
     
-    print("✔ Transient error resolved! Remote computation succeeded.")
+    print("Transient error resolved! Remote computation succeeded.")
     return f"Success on attempt #{attempt}"
 
 def main():
     print("=" * 60)
-    print("🔁 Fereld: Automatic Task Retries & Exponential Backoff")
+    print("Fereld: Automatic Task Retries & Exponential Backoff")
     print("=" * 60)
 
     job_key = f"job-{int(time.time())}"
@@ -41,9 +41,9 @@ def main():
     print(f"\nInvoking flaky_compute.remote('{job_key}') with retries=2...")
     result = flaky_compute.remote(job_key)
 
-    print(f"\n✔ Final Remote Result: \033[32m{result}\033[0m")
+    print(f"\nFinal Remote Result: \033[32m{result}\033[0m")
     assert result == "Success on attempt #2", f"Expected 'Success on attempt #2', got: {result}"
-    print("🎉 Automatic Task Retries verified successfully!")
+    print("Automatic Task Retries verified successfully!")
 
 if __name__ == "__main__":
     import time

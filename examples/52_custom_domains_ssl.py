@@ -22,7 +22,7 @@ def domain_handler(query: str = "health"):
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 52: Custom Vanity Domains & Automated TLS")
+    print("Fereld Example 52: Custom Vanity Domains & Automated TLS")
     print("=" * 70)
 
     base_url = config.control_plane_url
@@ -43,7 +43,7 @@ def main():
     )
     with urllib.request.urlopen(add_req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        print(f"✔ Connected Domain Record: {data['domain']}")
+        print(f"Connected Domain Record: {data['domain']}")
         assert data["status"] == "CONNECTED"
         assert data["domain"]["ssl_status"] == "ACTIVE"
 
@@ -53,7 +53,7 @@ def main():
     acme_req = urllib.request.Request(f"{base_url}/.well-known/acme-challenge/{token}")
     with urllib.request.urlopen(acme_req, timeout=10) as resp:
         acme_resp = resp.read().decode("utf-8")
-        print(f"✔ ACME Challenge Response: {acme_resp}")
+        print(f"ACME Challenge Response: {acme_resp}")
         assert f"{token}.fereld-acme-signature-tls" in acme_resp
 
     # 3. Test Host-Header Custom Domain Routing
@@ -70,7 +70,7 @@ def main():
     )
     with urllib.request.urlopen(routed_req, timeout=15) as resp:
         routed_data = json.loads(resp.read().decode("utf-8"))
-        print(f"✔ Routed Web Endpoint Output: {routed_data}")
+        print(f"Routed Web Endpoint Output: {routed_data}")
         assert routed_data["status"] == "HEALTHY"
         assert routed_data["routed_via_custom_domain"] is True
         assert routed_data["query"] == "verify-domain-routing"
@@ -81,17 +81,17 @@ def main():
     with urllib.request.urlopen(list_req, timeout=10) as resp:
         domains_list = json.loads(resp.read().decode("utf-8"))["domains"]
         domain_names = [d["domain"] for d in domains_list]
-        print(f"✔ Active Domains: {domain_names}")
+        print(f"Active Domains: {domain_names}")
         assert custom_domain in domain_names
 
     del_req = urllib.request.Request(f"{base_url}/v1/domains/{custom_domain}", headers={"Authorization": f"Bearer {api_key}"}, method="DELETE")
     with urllib.request.urlopen(del_req, timeout=10) as resp:
         del_data = json.loads(resp.read().decode("utf-8"))
-        print(f"✔ Domain Deletion Status: {del_data['status']}")
+        print(f"Domain Deletion Status: {del_data['status']}")
         assert del_data["status"] == "DELETED"
 
     print("=" * 70)
-    print("🎉 Example 52 passed successfully!\n")
+    print("Example 52 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

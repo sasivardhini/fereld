@@ -31,7 +31,7 @@ def run_internal_web_service():
     server = socketserver.TCPServer(("0.0.0.0", 8999), SimpleHandler)
     server.timeout = 1.0
 
-    print("⚡ [Internal Service] Server running on 0.0.0.0:8999 inside container...", flush=True)
+    print("[Internal Service] Server running on 0.0.0.0:8999 inside container...", flush=True)
     # Serve for 6 seconds then shutdown cleanly
     start = time.time()
     while time.time() - start < 6.0:
@@ -41,15 +41,15 @@ def run_internal_web_service():
     return {"status": "SERVER_COMPLETED"}
 
 if __name__ == "__main__":
-    print("🚀 Testing Port Forwarding (ports=[8999])...")
+    print("Testing Port Forwarding (ports=[8999])...")
 
     # Spawn server non-blocking
     call = run_internal_web_service.spawn()
-    print(f"⚡ Spawned server task: {call.task_id[:8]}")
+    print(f"Spawned server task: {call.task_id[:8]}")
 
     # Retry querying localhost:8999 until container server is ready
     url = "http://localhost:8999/"
-    print(f"📡 Querying forwarded port: {url}")
+    print(f"Querying forwarded port: {url}")
     req = urllib.request.Request(url)
     data = None
     res_status = None
@@ -63,14 +63,14 @@ if __name__ == "__main__":
         except Exception:
             time.sleep(0.3)
 
-    print("✔ Port Forward Response from container:", data)
+    print("Port Forward Response from container:", data)
     assert res_status == 200
     assert data and "PORT_FORWARD_ACTIVE" in data
 
     # Wait for server task to finish
     result = call.get(timeout=12)
-    print("✔ Server Task Finished:", result)
+    print("Server Task Finished:", result)
     assert result["status"] == "SERVER_COMPLETED"
 
-    print("🎉 Example 29 (Port Forwarding & Tunnels) PASSED perfectly!")
+    print("Example 29 (Port Forwarding & Tunnels) PASSED perfectly!")
 

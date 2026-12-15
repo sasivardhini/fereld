@@ -22,7 +22,7 @@ def distributed_trainer(epoch: int, base_learning_rate: float):
     master_addr = os.environ.get("MASTER_ADDR", "localhost")
     master_port = os.environ.get("MASTER_PORT", "29500")
 
-    print(f"🔥 [Worker Rank {rank}/{world_size}] Booted on {platform.node()}")
+    print(f"[Worker Rank {rank}/{world_size}] Booted on {platform.node()}")
     print(f"   • Rendezvous Address: {master_addr}:{master_port}")
     print(f"   • Training epoch {epoch} with lr={base_learning_rate}...")
 
@@ -42,13 +42,13 @@ def distributed_trainer(epoch: int, base_learning_rate: float):
 
 if __name__ == "__main__":
     print("=" * 70)
-    print("🌐 Fereld: Multi-Worker Distributed Coordination")
+    print("Fereld: Multi-Worker Distributed Coordination")
     print("=" * 70)
 
-    print("👉 Launching coordinated 2-worker distributed training...")
+    print("Launching coordinated 2-worker distributed training...")
     results = distributed_trainer.remote(epoch=1, base_learning_rate=0.001)
 
-    print("\n✔ Coordinated Distributed Execution Results:")
+    print("\nCoordinated Distributed Execution Results:")
     assert isinstance(results, list)
     assert len(results) == 2
 
@@ -61,4 +61,4 @@ if __name__ == "__main__":
         assert res["world_size"] == 2
         assert res["status"] == "ALL_REDUCE_SYNC_SUCCESS"
 
-    print("\n🎉 Example 32 (Distributed Multi-Worker) PASSED successfully!")
+    print("\nExample 32 (Distributed Multi-Worker) PASSED successfully!")

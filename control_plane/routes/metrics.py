@@ -72,7 +72,7 @@ async def get_prometheus_metrics():
             vram = gpu.get("memory_mb", 0)
             lines.append(f'fereld_worker_gpu_vram_mb{{worker="{w.worker_id[:8]}",gpu="{gname}"}} {vram}')
 
-    # 5. Compute Cost Savings & Core Runtime Counters
+    # 5. Core runtime counters
     summary = Database.get_compute_summary()
     lines.append("\n# HELP fereld_cpu_seconds_total Total CPU core-seconds consumed")
     lines.append("# TYPE fereld_cpu_seconds_total counter")
@@ -82,9 +82,6 @@ async def get_prometheus_metrics():
     lines.append("# TYPE fereld_gpu_seconds_total counter")
     lines.append(f"fereld_gpu_seconds_total {summary.get('total_gpu_seconds', 0.0):.2f}")
 
-    lines.append("\n# HELP fereld_cost_savings_dollars_total Total estimated cloud cost savings in USD")
-    lines.append("# TYPE fereld_cost_savings_dollars_total counter")
-    lines.append(f"fereld_cost_savings_dollars_total {summary.get('estimated_cloud_savings_usd', 0.0):.4f}")
 
     # 6. Workflows by Status
     wfs = Database.list_workflows(limit=100)

@@ -8,7 +8,7 @@ import fereld
 
 def main():
     print("=" * 70)
-    print("⚡ Fereld Example 49: Programmatic Agentic Sandboxes (Sandbox.create)")
+    print("Fereld Example 49: Programmatic Agentic Sandboxes (Sandbox.create)")
     print("=" * 70)
 
     # 1. Programmatically Create Sandbox Container
@@ -21,7 +21,7 @@ def main():
         memory="2GiB"
     )
     boot_time = time.time() - start
-    print(f"✔ Sandbox created successfully: {sb.sandbox_id} in {boot_time:.2f}s")
+    print(f"Sandbox created successfully: {sb.sandbox_id} in {boot_time:.2f}s")
 
     try:
         # 2. Execute Shell Command
@@ -29,8 +29,8 @@ def main():
         proc1 = sb.exec("uname", "-a")
         stdout1 = proc1.stdout.read().strip()
         exit_code1 = proc1.wait()
-        print(f"✔ Exit Code: {exit_code1}")
-        print(f"✔ Sandbox Kernel: {stdout1}")
+        print(f"Exit Code: {exit_code1}")
+        print(f"Sandbox Kernel: {stdout1}")
         assert exit_code1 == 0
         assert "Linux" in stdout1
 
@@ -46,9 +46,9 @@ def main():
         stderr2 = proc2.stderr.read().strip()
         exit_code2 = proc2.wait()
 
-        print(f"✔ Exit Code: {exit_code2}")
-        print(f"✔ Captured Stdout: {stdout2}")
-        print(f"✔ Captured Stderr: {stderr2}")
+        print(f"Exit Code: {exit_code2}")
+        print(f"Captured Stdout: {stdout2}")
+        print(f"Captured Stderr: {stderr2}")
         assert exit_code2 == 0
         assert "inside sandbox" in stdout2
         assert "Diagnostic warning" in stderr2
@@ -58,18 +58,18 @@ def main():
         with fereld.Sandbox.create(image="python:3.10-slim") as sb2:
             proc3 = sb2.exec("python", "-c", "print(42 * 2)")
             val = proc3.stdout.read().strip()
-            print(f"✔ Ephemeral sandbox computation: {val}")
+            print(f"Ephemeral sandbox computation: {val}")
             assert val == "84"
-        print("✔ Ephemeral sandbox exited & auto-terminated cleanly!")
+        print("Ephemeral sandbox exited & auto-terminated cleanly!")
 
     finally:
         # 5. Terminate primary sandbox
         print("\n5. Terminating primary sandbox...")
         sb.terminate()
-        print(f"✔ Sandbox {sb.sandbox_id} terminated.")
+        print(f"Sandbox {sb.sandbox_id} terminated.")
 
     print("=" * 70)
-    print("🎉 Example 49 passed successfully!\n")
+    print("Example 49 passed successfully!\n")
 
 if __name__ == "__main__":
     main()

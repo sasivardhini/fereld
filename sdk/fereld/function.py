@@ -164,8 +164,8 @@ class FunctionCall:
                     except Exception:
                         debug_context = None
 
-                print(f"\n\033[1;31m🚨 [Fereld Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
-                print(f"\033[36m⚡ [Debug Session Attached]\033[0m Inspecting remote execution context for task {self.task_id[:8]}...")
+                print(f"\n\033[1;31m[Fereld Post-Mortem Debugger]\033[0m Remote task failed: {error_msg}")
+                print(f"\033[36m[Debug Session Attached]\033[0m Inspecting remote execution context for task {self.task_id[:8]}...")
                 if debug_context:
                     frames = debug_context.get("frames") or []
                     print(f"   • Exception: {debug_context.get('exception_type', 'Error')}: {debug_context.get('exception_message', error_msg)}")
@@ -365,7 +365,7 @@ class RemoteFunction:
         master_addr = "127.0.0.1"
         master_port = 29500
 
-        print(f"\033[35m🌐 [Fereld Distributed]\033[0m Launching {world_size} coordinated workers (Master: {master_addr}:{master_port})...")
+        print(f"\033[35m[Fereld Distributed]\033[0m Launching {world_size} coordinated workers (Master: {master_addr}:{master_port})...")
 
         async def _run_rank(r: int):
             rank_secret = Secret.from_dict({
@@ -504,7 +504,7 @@ class RemoteFunction:
                     conc_tag = f" [Concurrency: {self.concurrency_limit}]" if self.concurrency_limit else ""
                     sandbox_tag = f" [Sandbox: {self.sandbox}]" if self.sandbox != "docker" else ""
                     region_tag = f" [Region: {self.region}]" if self.region else ""
-                    print(f"\033[36m⚡ [Fereld]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
+                    print(f"\033[36m[Fereld]\033[0m Task \033[1m{task_id[:8]}\033[0m{gpu_tag}{cpu_tag}{mem_tag}{retry_tag}{conc_tag}{region_tag}{sandbox_tag}{warm_tag} dispatched to worker (\033[33m{worker_id}\033[0m)...")
                     return task_id
             except urllib.error.HTTPError as e:
                 err_msg = e.read().decode(errors="replace")
@@ -594,7 +594,7 @@ class RemoteFunction:
                 bar = ("=" * filled + (">" if filled < bar_width else "")).ljust(bar_width, " ")
                 elapsed = round(time.time() - start_time, 1)
                 pct = int((completed / total) * 100) if total > 0 else 100
-                sys.stdout.write(f"\r\033[36m⚡ [Fereld Batch Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} items ({elapsed}s) \033[1m{pct}%\033[0m")
+                sys.stdout.write(f"\r\033[36m[Fereld Batch Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} items ({elapsed}s) \033[1m{pct}%\033[0m")
                 sys.stdout.flush()
             sys.stdout.write("\n")
             sys.stdout.flush()
@@ -610,7 +610,7 @@ class RemoteFunction:
             bar = bar.ljust(bar_width, " ")
             elapsed = round(time.time() - start_time, 1)
             pct = int((completed / total) * 100) if total > 0 else 100
-            sys.stdout.write(f"\r\033[36m⚡ [Fereld Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.write(f"\r\033[36m[Fereld Map]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
             sys.stdout.flush()
 
         async def _wrap_task(item, idx):
@@ -651,7 +651,7 @@ class RemoteFunction:
             bar = bar.ljust(bar_width, " ")
             elapsed = round(time.time() - start_time, 1)
             pct = int((completed / total) * 100) if total > 0 else 100
-            sys.stdout.write(f"\r\033[36m⚡ [Fereld Starmap]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
+            sys.stdout.write(f"\r\033[36m[Fereld Starmap]\033[0m [\033[32m{bar}\033[0m] {completed}/{total} tasks ({elapsed}s) \033[1m{pct}%\033[0m")
             sys.stdout.flush()
 
         async def _wrap_task(item, idx):

@@ -44,8 +44,8 @@ def process_with_mounts(x: int, y: int, z: int) -> dict:
         cfg = json.load(f)
 
     calc_val = calculator.multiply_add(x, y, z)
-    print(f"✔ Mounted calculator module returned: ({x} * {y}) + {z} = {calc_val}")
-    print(f"✔ Mounted config read: {cfg['model_name']} with batch size {cfg['batch_size']}")
+    print(f"Mounted calculator module returned: ({x} * {y}) + {z} = {calc_val}")
+    print(f"Mounted config read: {cfg['model_name']} with batch size {cfg['batch_size']}")
 
     return {
         "calc_result": calc_val,
@@ -55,7 +55,7 @@ def process_with_mounts(x: int, y: int, z: int) -> dict:
 
 def main():
     print("=" * 60)
-    print("📁 Fereld: Local Code & Directory Mounts (fereld.Mount)")
+    print("Fereld: Local Code & Directory Mounts (fereld.Mount)")
     print("=" * 60)
 
     print(f"\nMounting local path {LOCAL_DIR} into container /workspace/app_data...")
@@ -68,7 +68,7 @@ def main():
 
     # Clean up local temp directory
     shutil.rmtree(LOCAL_DIR, ignore_errors=True)
-    print("\n🎉 Local Directory Code Mounts verified successfully!")
+    print("\nLocal Directory Code Mounts verified successfully!")
 
 if __name__ == "__main__":
     main()

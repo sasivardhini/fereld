@@ -14,7 +14,7 @@ app = fereld.App("example-class-cli")
 class SentimentModel:
     @fereld.enter()
     def load_model(self):
-        print("🧠 [SentimentModel @enter] Initializing neural weights into VRAM...", flush=True)
+        print("[SentimentModel @enter] Initializing neural weights into VRAM...", flush=True)
         self.model_loaded = True
 
     def classify(self, text: str, threshold: float = 0.5) -> dict:
@@ -27,7 +27,7 @@ class SentimentModel:
         }
 
 if __name__ == "__main__":
-    print("🚀 Testing fereld run script.py::SentimentModel.classify via CLI...")
+    print("Testing fereld run script.py::SentimentModel.classify via CLI...")
     cmd = [
         sys.executable, "-m", "fereld.cli", "run",
         "examples/28_cli_class_method.py::SentimentModel.classify",
@@ -44,5 +44,5 @@ if __name__ == "__main__":
     assert res.returncode == 0, f"CLI command failed with code {res.returncode}"
     assert "Initializing neural weights into VRAM" in res.stdout
     assert "'confidence': 0.98" in res.stdout
-    print("🎉 Example 28 (Parameterized Class CLI Runner) PASSED perfectly!")
+    print("Example 28 (Parameterized Class CLI Runner) PASSED perfectly!")
 

@@ -16,11 +16,11 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
     script_files = [f for f in script_files if not os.path.basename(f).startswith("__")]
 
     if not script_files:
-        print(f"❌ No test scripts found matching pattern '{pattern}' in {examples_dir}")
+        print(f"No test scripts found matching pattern '{pattern}' in {examples_dir}")
         return False
 
     print("=" * 82)
-    print("⚡ Fereld Automated Regression Test Suite")
+    print("Fereld Automated Regression Test Suite")
     print("=" * 82)
     print(f"{'#':<4} {'TEST SCRIPT':<40} {'DURATION':<12} {'RESULT'}")
     print("-" * 82)
@@ -40,7 +40,7 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
         passed = (res.returncode == 0)
         results.append((script_name, elapsed, passed, res.stderr or res.stdout))
 
-        status_str = "\033[32m✔ PASS\033[0m" if passed else "\033[31m✖ FAIL\033[0m"
+        status_str = "\033[32mPASS\033[0m" if passed else "\033[31mFAIL\033[0m"
         print(f"[{idx:02d}] {script_name:<40} {elapsed:>6.2f}s     {status_str}", flush=True)
 
         if not passed and stop_on_fail:
@@ -61,7 +61,7 @@ def run_regression_suite(pattern: str = "*", stop_on_fail: bool = False) -> bool
     failed = [r for r in results if not r[2]]
     if failed:
         print("\n\033[31m" + "=" * 82)
-        print("❌ FAILED TEST DETAILS:")
+        print("FAILED TEST DETAILS:")
         print("=" * 82 + "\033[0m")
         for sname, dur, _, output in failed:
             print(f"\n\033[1m[{sname}] (Duration: {dur}s):\033[0m")
