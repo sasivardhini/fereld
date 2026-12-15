@@ -6,6 +6,7 @@ Measured on a clean checkout at `0164b9a` on macOS arm64, Python 3.10.20, Docker
 | --- | --- | --- |
 | Workflow submission | 100 HTTP requests across eight concurrent clients | p50 12.34 ms, p95 50.58 ms, p99 54.14 ms, 497.7 requests/s |
 | Docker task startup | One cold dispatch and one warm dispatch using `python:3.10-slim` | 2220.01 ms cold, 97.16 ms warm |
+| Direct `docker run` baseline | 3 runs of `docker run --rm python:3.10-slim python -c "print(1)"` on same host | 287.11 ms median (`218.90`, `287.11`, `316.01` ms) |
 | Scheduler failover | Two local control-plane processes sharing a PostgreSQL database | 0.620 s, fencing token advanced from 1 to 2 |
 
 The Docker calls are single observations. The failover measurement covers two processes on one host. Independent repetitions, matched competitor runs, GPU throughput, and 1,000-live-worker soak remain `BLOCKED_EXTERNAL`.
