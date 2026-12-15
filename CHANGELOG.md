@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0 (Python SDK) / 2.1.0 (TypeScript SDK)
+
+- Renamed OpenModal to Fereld across the code, CLI, docs, examples and deploy files.
+- Old names still work for now: `import openmodal`, the `openmodal` and `openmodal-mcp` commands, `openmodal_up.sh` / `openmodal_down.sh`, `OPENMODAL_*` environment variables, an existing `~/.openmodal` directory, `openmodal.db` and `.openmodal.pids`, and `OpenModalClient` in the TypeScript SDK.
+- Changed without an alias: Prometheus metric names (`openmodal_*` is now `fereld_*`), the Kubernetes CRD group (`compute.fereld.com`), the Compose volume name, the Temporal workflow type and the MCP tool names. Update dashboards, CRDs and MCP client configs that use the old names.
+- Fixed the dashboard, which did not load any data because of a syntax error in its script.
+- Removed the "estimated cloud savings" figure; it was a fixed multiple of the self-hosted cost, not a measurement.
+- Plain console output (no emoji or banners).
+
 ## Unreleased (Mainline Preview)
 - Added universal `openmodal.yaml` manifest engine (`control_plane/manifest.py`), 10 complete multi-service AI stack templates, and `openmodal init --template` / `plan` / `deploy` / `destroy` CLI support.
 - Enforced default server-side, action-bound, single-use approvals for agent identities across deploy, rollback, and manifest mutations, with full deployment parameter hash binding.

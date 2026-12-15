@@ -23,13 +23,14 @@ if __name__ == "__main__":
     print(hello.remote("World"))  # runs in a container on one of your workers
 ```
 
-## Features
+## What it does
 
-- **Any GPU/CPU Node**: Run workloads across local machines, self-hosted servers, or cloud instances.
-- **Scale-to-Zero Web Endpoints**: FastAPI/ASGI apps and streaming SSE endpoints.
-- **AI/LLM Workloads**: OpenAI-compatible gateway, vLLM continuous batching, and dynamic LoRA swapping.
-- **Agentic Sandboxes**: Secure, isolated programmatic environments (`fereld.Sandbox`).
-- **Cluster Federation**: Hybrid scheduling across heterogenous cloud and on-premise compute nodes.
+- Run Python functions in containers on your own workers with `.remote()`, `.map()` and `.spawn()`.
+- Deploy apps, web endpoints and scheduled functions to the control plane.
+- Use the `fereld` command to manage workers, apps, volumes, secrets and logs.
 
-For full documentation and examples, see the [main Fereld repository](https://github.com/fereld/fereld).
+This package is the client. You also need a running Fereld control plane and at least one worker; see the quickstart in the [Fereld repository](https://github.com/sasivardhini/fereld).
 
+Fereld is a developer preview. What is tested, and what is not, is listed in the repository README.
+
+`import openmodal` and the `openmodal` command still work in this release; they are the project's old name and will be removed later.

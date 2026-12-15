@@ -849,7 +849,7 @@ def run_debug(target: str, unknown_args: list):
     run_script(target, unknown_args)
 
 def main():
-    parser = argparse.ArgumentParser(prog="fereld", description="Fereld CLI - Self-hosted AI & Serverless Compute")
+    parser = argparse.ArgumentParser(prog="fereld", description="Fereld command-line client")
     subparsers = parser.add_subparsers(dest="command")
 
     # fereld run <script.py> [--args...]
