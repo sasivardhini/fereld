@@ -1,7 +1,7 @@
 from setuptools import setup, find_packages
 
 setup(
-    name="openmodal",
+    name="fereld",
     version="1.6.0",
     description="Open-source serverless Python compute platform for any GPU or CPU node",
     author="OpenModal Contributors",
@@ -14,6 +14,7 @@ setup(
     ],
     entry_points={
         "console_scripts": [
+            "fereld=openmodal.cli:main",
             "openmodal=openmodal.cli:main",
         ],
     },
