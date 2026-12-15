@@ -55,9 +55,9 @@ async def _asgi_stream_request(app, method: str, path: str, headers=None, body: 
     return start["status"], resp_body
 
 
-class TestV16CompleteFeatures(unittest.TestCase):
+class TestPlatformFeatures(unittest.TestCase):
     def setUp(self):
-        self._tmp_dir = tempfile.mkdtemp(prefix="om_v16_test_")
+        self._tmp_dir = tempfile.mkdtemp(prefix="fereld_test_")
         self._db_file = Path(self._tmp_dir) / "test_fereld.db"
         import control_plane.config as cp_config
         import control_plane.database as cp_db

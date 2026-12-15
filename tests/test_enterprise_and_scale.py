@@ -34,7 +34,7 @@ def _make_hs256_jwt(claims: dict, secret: str) -> str:
     return f"{h}.{p}.{s}"
 
 
-class TestPhase10To14Complete(unittest.TestCase):
+class TestEnterpriseAndScale(unittest.TestCase):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH

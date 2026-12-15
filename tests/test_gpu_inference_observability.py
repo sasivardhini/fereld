@@ -11,7 +11,7 @@ from control_plane.gpu_manager import GPUInventoryManager, build_skypilot_task_y
 from control_plane.observability import export_diagnostic_bundle, json_log_record, redact_secrets
 
 
-class TestPhase7To13Platform(unittest.TestCase):
+class TestGpuInferenceObservability(unittest.TestCase):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH
