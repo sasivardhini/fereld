@@ -617,6 +617,29 @@ class InferenceEngineAdapter:
                 continue
         return False
 
+    @staticmethod
+    def _is_expected_inference_pid(pid: int, engine: str) -> bool:
+        """Verifies a persisted PID still belongs to an OpenModal-managed inference binary before signaling."""
+        import subprocess
+
+        if pid <= 1:
+            return False
+        expected_tokens = ("ollama",) if engine == "ollama" else ("llama-server", "llama_cpp")
+        try:
+            res = subprocess.run(
+                ["ps", "-p", str(int(pid)), "-o", "command="],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+            if res.returncode != 0:
+                return False
+            cmdline = res.stdout.strip().lower()
+            return any(tok in cmdline for tok in expected_tokens)
+        except Exception:
+            return False
+
     @classmethod
     def recover_local_servers(cls) -> List[Dict[str, Any]]:
         """Reconciles persisted inference server state after a control-plane restart."""
@@ -629,7 +652,7 @@ class InferenceEngineAdapter:
                 continue
             pid = int(rec.get("pid") or 0)
             alive = False
-            if pid > 0:
+            if pid > 0 and cls._is_expected_inference_pid(pid, str(rec.get("engine") or "")):
                 try:
                     os.kill(pid, 0)
                     alive = cls.check_server_health(str(rec.get("endpoint") or ""), timeout=1.0)
@@ -660,11 +683,13 @@ class InferenceEngineAdapter:
                 proc.kill()
             stopped = True
         elif isinstance(rec, dict) and rec.get("status") == "RUNNING" and rec.get("pid"):
-            try:
-                os.kill(int(rec["pid"]), signal.SIGTERM)
-                stopped = True
-            except OSError:
-                stopped = False
+            pid = int(rec["pid"])
+            if cls._is_expected_inference_pid(pid, str(rec.get("engine") or "")):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    stopped = True
+                except OSError:
+                    stopped = False
 
         if isinstance(rec, dict):
             cls._runtime_endpoints.pop(str(rec.get("engine") or ""), None)
