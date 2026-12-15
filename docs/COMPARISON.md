@@ -1,8 +1,8 @@
-# OpenModal Competitive Comparison
+# How Fereld compares
 
-OpenModal focuses on combining application hosting, Python CPU/GPU compute, model serving, and agent sandboxes on hardware you own.
+Fereld focuses on combining application hosting, Python CPU/GPU compute, model serving, and agent sandboxes on hardware you own.
 
-| Capability | OpenModal (Preview) | Coolify | Modal | Northflank |
+| Capability | Fereld (Preview) | Coolify | Modal | Northflank |
 | --- | --- | --- | --- | --- |
 | Self-hosted / BYOC ownership | Yes (Apache-2.0) | Yes (Apache-2.0) | Managed SaaS | Managed + BYOC |
 | App hosting + managed DBs | Yes (Docker + Caddy + Postgres/Redis/Qdrant) | Mature (360+ templates) | Web endpoints only | Yes |

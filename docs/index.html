@@ -1,65 +1,66 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Fereld — Your servers. Your GPUs. Your AI cloud.</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fereld: run workloads on your own machines</title>
+  <meta name="description" content="Fereld is an open-source, self-hosted platform for deploying applications and running Python workloads on machines you control.">
   <style>
-    :root { --bg: #0b0f17; --card: #121826; --fg: #e6edf3; --muted: #94a3b8; --accent: #38bdf8; --border: #1e293b; }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
-    .wrap { max-width: 960px; margin: 0 auto; padding: 48px 20px; }
-    h1 { font-size: 2.5rem; margin: 0 0 12px; letter-spacing: -0.02em; }
-    .lead { font-size: 1.2rem; color: var(--muted); margin: 0 0 28px; }
-    .badge { display: inline-block; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.8rem; color: var(--accent); margin-bottom: 16px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 32px 0; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
-    .card h3 { margin-top: 0; color: var(--accent); }
-    pre { background: #070a10; border: 1px solid var(--border); border-radius: 8px; padding: 16px; overflow-x: auto; font-size: 0.9rem; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.9rem; }
+    body { margin: 0; background: #fbfaf8; color: #1d1d1b; font: 17px/1.6 Georgia, "Iowan Old Style", serif; }
+    main { max-width: 680px; margin: 0 auto; padding: 56px 22px 80px; }
+    h1 { font-size: 2rem; margin: 0 0 4px; font-weight: normal; }
+    h2 { font-size: 1.15rem; margin: 40px 0 8px; }
+    p, li { margin: 0 0 12px; }
+    .status { color: #6b6a66; margin-bottom: 28px; }
+    pre { background: #f1efea; padding: 14px 16px; overflow-x: auto; font: 14px/1.5 ui-monospace, Menlo, monospace; border-radius: 4px; }
+    code { font: 0.9em ui-monospace, Menlo, monospace; }
+    a { color: #1d4f91; }
+    nav { margin-bottom: 40px; font-size: 0.95rem; }
+    nav a { margin-right: 16px; }
+    footer { margin-top: 56px; color: #6b6a66; font-size: 0.9rem; }
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <span class="badge">Apache-2.0 · Trusted-Workload Preview</span>
-    <h1>Fereld</h1>
-    <p class="lead">Your servers. Your GPUs. Your AI cloud. Deploy apps, run Python workloads, serve private LLMs, and operate sandboxes via code, dashboard, or MCP coding agents.</p>
+<main>
+  <nav><a href="https://github.com/sasivardhini/fereld">GitHub</a><a href="https://github.com/sasivardhini/fereld#readme">Docs</a><a href="https://github.com/sasivardhini/fereld/blob/main/docs/LIMITATIONS.md">Limitations</a></nav>
 
-    <h2>30-Second Quickstart</h2>
-    <pre><code>git clone https://github.com/sasivardhini/fereld.git &amp;&amp; cd fereld
+  <h1>Fereld</h1>
+  <p class="status">Developer preview. Apache 2.0.</p>
+
+  <p>Fereld is a self-hosted platform for deploying applications and running Python workloads on machines you control. Run the control plane on one machine, connect workers from your servers or workstations, and Fereld schedules tasks onto them in Docker containers.</p>
+
+  <h2>Try it</h2>
+  <p>You need Python 3.9 or newer and Docker.</p>
+<pre>git clone https://github.com/sasivardhini/fereld.git
+cd fereld
 ./install.sh
-./openmodal_up.sh
+./openmodal_up.sh</pre>
 
-# Or install the SDKs directly:
-pip install fereld
-npm install fereld</code></pre>
+  <p>Then run a function on a worker:</p>
+<pre>import openmodal
 
-    <div class="grid">
-      <div class="card">
-        <h3>App &amp; DB Hosting</h3>
-        <p>Git push deployments, immutable OCI digest rollbacks, Caddy health-probed switching, and 20 pinned DB &amp; AI templates (Postgres, pgvector, Qdrant, Ollama, vLLM, Open WebUI).</p>
-      </div>
-      <div class="card">
-        <h3>Python &amp; GPU Compute</h3>
-        <p>Connect any Linux CPU or GPU machine behind NAT via outbound WebSocket and run <code>@app.function</code>, DAG workflows, queues, and OpenAI-compatible inference.</p>
-      </div>
-      <div class="card">
-        <h3>Agent-Native MCP</h3>
-        <p>Standalone <code>fereld-mcp</code> server with server-side, action-bound, single-use human approvals for Claude Code, Cursor, Codex, and Antigravity.</p>
-      </div>
-    </div>
+app = openmodal.App("hello")
 
-    <p>
-      <a href="LIMITATIONS.html">Preview Limitations</a> ·
-      <a href="THREAT_MODEL.html">Threat Model</a> ·
-      <a href="AGENT_INTEGRATIONS.html">MCP Guide</a> ·
-      <a href="COMPARISON.html">Comparison</a> ·
-      <a href="COMMUNITY_HARDWARE_PROGRAM.html">Community GPU Program</a>
-    </p>
+@app.function(cpu=1.0, memory=512)
+def square(x: int) -&gt; int:
+    return x * x
 
-    <footer>Fereld · Apache-2.0 License · Bring-Your-Own-Compute AI Infrastructure</footer>
-  </main>
+if __name__ == "__main__":
+    print(square.remote(12))   # 144</pre>
+
+  <p>On a MacBook with the Docker image already pulled, this returns in under a second. Stop it with <code>./openmodal_down.sh</code>.</p>
+
+  <h2>What else it does</h2>
+  <ul>
+    <li>Deploys Git repositories and Docker Compose projects behind Caddy, with rollback to earlier image digests.</li>
+    <li>Runs Postgres, Redis and other services next to your apps.</li>
+    <li>Runs untrusted code in gVisor sandboxes with networking restricted.</li>
+    <li>Forwards OpenAI-style chat requests to a local Ollama or llama.cpp server and counts tokens.</li>
+    <li>Lets a coding agent plan deployments over MCP, with a person approving changes.</li>
+  </ul>
+  <p>The <a href="https://github.com/sasivardhini/fereld#what-is-tested">README</a> lists exactly what is tested in CI, what was tested by hand, and what has not been tested yet.</p>
+
+  <footer>Fereld is built by one maintainer with AI coding assistants and reviewed before merge. Report security issues privately via <a href="https://github.com/sasivardhini/fereld/security/advisories/new">GitHub</a>.</footer>
+</main>
 </body>
 </html>

@@ -1,4 +1,4 @@
-# Community Hardware Qualification Program (₹0 Budget)
+# Community hardware testing
 
 Contributors with NVIDIA GPUs, bare-metal KVM (Firecracker/Kata), or multi-node clusters can run reproducible qualification scripts and submit results via GitHub Issues or Pull Requests.
 

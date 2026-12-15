@@ -1,54 +1,45 @@
-# Contributing to OpenModal
+# Contributing
 
-Thank you for your interest in contributing to OpenModal! OpenModal is an open-source serverless Python compute platform for any GPU or CPU node.
+Thanks for taking a look. Fereld is an early project, so issues that describe a real problem you hit are as useful as code.
 
-## Development Setup
+## Setup
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/openmodal/openmodal.git
-   cd openmodal
-   ```
-
-2. **Create and activate a virtual environment**:
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-3. **Install dependencies**:
-   ```bash
-   pip install -r control_plane/requirements.txt
-   pip install -r agent/requirements.txt
-   pip install -e sdk/
-   ```
-
-## Running the Platform Locally
-
-Start the OpenModal cluster (Control Plane and Worker Agent):
 ```bash
-./openmodal_up.sh
+git clone https://github.com/sasivardhini/fereld.git
+cd fereld
+./install.sh            # creates .venv and installs the control plane, worker and SDK
+source .venv/bin/activate
+./openmodal_up.sh       # control plane and one local worker on http://127.0.0.1:8080
+./openmodal_down.sh     # stop them
 ```
 
-To stop the cluster cleanly:
+You need Python 3.9 or newer and a running Docker daemon.
+
+## Tests
+
+Fast tests that need no external services:
+
 ```bash
-./openmodal_down.sh
+python -m unittest tests.test_security_and_worker tests.test_v16_complete -v
 ```
 
-## Running Tests
+The full suite, as CI runs it, needs a disposable PostgreSQL database and Docker:
 
-Run the security and regression unit tests:
 ```bash
-python -m unittest tests/test_security_and_worker.py tests/test_v16_complete.py
+OPENMODAL_TEST_POSTGRES_URL=postgresql://user:pass@localhost:5432/fereld_test \
+OPENMODAL_POSTGRES_TEST_URL=postgresql://user:pass@localhost:5432/fereld_test \
+OPENMODAL_REQUIRE_POSTGRES=1 \
+python -m unittest discover -s tests -v
 ```
 
-Run all example scripts:
-```bash
-python tests/run_all_examples.py
-```
+Lint with `ruff check control_plane scripts sdk/openmodal`.
 
-## Pull Request Guidelines
+## Pull requests
 
-1. Ensure all existing tests pass before opening a pull request.
-2. If adding a new feature or fixing a bug, provide appropriate unit tests.
-3. Keep pull requests focused on a single change.
+- Keep each pull request to one change, and explain the problem it solves.
+- Add or update a test that fails without your change.
+- CI must pass before a pull request is merged.
+
+## Using AI tools
+
+Using AI assistants is fine; much of this project was written with them. You are responsible for what you submit: read it, run it, and be able to explain it in review. Say in the pull request if a large part was generated. Pull requests that look unreviewed by their author will be closed.
