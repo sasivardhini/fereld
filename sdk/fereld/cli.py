@@ -9,8 +9,10 @@ import time
 from typing import Optional
 import urllib.request
 import urllib.error
+import urllib.parse
 import websockets
 from .config import config
+from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
 
 def api_request(path: str, method: str = "GET", data: dict = None):
@@ -50,11 +52,11 @@ def api_request(path: str, method: str = "GET", data: dict = None):
         sys.exit(1)
 
 async def run_interactive_shell(image: str, gpu: str):
-    ws_url = f"{config.ws_url}/ws/shell?token={config.api_key}&image={image}&gpu={gpu}"
+    ws_url = f"{config.ws_url}/ws/shell?" + urllib.parse.urlencode({"image": image, "gpu": gpu})
     print(f"\033[36m[Fereld]\033[0m Connecting interactive shell (image: \033[1m{image}\033[0m)...")
 
     try:
-        async with websockets.connect(ws_url) as ws:
+        async with connect_authenticated(ws_url, config.api_key) as ws:
             is_tty = sys.stdin.isatty()
             old_settings = None
 
@@ -119,8 +121,29 @@ async def run_interactive_shell(image: str, gpu: str):
     except Exception as e:
         print(f"\033[31m[Shell Error]\033[0m {e}")
 
-def deploy_script(script_path: str):
+def _load_user_script(abs_path: str, module_name: str):
+    """Import a user script as `module_name` so its functions pickle by value.
+
+    Workers cannot import the script's synthetic module name, so cloudpickle must
+    serialize its functions by value (as it does for __main__). Registration happens
+    before execution because some decorators (cron, web endpoints) pickle at import.
+    """
     import importlib.util
+    import cloudpickle
+
+    spec = importlib.util.spec_from_file_location(module_name, abs_path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    cloudpickle.register_pickle_by_value(module)
+
+    script_dir = os.path.dirname(abs_path)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+
+    spec.loader.exec_module(module)
+    return module
+
+def deploy_script(script_path: str):
     abs_path = os.path.abspath(script_path)
     if not os.path.exists(abs_path):
         print(f"\033[31m[Deploy Error]\033[0m File not found: {script_path}")
@@ -129,16 +152,8 @@ def deploy_script(script_path: str):
     print(f"\033[36m[Fereld Deploy]\033[0m Inspecting \033[1m{os.path.basename(abs_path)}\033[0m...")
 
     module_name = f"fereld_deploy_{os.path.splitext(os.path.basename(abs_path))[0]}"
-    spec = importlib.util.spec_from_file_location(module_name, abs_path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-
-    script_dir = os.path.dirname(abs_path)
-    if script_dir not in sys.path:
-        sys.path.insert(0, script_dir)
-
     try:
-        spec.loader.exec_module(module)
+        module = _load_user_script(abs_path, module_name)
     except Exception as e:
         print(f"\033[31m[Deploy Error]\033[0m Failed executing {script_path}: {e}")
         import traceback
@@ -269,9 +284,9 @@ async def stream_or_show_logs(task_id: str, follow: bool = False):
 
     if follow and status in ("QUEUED", "RUNNING"):
         print("\033[36mStreaming live logs (--follow)...\033[0m")
-        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
+        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream"
         try:
-            async with websockets.connect(ws_url) as ws:
+            async with connect_authenticated(ws_url, config.api_key) as ws:
                 while True:
                     raw = await ws.recv()
                     data = json.loads(raw)
@@ -290,7 +305,6 @@ async def stream_or_show_logs(task_id: str, follow: bool = False):
     print()
 
 def run_script(target: str, raw_args: list):
-    import importlib.util
     import inspect
 
     fn_name = None
@@ -305,15 +319,8 @@ def run_script(target: str, raw_args: list):
         sys.exit(1)
 
     mod_name = f"fereld_run_{os.path.splitext(os.path.basename(abs_path))[0]}"
-    spec = importlib.util.spec_from_file_location(mod_name, abs_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = mod
-    s_dir = os.path.dirname(abs_path)
-    if s_dir not in sys.path:
-        sys.path.insert(0, s_dir)
-
     try:
-        spec.loader.exec_module(mod)
+        mod = _load_user_script(abs_path, mod_name)
     except Exception as e:
         print(f"\033[31m[Run Error]\033[0m Failed executing {script_path}: {e}")
         import traceback

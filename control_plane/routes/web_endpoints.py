@@ -1,3 +1,4 @@
+import logging
 import uuid
 import time
 import json
@@ -6,9 +7,9 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List, Union
 from ..state import state, TaskRecord, WebEndpointRecord
-from ..database import Database
+from ..database import Database, stamp_sync_request
 from ..gpu_manager import GPUInventoryManager
 from ..volume_access import authorize_volume_mounts
 from ..auth import (
@@ -16,9 +17,11 @@ from ..auth import (
     verify_api_key,
     require_role,
     verify_ws_token,
-    extract_bearer_token,
+    websocket_credentials,
     enforce_org_ownership,
 )
+
+log = logging.getLogger("fereld.web_endpoints")
 
 router = APIRouter()
 
@@ -29,13 +32,45 @@ class WebEndpointRegisterRequest(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool = False
+    gpu: Union[bool, str] = False
     timeout: int = 300
     keep_warm: int = 0
     auth: bool = False
     is_asgi: bool = False
     stream: bool = False
+    secrets: List[Dict[str, Any]] = Field(default_factory=list)
     payload_b64: str
+
+
+def _resolve_secret_env(secrets: List[Dict[str, Any]], org_id: str) -> Dict[str, str]:
+    """Resolve named (org-scoped) and inline secrets into container env, as the task path does."""
+    env: Dict[str, str] = {}
+    for s in secrets or []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("name"):
+            env.update(Database.get_secret(s["name"], org_id=org_id) or {})
+        if isinstance(s.get("env_vars"), dict):
+            env.update(s["env_vars"])
+    return env
+
+async def _fail_unfinished_web_task(task_id: str, worker_id: str, error: str) -> bool:
+    """Marks a still-running web task FAILED, frees its worker slot and GPUs, and cancels it on
+    the worker. Returns False when the task already finished (its result wins)."""
+    async with state.lock:
+        task = state.tasks.get(task_id)
+        if not task or task.status != "RUNNING":
+            return False
+        task.status = "FAILED"
+        task.completed_at = time.time()
+        task.error = error
+        w = state.workers.get(worker_id)
+        if w:
+            w.active_tasks = max(0, w.active_tasks - 1)
+        Database.save_task(task.model_dump())
+    GPUInventoryManager.release_gpu(task_id)
+    await state.send_to_worker(worker_id, {"type": "CANCEL_TASK", "task_id": task_id})
+    return True
 
 @router.post("/v1/web/register")
 async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
@@ -59,6 +94,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = De
         auth=req.auth,
         is_asgi=req.is_asgi,
         stream=req.stream,
+        secrets=req.secrets,
         invocation_meta={"mode": "asgi" if req.is_asgi else "web", "method": req.method.upper()},
         payload_b64=req.payload_b64
     )
@@ -77,7 +113,7 @@ async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
     org_id = auth.get("org_id", "default-org")
     return {
         "endpoints": [
-            ep.dict() for ep in state.web_endpoints.values()
+            ep.dict(exclude={"secrets"}) for ep in state.web_endpoints.values()
             if (ep.org_id or "default-org") == org_id
         ]
     }
@@ -140,6 +176,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "kwargs": kwargs,
         }
 
+    secret_env = _resolve_secret_env(endpoint.secrets, endpoint.org_id)
+
     # 2. Find available worker node
     task_id = str(uuid.uuid4())
     worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
@@ -157,6 +195,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
         keep_warm=endpoint.keep_warm,
+        env=secret_env,
+        secrets=endpoint.secrets,
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
@@ -166,6 +206,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         worker_id=worker.worker_id,
         started_at=time.time()
     )
+    task.lease_owner = task.lease_owner or worker.worker_id
+    stamp_sync_request(task)
     state.tasks[task_id] = task
     Database.save_task(task.model_dump())
     worker.active_tasks += 1
@@ -194,6 +236,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "allocated_gpu_uuids": gpu_uuids,
             "timeout": endpoint.timeout,
             "keep_warm": endpoint.keep_warm,
+            "env": secret_env,
             "payload_b64": endpoint.payload_b64,
             "invocation": invocation,
         })
@@ -225,6 +268,10 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             finally:
                 state.task_yield_queues.pop(task_id, None)
                 state.task_wait_events.pop(task_id, None)
+                # Timed out or the client went away: free the worker slot and GPU.
+                await _fail_unfinished_web_task(
+                    task_id, worker.worker_id, "Web stream ended (timeout or client disconnect) before the function finished."
+                )
 
         return StreamingResponse(sse_generator(), media_type="text/event-stream")
 
@@ -232,7 +279,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     try:
         await asyncio.wait_for(wait_event.wait(), timeout=endpoint.timeout)
     except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Web function execution timed out.")
+        if await _fail_unfinished_web_task(task_id, worker.worker_id, "Web function execution timed out."):
+            raise HTTPException(status_code=504, detail="Web function execution timed out.")
     finally:
         state.task_wait_events.pop(task_id, None)
 
@@ -286,10 +334,7 @@ async def handle_asgi_websocket(
         return
 
     if endpoint.auth:
-        ws_token = (
-            extract_bearer_token(websocket.headers.get("authorization"))
-            or websocket.query_params.get("token")
-        )
+        ws_token, _ = websocket_credentials(websocket, websocket.query_params.get("token"))
         auth = verify_ws_token(ws_token, required_role="member")
         if auth is None:
             await websocket.close(code=4001, reason="Unauthorized")
@@ -306,6 +351,7 @@ async def handle_asgi_websocket(
         await websocket.close(code=4003, reason="Volume access denied")
         return
 
+    secret_env = _resolve_secret_env(endpoint.secrets, endpoint.org_id)
     task_id = str(uuid.uuid4())
     worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
     worker_ws = state.worker_sockets.get(worker.worker_id) if worker else None
@@ -346,6 +392,8 @@ async def handle_asgi_websocket(
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
         keep_warm=endpoint.keep_warm,
+        env=secret_env,
+        secrets=endpoint.secrets,
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
@@ -353,6 +401,8 @@ async def handle_asgi_websocket(
         worker_id=worker.worker_id,
         started_at=time.time(),
     )
+    task.lease_owner = task.lease_owner or worker.worker_id
+    stamp_sync_request(task)
     state.tasks[task_id] = task
     worker.active_tasks += 1
 
@@ -370,6 +420,7 @@ async def handle_asgi_websocket(
             "allocated_gpu_uuids": gpu_uuids,
             "timeout": endpoint.timeout,
             "keep_warm": endpoint.keep_warm,
+            "env": secret_env,
             "payload_b64": endpoint.payload_b64,
             "invocation": invocation,
         })
@@ -457,7 +508,7 @@ async def handle_asgi_websocket(
         try:
             await worker_ws.send_json({"type": "CANCEL_TASK", "task_id": task_id})
         except Exception:
-            pass
+            log.warning("Could not send CANCEL_TASK for task %s to worker %s", task_id[:8], worker.worker_id, exc_info=True)
         if task.status == "RUNNING":
             async with state.lock:
                 if task.status == "RUNNING":

@@ -1046,9 +1046,13 @@ async def dashboard_ui():
           return null;
         }
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const url = `${proto}//${window.location.host}/ws/shell?token=${encodeURIComponent(token)}`;
+        // Browsers cannot set an Authorization header on WebSockets, so the key travels
+        // as a subprotocol instead of in the URL, where proxies and access logs would keep it.
+        const base = `${proto}//${window.location.host}/ws/shell`;
         setShellStatus('Connecting...', false);
-        const ws = new WebSocket(url);
+        const ws = /^[A-Za-z0-9._~-]+$/.test(token)
+          ? new WebSocket(base, ['fereld.v1', 'fereld.auth.' + token])
+          : new WebSocket(`${base}?token=${encodeURIComponent(token)}`);
         shellSocket = ws;
 
         ws.onopen = () => {

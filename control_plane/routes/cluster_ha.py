@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import socket
@@ -7,6 +8,8 @@ from ..database import Database
 from ..config import database_backend
 from ..auth import require_role
 from ..ha_coordinator import HACoordinator
+
+log = logging.getLogger("fereld.cluster_ha")
 
 router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
@@ -19,7 +22,7 @@ try:
     my_role = "FOLLOWER" if has_leader else "LEADER"
     Database.register_ha_node(CURRENT_NODE_ID, "127.0.0.1", 8080, role=my_role)
 except Exception:
-    pass
+    log.warning("Could not register control-plane node %s for HA", CURRENT_NODE_ID, exc_info=True)
 
 class NodeHeartbeatRequest(BaseModel):
     node_id: str

@@ -2,13 +2,74 @@ import hashlib
 import hmac
 from contextlib import closing
 import json
+import logging
+import os
+import socket
 import time
 from typing import Any, Dict, List, Optional
 
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
-from .security import decrypt_secret_payload, encrypt_secret_payload
+from .security import (
+    decrypt_secret_payload,
+    decrypt_task_env,
+    decrypt_task_secrets,
+    encrypt_secret_payload,
+    encrypt_task_env,
+    encrypt_task_secrets,
+)
+
+log = logging.getLogger("fereld.database")
+
+# Invocation modes of synchronous requests (web endpoints and the OpenAI-compatible gateway):
+# the HTTP/WebSocket caller waits on one control-plane process and cannot outlive it, so these
+# tasks are never re-run after that process goes away.
+WEB_REQUEST_INVOCATION_MODES = ("web", "asgi_http", "asgi_ws", "llm")
+# Extra time past the request timeout before another control plane may treat the request as orphaned.
+SYNC_REQUEST_LEASE_GRACE_S = 60.0
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def stamp_sync_request(task, timeout_s: Optional[float] = None, now: Optional[float] = None):
+    """Marks a synchronous request task as owned by this control-plane process until its timeout.
+
+    Startup recovery on another control-plane instance leaves the task alone while the lease is
+    live; once it lapses, the expired-lease reaper fails it instead of re-running it.
+    """
+    ts = now if now is not None else time.time()
+    inv = dict(task.invocation or {})
+    inv["control_plane"] = {"host": socket.gethostname(), "pid": os.getpid()}
+    task.invocation = inv
+    task.lease_expires_at = ts + float(timeout_s if timeout_s is not None else (task.timeout or 300)) + SYNC_REQUEST_LEASE_GRACE_S
+    return task
+
+
+def sync_request_owner_alive(task: dict, now: Optional[float] = None) -> bool:
+    """True while a synchronous request may still have a live caller on another control plane."""
+    ts = now if now is not None else time.time()
+    lease_exp = task.get("lease_expires_at")
+    owner = (task.get("invocation") or {}).get("control_plane") or {}
+    if not owner or lease_exp is None or float(lease_exp) <= ts:
+        return False
+    if owner.get("host") == socket.gethostname():
+        try:
+            pid = int(owner.get("pid"))
+        except (TypeError, ValueError):
+            return False
+        return pid != os.getpid() and _pid_alive(pid)
+    return True
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -162,8 +223,8 @@ class Database:
             json.dumps(task.get("volumes")),
             json.dumps(task.get("mounts") or []),
             json.dumps(task.get("ports") or []),
-            json.dumps(task.get("env") or {}),
-            json.dumps(task.get("secrets") or []),
+            encrypt_task_env(task.get("env")),
+            encrypt_task_secrets(task.get("secrets")),
             task.get("payload_b64"),
             json.dumps(task.get("invocation")) if task.get("invocation") is not None else None,
             gpu_str,
@@ -210,6 +271,17 @@ class Database:
         conn.close()
 
     @staticmethod
+    def _decrypt_task_column(r, keys, col, decode, default):
+        raw = r[col] if col in keys else None
+        if not raw:
+            return default
+        try:
+            return decode(raw)
+        except Exception:
+            log.warning("Could not decrypt %s for task %s", col, r["task_id"], exc_info=True)
+            return default
+
+    @staticmethod
     def _hydrate_task_row(r) -> dict:
         keys = r.keys()
         def _jload(col, default):
@@ -232,8 +304,8 @@ class Database:
             "volumes": _jload("volumes", {}),
             "mounts": _jload("mounts_json", []),
             "ports": _jload("ports_json", []),
-            "env": _jload("env_json", {}),
-            "secrets": _jload("secrets_json", []),
+            "env": Database._decrypt_task_column(r, keys, "env_json", decrypt_task_env, {}),
+            "secrets": Database._decrypt_task_column(r, keys, "secrets_json", decrypt_task_secrets, []),
             "payload_b64": r["payload_b64"] if "payload_b64" in keys else None,
             "invocation": _jload("invocation_json", None),
             "region": r["region"] if "region" in keys else None,
@@ -361,11 +433,30 @@ class Database:
         skipped_active_leases = 0
         for r in rows:
             t = Database._hydrate_task_row(r)
-            if t["status"] == "RUNNING" and respect_active_leases:
+            is_sync_request = (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES
+            if is_sync_request and respect_active_leases and sync_request_owner_alive(t, now):
+                # Another live control plane is still serving this request's caller.
+                skipped_active_leases += 1
+                continue
+            if t["status"] == "RUNNING" and respect_active_leases and not is_sync_request:
                 lease_exp = t.get("lease_expires_at")
                 if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
                     skipped_active_leases += 1
                     continue
+
+            if is_sync_request:
+                # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
+                cursor.execute(
+                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                    "completed_at = ?, error = ? WHERE task_id = ?",
+                    (now, "Control plane restarted while this web request was in flight", t["task_id"]),
+                )
+                cursor.execute(
+                    "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
+                    (now, t["task_id"]),
+                )
+                failed += 1
+                continue
 
             has_payload = bool(t.get("payload_b64"))
             if not has_payload:
@@ -444,8 +535,8 @@ class Database:
         cursor.execute("""
         INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            volumes, gpu, gpu_spec, timeout, keep_warm, auth, is_asgi, invocation_meta_json, secrets_json, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (endpoint_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -455,11 +546,13 @@ class Database:
             image_recipe = EXCLUDED.image_recipe,
             volumes = EXCLUDED.volumes,
             gpu = EXCLUDED.gpu,
+            gpu_spec = EXCLUDED.gpu_spec,
             timeout = EXCLUDED.timeout,
             keep_warm = EXCLUDED.keep_warm,
             auth = EXCLUDED.auth,
             is_asgi = EXCLUDED.is_asgi,
             invocation_meta_json = EXCLUDED.invocation_meta_json,
+            secrets_json = EXCLUDED.secrets_json,
             payload_b64 = EXCLUDED.payload_b64,
             registered_at = EXCLUDED.registered_at,
             total_invocations = EXCLUDED.total_invocations
@@ -468,9 +561,11 @@ class Database:
             org,
             ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
-            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
+            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0,
+            ep.get("gpu") if isinstance(ep.get("gpu"), str) else None, ep.get("timeout", 300),
             ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
             json.dumps(ep.get("invocation_meta") or {}),
+            encrypt_secret_payload({"secrets": ep.get("secrets") or []}),
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
         ))
         conn.commit()
@@ -493,6 +588,12 @@ class Database:
                 meta_val = json.loads(meta_raw) if meta_raw else {}
             except Exception:
                 meta_val = {}
+            secrets_val = []
+            if "secrets_json" in keys and r["secrets_json"]:
+                try:
+                    secrets_val = list(decrypt_secret_payload(r["secrets_json"]).get("secrets") or [])
+                except Exception:
+                    log.warning("Could not decrypt secrets of web endpoint %s/%s", r["app_name"], r["function_name"], exc_info=True)
             eps.append({
                 "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
                 "app_name": r["app_name"],
@@ -501,12 +602,13 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
                 "timeout": r["timeout"],
                 "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
                 "auth": bool(r["auth"]) if "auth" in keys else False,
                 "is_asgi": bool(r["is_asgi"]) if "is_asgi" in keys else False,
                 "invocation_meta": meta_val,
+                "secrets": secrets_val,
                 "payload_b64": r["payload_b64"],
                 "registered_at": r["registered_at"],
                 "total_invocations": r["total_invocations"]
@@ -638,9 +740,9 @@ class Database:
         cursor.execute("""
         INSERT INTO cron_jobs (
             job_key, org_id, app_name, function_name, schedule_type, schedule_expr,
-            image, image_recipe, volumes, gpu, timeout, payload_b64,
+            image, image_recipe, volumes, gpu, gpu_spec, timeout, payload_b64,
             last_run_at, next_run_at, total_runs, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (job_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -651,6 +753,7 @@ class Database:
             image_recipe = EXCLUDED.image_recipe,
             volumes = EXCLUDED.volumes,
             gpu = EXCLUDED.gpu,
+            gpu_spec = EXCLUDED.gpu_spec,
             timeout = EXCLUDED.timeout,
             payload_b64 = EXCLUDED.payload_b64,
             last_run_at = EXCLUDED.last_run_at,
@@ -661,7 +764,9 @@ class Database:
             f"{org}/{job['app_name']}/{job['function_name']}", org,
             job["app_name"], job["function_name"],
             job["schedule_type"], job["schedule_expr"], job["image"], json.dumps(job.get("image_recipe")),
-            json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0, job.get("timeout", 300),
+            json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0,
+            str(job["gpu"]) if isinstance(job.get("gpu"), (str, int)) and not isinstance(job.get("gpu"), bool) else None,
+            job.get("timeout", 300),
             job["payload_b64"], job.get("last_run_at"), job.get("next_run_at", time.time()),
             job.get("total_runs", 0), 1 if job.get("is_active", True) else 0
         ))
@@ -690,7 +795,7 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
                 "timeout": r["timeout"],
                 "payload_b64": r["payload_b64"],
                 "last_run_at": r["last_run_at"],
@@ -998,7 +1103,7 @@ class Database:
             ))
             conn.commit()
         except Exception:
-            pass
+            log.warning("Could not record compute telemetry for task %s", str(task.get("task_id"))[:8], exc_info=True)
         finally:
             conn.close()
 

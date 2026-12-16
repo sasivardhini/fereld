@@ -84,10 +84,11 @@ def _resolve_asgi_app(asgi_app):
     if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
         try:
             sig = inspect.signature(asgi_app)
-            if len(sig.parameters) == 0:
-                app_callable = asgi_app()
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None and len(sig.parameters) == 0:
+            # A setup/factory failure must fail the task with its own traceback.
+            app_callable = asgi_app()
     return app_callable
 
 
@@ -474,6 +475,8 @@ class FereldWorker:
         self.server_url = server_url.rstrip("/")
         self.token = token
         self.worker_id = worker_id or f"node-{uuid.uuid4().hex[:8]}"
+        # Unique per process start; lets a restarted worker tell its own containers from a predecessor's.
+        self.instance_id = uuid.uuid4().hex
         self.max_containers = max_containers
         self.region = region
         try:
@@ -499,6 +502,74 @@ class FereldWorker:
         self.active_sandboxes: Dict[str, Any] = {}
         # Held failed workspaces for interactive post-mortem debugging: task_id -> {workdir, image, expires_at}
         self.held_debug_sessions: Dict[str, Dict[str, Any]] = {}
+
+    LABEL_MANAGED = "fereld.managed"
+
+    def _container_labels(self, kind: str) -> Dict[str, str]:
+        """Labels on every container this worker starts, so leftovers can be found after a crash."""
+        return {
+            self.LABEL_MANAGED: "true",
+            "fereld.kind": kind,
+            "fereld.worker_id": str(getattr(self, "worker_id", "")),
+            "fereld.worker_instance": str(getattr(self, "instance_id", "")),
+            "fereld.worker_host": socket.gethostname(),
+            "fereld.worker_pid": str(os.getpid()),
+        }
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _is_orphaned(self, labels: Dict[str, str]) -> bool:
+        """A managed container is orphaned when no live worker owns it.
+
+        Owned by an earlier run of this worker id, or by a worker process on this
+        host that no longer exists. Containers of other live workers sharing the
+        Docker daemon are left alone.
+        """
+        if labels.get(self.LABEL_MANAGED) != "true":
+            return False
+        if labels.get("fereld.worker_instance") == self.instance_id:
+            return False
+        if labels.get("fereld.worker_id") == self.worker_id:
+            return True
+        if labels.get("fereld.worker_host") == socket.gethostname():
+            try:
+                return not self._pid_alive(int(labels.get("fereld.worker_pid", "")))
+            except ValueError:
+                return False
+        return False
+
+    def reap_orphaned_containers(self) -> list:
+        """Removes containers a previous worker process left behind. Set FERELD_REAP_ORPHANS=0 to disable."""
+        if os.getenv("FERELD_REAP_ORPHANS", "1").strip().lower() in ("0", "false", "no"):
+            return []
+        removed = []
+        try:
+            candidates = self.docker_client.containers.list(all=True, filters={"label": f"{self.LABEL_MANAGED}=true"})
+        except Exception as e:
+            print(f"[Orphan Cleanup Warning] Could not list containers: {e}")
+            return removed
+        for c in candidates:
+            labels = (getattr(c, "labels", None) or {})
+            if not self._is_orphaned(labels):
+                continue
+            try:
+                c.remove(force=True)
+                removed.append(c.name)
+            except Exception as e:
+                print(f"[Orphan Cleanup Warning] Could not remove {getattr(c, 'name', c)}: {e}")
+        if removed:
+            print(f"[Orphan Cleanup] Removed {len(removed)} container(s) left by a previous worker: {', '.join(removed)}")
+        return removed
 
     def _sandbox_runtimes(self) -> list:
         """Advertise only explicitly installed supported runtimes."""
@@ -537,7 +608,19 @@ class FereldWorker:
             base = "ws://" + self.server_url[len("http://"):]
         else:
             base = f"ws://{self.server_url}"
-        return f"{base}/ws/worker?token={self.token}"
+        return f"{base}/ws/worker"
+
+    def _connect_control_plane(self):
+        """Connects with the cluster token in an Authorization header so it never appears in URLs or access logs."""
+        headers = {"Authorization": f"Bearer {self.token}"}
+        try:
+            major = int(str(websockets.__version__).split(".")[0])
+        except (AttributeError, ValueError):
+            major = 0
+        kwargs = {"ping_interval": 20, "ping_timeout": 20}
+        if major >= 14:
+            return websockets.connect(self.ws_url, additional_headers=headers, **kwargs)
+        return websockets.connect(self.ws_url, extra_headers=headers, **kwargs)
 
     async def run(self):
         print(f"\033[36m[Fereld Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
@@ -549,6 +632,8 @@ class FereldWorker:
             print("GPUs Detected: None (CPU Mode)")
         print(f"Connecting to Control Plane: {self.server_url} ...")
 
+        await asyncio.get_running_loop().run_in_executor(None, self.reap_orphaned_containers)
+
         # Start background warm container reaper & image pre-caching
         asyncio.create_task(self._reap_warm_containers())
         asyncio.create_task(self._precache_base_images())
@@ -556,7 +641,7 @@ class FereldWorker:
         retry_delay = 2
         while True:
             try:
-                async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
+                async with self._connect_control_plane() as ws:
                     print("\033[32mConnected to Control Plane!\033[0m Registered as available worker.")
                     retry_delay = 2
 
@@ -898,6 +983,7 @@ fn(*args, **kwargs)
                                     image=current_tag,
                                     command=["python", "/tmp_bf/run_bf.py"],
                                     volumes={stage_workdir: {"bind": "/tmp_bf", "mode": "rw"}},
+                                    labels=self._container_labels("build"),
                                     detach=True
                                 )
                                 res = temp_c.wait()
@@ -1186,6 +1272,7 @@ fn(*args, **kwargs)
                         device_requests=device_requests,
                         detach=True,
                         remove=False,
+                        labels=self._container_labels("task"),
                         **run_kwargs
                     )
                     ws_sock = c.attach_socket(params={"stdin": 1, "stream": 1}) if is_asgi_ws else None
@@ -1497,7 +1584,8 @@ fn(*args, **kwargs)
                     stdin_open=True,
                     tty=True,
                     detach=True,
-                    device_requests=device_requests
+                    device_requests=device_requests,
+                    labels=self._container_labels("shell"),
                 )
                 sock = c.attach_socket(params={"stdin": 1, "stdout": 1, "stderr": 1, "stream": 1})
                 return c, sock
@@ -1582,6 +1670,7 @@ fn(*args, **kwargs)
                 detach=True,
                 remove=False,
                 name=f"om-sb-{sandbox_id}",
+                labels=self._container_labels("sandbox"),
                 **extra_run_kwargs
             )
             if runtime == "gvisor":
@@ -1725,6 +1814,7 @@ fn(*args, **kwargs)
                 image=entry["image"],
                 command=["python", "-c", eval_script, expr],
                 volumes={entry["workdir"]: {"bind": "/workspace", "mode": "ro"}},
+                labels=self._container_labels("debug"),
                 remove=True,
                 stdout=True,
                 stderr=True,

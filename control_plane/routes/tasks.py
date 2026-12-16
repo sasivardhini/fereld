@@ -13,6 +13,7 @@ from ..auth import (
     verify_api_key,
     require_role,
     verify_ws_token,
+    websocket_credentials,
     enforce_org_ownership,
     mint_task_store_token,
 )
@@ -372,7 +373,7 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
                     try:
                         await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
                     except Exception:
-                        pass
+                        log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], task.worker_id, exc_info=True)
             Database.save_task(task.dict())
 
     # Trigger wait event if any
@@ -490,7 +491,8 @@ async def release_task_debug(task_id: str, auth: dict = Depends(verify_api_key))
     return {"status": "RELEASED", "task_id": task.task_id}
 
 @router.websocket("/v1/tasks/{task_id}/stream")
-async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Query(...)):
+async def stream_task_logs(websocket: WebSocket, task_id: str, token: Optional[str] = Query(None)):
+    token, accept_proto = websocket_credentials(websocket, token)
     auth = verify_ws_token(token, required_role="read_only")
     if not auth:
         await websocket.close(code=4001, reason="Unauthorized")
@@ -504,7 +506,7 @@ async def stream_task_logs(websocket: WebSocket, task_id: str, token: str = Quer
             await websocket.close(code=4003, reason="Forbidden")
             return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=accept_proto)
     target_id = task.task_id if task else task_id
 
     if target_id not in state.client_subscribers:

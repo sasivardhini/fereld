@@ -159,7 +159,7 @@ class CronScheduler:
         try:
             HACoordinator.release_lease("scheduler_leader")
         except Exception:
-            pass
+            log.warning("Could not release the scheduler leader lease", exc_info=True)
         if self.task:
             self.task.cancel()
 
@@ -182,7 +182,7 @@ class CronScheduler:
         try:
             HACoordinator.release_lease("scheduler_leader")
         except Exception:
-            pass
+            log.warning("Could not release the scheduler leader lease", exc_info=True)
 
     async def _reap_expired_sandboxes(self, now: float):
         expired = Database.list_expired_running_sandboxes(now=now)
@@ -198,7 +198,7 @@ class CronScheduler:
                         "sandbox_id": sb_id,
                     })
                 except Exception:
-                    pass
+                    log.warning("Could not send TERMINATE_SANDBOX for sandbox %s to worker %s", sb_id[:8], worker_id, exc_info=True)
             Database.update_sandbox_status(sb_id, "TERMINATED", terminated=True)
             log.info("Terminated sandbox %s after its %ss timeout", sb_id[:8], sb.get("timeout"))
 

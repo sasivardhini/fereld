@@ -1,9 +1,12 @@
 """Universal `fereld.yaml` application manifest parser and dependency planner."""
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
 import yaml
+
+log = logging.getLogger("fereld.manifest")
 
 
 def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
@@ -141,7 +144,7 @@ def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any]) -> None:
         try:
             InferenceEngineAdapter.stop_local_server(svc_record["process_id"])
         except Exception:
-            pass
+            log.warning("Could not stop inference server %s", svc_record["process_id"], exc_info=True)
     elif kind == "managed_service" and svc_record.get("service_id"):
         svc_id = svc_record["service_id"]
         with db_transaction(immediate=True) as (conn, cur):
@@ -299,7 +302,7 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
                 try:
                     _cleanup_removed_service(org_id, rec)
                 except Exception:
-                    pass
+                    log.warning("Could not clean up service created by a failed manifest apply", exc_info=True)
             raise
 
         # Clean up services removed in the new manifest

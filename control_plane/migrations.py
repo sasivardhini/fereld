@@ -1160,6 +1160,36 @@ def _migration_0016_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
             cur.execute("ALTER TABLE manifest_deployments DROP COLUMN fencing_token")
 
 
+def _migration_0017_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Web endpoints keep the GPU model string (e.g. "A100:2") and their attached secrets.
+    _ensure_column(conn, cur, "web_endpoints", "gpu_spec", "TEXT")
+    _ensure_column(conn, cur, "web_endpoints", "secrets_json", "TEXT")
+
+
+def _migration_0017_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for col in ("secrets_json", "gpu_spec"):
+        if conn.is_postgres:
+            cur.execute(f"ALTER TABLE web_endpoints DROP COLUMN IF EXISTS {col}")
+        else:
+            cur.execute("PRAGMA table_info(web_endpoints)")
+            if col in {row["name"] for row in cur.fetchall()}:
+                cur.execute(f"ALTER TABLE web_endpoints DROP COLUMN {col}")
+
+
+def _migration_0018_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Cron jobs keep the GPU model string (e.g. "A100:2") instead of a yes/no flag.
+    _ensure_column(conn, cur, "cron_jobs", "gpu_spec", "TEXT")
+
+
+def _migration_0018_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    if conn.is_postgres:
+        cur.execute("ALTER TABLE cron_jobs DROP COLUMN IF EXISTS gpu_spec")
+    else:
+        cur.execute("PRAGMA table_info(cron_jobs)")
+        if "gpu_spec" in {row["name"] for row in cur.fetchall()}:
+            cur.execute("ALTER TABLE cron_jobs DROP COLUMN gpu_spec")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1177,6 +1207,8 @@ MIGRATIONS: List[Migration] = [
     Migration(version=14, name="0014_artifact_blob_ownership", up=_migration_0014_up, down=_migration_0014_down),
     Migration(version=15, name="0015_manifest_deployments_and_revisions", up=_migration_0015_up, down=_migration_0015_down),
     Migration(version=16, name="0016_manifest_fencing_token", up=_migration_0016_up, down=_migration_0016_down),
+    Migration(version=17, name="0017_web_endpoint_gpu_spec_and_secrets", up=_migration_0017_up, down=_migration_0017_down),
+    Migration(version=18, name="0018_cron_job_gpu_spec", up=_migration_0018_up, down=_migration_0018_down),
 ]
 
 
@@ -1238,11 +1270,21 @@ def run_migrations(target_version: Optional[int] = None) -> dict:
 
 
 def rollback_migration(version: int) -> bool:
+    """Roll back one migration. Only the newest applied migration may be rolled back;
+    rolling back an older one would leave later migrations on top of a missing schema."""
     mig = next((m for m in MIGRATIONS if m.version == version), None)
     if not mig or not mig.down:
         return False
     with schema_transaction() as (conn, cur):
         _ensure_migrations_table(conn, cur)
+        cur.execute("SELECT MAX(version) AS v FROM schema_migrations")
+        row = cur.fetchone()
+        newest = int(row["v"]) if row and row["v"] is not None else 0
+        if version != newest:
+            raise ValueError(
+                f"Refusing to roll back migration v{version}: only the newest applied migration "
+                f"(v{newest}) can be rolled back"
+            )
         mig.down(conn, cur)
         cur.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
     return True

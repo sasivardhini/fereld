@@ -42,6 +42,7 @@ class WebEndpointRecord(BaseModel):
     auth: bool = False
     is_asgi: bool = False
     stream: bool = False
+    secrets: List[Dict[str, Any]] = Field(default_factory=list)
     invocation_meta: Dict[str, Any] = Field(default_factory=dict)
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
@@ -496,6 +497,7 @@ class SystemState:
                 await ws.send_json(payload)
                 return True
             except Exception:
+                log.warning("Could not send %s to worker %s", payload.get("type"), worker_id, exc_info=True)
                 return False
         owner_node = HACoordinator.get_worker_owner_node(worker_id)
         if owner_node and owner_node != HACoordinator.get_node_id():

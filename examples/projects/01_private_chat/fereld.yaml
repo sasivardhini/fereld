@@ -1,15 +1,18 @@
 version: "1"
 name: private-chat
 services:
-  database:
-    template: postgres
+  # Starts (or reuses, if FERELD_OLLAMA_URL points at a healthy server) an Ollama
+  # server on the control-plane host at 127.0.0.1:11434, Ollama's default port.
+  # Fereld does not pull the model: run `ollama pull qwen2.5:0.5b` (see README).
   inference:
     engine: ollama
     model: qwen2.5:0.5b
+    port: 11434
+  # Open WebUI (ghcr.io/open-webui/open-webui:v0.5.10) as a managed container.
+  # Needs a control plane started with FERELD_HOSTING_RUNTIME=docker. Users and
+  # chats live in the container (/app/backend/data); Fereld's volume is mounted at
+  # /data, which Open WebUI does not use. depends_on only orders startup: Fereld
+  # does not pass the Ollama address to it (see README).
   webui:
     template: open-webui
-    depends_on: [database, inference]
-policies:
-  network: private
-  auto_recovery: true
-  cloud_spending: disabled
+    depends_on: [inference]

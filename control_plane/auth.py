@@ -119,6 +119,34 @@ def verify_ws_token(token: Optional[str], required_role: str = "member") -> Opti
         return None
 
 
+WS_AUTH_SUBPROTOCOL = "fereld.v1"
+WS_TOKEN_SUBPROTOCOL_PREFIX = "fereld.auth."
+
+
+def websocket_credentials(websocket, query_token: Optional[str] = None) -> tuple:
+    """Returns (token, subprotocol_to_accept) for a WebSocket handshake.
+
+    Credentials are read, in order, from the Authorization header (SDK, CLI,
+    worker), then a ``fereld.auth.<token>`` subprotocol (browsers, which cannot
+    set headers), then the legacy ``?token=`` query parameter. The query form is
+    still accepted so older workers keep connecting, but access logs redact it.
+    """
+    headers = getattr(websocket, "headers", {}) or {}
+    token = extract_bearer_token(headers.get("authorization"))
+    accept_proto = None
+    offered = [p.strip() for p in (headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
+    if not token:
+        for proto in offered:
+            if proto.startswith(WS_TOKEN_SUBPROTOCOL_PREFIX):
+                token = proto[len(WS_TOKEN_SUBPROTOCOL_PREFIX):]
+                break
+    if WS_AUTH_SUBPROTOCOL in offered:
+        accept_proto = WS_AUTH_SUBPROTOCOL
+    if not token:
+        token = (query_token or "").strip()
+    return token, accept_proto
+
+
 def verify_cluster_token(token: Optional[str]) -> bool:
     """Validates a worker cluster join token strictly for worker registration."""
     expected = config.CLUSTER_TOKEN or ""
