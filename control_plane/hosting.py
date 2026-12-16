@@ -936,20 +936,29 @@ class HostingPlatform:
         sid = f"svc_{uuid.uuid4().hex[:10]}"
         pwd = secrets.token_urlsafe(16)
         internal_host = f"{name}.{org_id}.internal"
-        uri = f"{tpl['scheme']}://fereld:{pwd}@{internal_host}:{tpl['port']}/{name}"
+        svc_type = template_type.lower()
+        if tpl["scheme"] == "redis":
+            # requirepass sets the password of Redis/Valkey's `default` user; the path is a DB index.
+            uri = f"redis://default:{pwd}@{internal_host}:{tpl['port']}/0"
+        else:
+            uri = f"{tpl['scheme']}://fereld:{pwd}@{internal_host}:{tpl['port']}/{name}"
+            if svc_type == "mongodb":
+                uri += "?authSource=admin"  # the fereld user is created in the admin database
         enc_uri = encrypt_secret_payload({"uri": uri, "password": pwd})
         now = time.time()
 
         runtime_mode = os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower()
-        svc_type = template_type.lower()
         svc_env: Dict[str, str] = {}
         svc_cmd: Optional[List[str]] = None
         vol_target = "/data"
-        if svc_type == "postgres":
+        if svc_type in ("postgres", "pgvector"):
             svc_env = {"POSTGRES_USER": "fereld", "POSTGRES_PASSWORD": pwd, "POSTGRES_DB": name}
             vol_target = "/var/lib/postgresql/data"
         elif svc_type == "mysql":
-            svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name}
+            svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name, "MYSQL_USER": "fereld", "MYSQL_PASSWORD": pwd}
+            vol_target = "/var/lib/mysql"
+        elif svc_type == "mariadb":
+            svc_env = {"MARIADB_ROOT_PASSWORD": pwd, "MARIADB_DATABASE": name, "MARIADB_USER": "fereld", "MARIADB_PASSWORD": pwd}
             vol_target = "/var/lib/mysql"
         elif svc_type == "mongodb":
             svc_env = {"MONGO_INITDB_ROOT_USERNAME": "fereld", "MONGO_INITDB_ROOT_PASSWORD": pwd}
@@ -959,6 +968,8 @@ class HostingPlatform:
             svc_cmd = ["server", "/data"]
         elif svc_type == "redis":
             svc_cmd = ["redis-server", "--requirepass", pwd]
+        elif svc_type == "valkey":
+            svc_cmd = ["valkey-server", "--requirepass", pwd]
 
         if launch_runner is not None:
             ok = bool(launch_runner({"service_id": sid, "image": tpl["image"], "port": tpl["port"], "name": name, "env": svc_env}))

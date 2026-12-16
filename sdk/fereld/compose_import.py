@@ -39,18 +39,18 @@ DATABASES: Dict[str, Dict[str, Any]] = {
                           "credentials": "user 'fereld', database named after the service, generated password"},
     "mysql": {"template": "mysql", "managed_image": "mysql:8.4", "data_dirs": ["/var/lib/mysql"],
               "env": {"MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD"},
-              "credentials": "root user, database named after the service, generated root password"},
+              "credentials": "user 'fereld', database named after the service, generated password"},
     "mariadb": {"template": "mariadb", "managed_image": "mariadb:11.4", "data_dirs": ["/var/lib/mysql"],
                 "env": {"MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD",
                         "MARIADB_ROOT_PASSWORD", "MARIADB_DATABASE", "MARIADB_USER", "MARIADB_PASSWORD"},
-                "credentials": "Fereld-generated credentials"},
+                "credentials": "user 'fereld', database named after the service, generated password"},
     "mongo": {"template": "mongodb", "managed_image": "mongo:8.0", "data_dirs": ["/data/db"],
               "env": {"MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD", "MONGO_INITDB_DATABASE"},
               "credentials": "root user 'fereld', generated password"},
     "redis": {"template": "redis", "managed_image": "redis:7-alpine", "data_dirs": ["/data"], "env": set(),
-              "credentials": "generated password (redis-server --requirepass)"},
+              "credentials": "generated password for the 'default' user (--requirepass)"},
     "valkey/valkey": {"template": "valkey", "managed_image": "valkey/valkey:8.0-alpine", "data_dirs": ["/data"], "env": set(),
-                      "credentials": "Fereld-generated credentials"},
+                      "credentials": "generated password for the 'default' user (--requirepass)"},
 }
 
 # Constructs that cannot be represented and whose loss would change behaviour or lose data.
