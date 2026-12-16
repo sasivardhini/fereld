@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Union
 import time
 from ..database import Database
 from ..volume_access import authorize_volume_mounts
@@ -17,7 +17,7 @@ class CronRegisterRequest(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool = False
+    gpu: Union[bool, int, str] = False
     timeout: int = 300
     payload_b64: str
 

@@ -85,6 +85,7 @@ class BackupRestoreAndUpgradeTests(IsolatedDatabaseTestCase):
                 (org, "upgrade-stack", "proj-u", "env-u", "hash-u", time.time()),
             )
 
+        self.assertTrue(rollback_migration(18))
         self.assertTrue(rollback_migration(17))
         self.assertTrue(rollback_migration(16))
         self.assertEqual(get_schema_status()["current_version"], 15)

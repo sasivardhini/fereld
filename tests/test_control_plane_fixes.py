@@ -96,9 +96,10 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
                 conn.close()
 
         self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
+        self.assertTrue(rollback_migration(18))
         self.assertTrue(rollback_migration(17))
         self.assertFalse({"gpu_spec", "secrets_json"} & cols())
-        self.assertEqual(run_migrations()["applied"], ["0017_web_endpoint_gpu_spec_and_secrets"])
+        self.assertEqual(run_migrations()["applied"], ["0017_web_endpoint_gpu_spec_and_secrets", "0018_cron_job_gpu_spec"])
         self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
 
 

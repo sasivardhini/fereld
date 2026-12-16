@@ -360,3 +360,32 @@ class SlidingWindowRateLimiter:
                 return False, 0
             q.append(now)
             return True, self.max_requests - len(q)
+
+
+def encrypt_task_env(env: Optional[Dict[str, str]]) -> str:
+    """Encrypts a task's environment (it can hold resolved secret values) for the tasks table."""
+    return encrypt_secret_payload({"env": dict(env or {})}) if env else "{}"
+
+
+def decrypt_task_env(raw: Optional[str]) -> Dict[str, str]:
+    """Reads an encrypted task env, or legacy plaintext JSON written by older releases."""
+    if not raw:
+        return {}
+    data = decrypt_secret_payload(raw)
+    if raw.startswith("enc_v1:"):
+        return dict(data.get("env") or {})
+    return dict(data or {})
+
+
+def encrypt_task_secrets(items) -> str:
+    """Encrypts a task's secret references (inline entries carry values) for the tasks table."""
+    return encrypt_secret_payload({"secrets": list(items or [])}) if items else "[]"
+
+
+def decrypt_task_secrets(raw: Optional[str]) -> list:
+    if not raw:
+        return []
+    if raw.startswith("enc_v1:"):
+        return list(decrypt_secret_payload(raw).get("secrets") or [])
+    parsed = json.loads(raw)
+    return list(parsed) if isinstance(parsed, list) else []

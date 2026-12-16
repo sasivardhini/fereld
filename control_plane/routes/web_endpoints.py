@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List, Union
 from ..state import state, TaskRecord, WebEndpointRecord
-from ..database import Database
+from ..database import Database, stamp_sync_request
 from ..gpu_manager import GPUInventoryManager
 from ..volume_access import authorize_volume_mounts
 from ..auth import (
@@ -206,6 +206,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         worker_id=worker.worker_id,
         started_at=time.time()
     )
+    task.lease_owner = task.lease_owner or worker.worker_id
+    stamp_sync_request(task)
     state.tasks[task_id] = task
     Database.save_task(task.model_dump())
     worker.active_tasks += 1
@@ -399,6 +401,8 @@ async def handle_asgi_websocket(
         worker_id=worker.worker_id,
         started_at=time.time(),
     )
+    task.lease_owner = task.lease_owner or worker.worker_id
+    stamp_sync_request(task)
     state.tasks[task_id] = task
     worker.active_tasks += 1
 

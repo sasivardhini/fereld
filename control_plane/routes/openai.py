@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Depends
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any, Union
-from ..database import Database
+from ..database import Database, stamp_sync_request
 from ..gpu_manager import GPUInventoryManager
 from ..state import state, TaskRecord
 from ..auth import verify_api_key, require_role, enforce_org_ownership
@@ -229,6 +229,8 @@ async def _dispatch_llm_task(
         worker_id=worker.worker_id,
         started_at=time.time(),
     )
+    task.lease_owner = task.lease_owner or worker.worker_id
+    stamp_sync_request(task)
     state.tasks[task_id] = task
     Database.save_task(task.model_dump())
     worker.active_tasks += 1

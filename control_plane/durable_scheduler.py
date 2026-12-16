@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from . import config
 from .db_backend import db_transaction, get_database_url, get_db, is_postgres
+from .security import encrypt_task_env, encrypt_task_secrets
 
 DEFAULT_LEASE_TTL_SECONDS = float(os.getenv("FERELD_TASK_LEASE_TTL", "60.0"))
 MAX_GLOBAL_QUEUED_TASKS = int(os.getenv("FERELD_MAX_QUEUED_TASKS", "10000"))
@@ -386,8 +387,8 @@ class DurableScheduler:
                     json.dumps(task.get("volumes") or {}),
                     json.dumps(task.get("mounts") or []),
                     json.dumps(task.get("ports") or []),
-                    json.dumps(task.get("env") or {}),
-                    json.dumps(task.get("secrets") or []),
+                    encrypt_task_env(task.get("env")),
+                    encrypt_task_secrets(task.get("secrets")),
                     task.get("payload_b64"),
                     json.dumps(task.get("invocation")) if task.get("invocation") is not None else None,
                     gpu_str,
@@ -992,7 +993,7 @@ class DurableScheduler:
         and either re-queues them (with bounded recovery & backoff) or moves them to DLQ.
         Works independently of in-memory state (survives control-plane restarts).
         """
-        from .database import Database
+        from .database import WEB_REQUEST_INVOCATION_MODES, Database
 
         ts = now if now is not None else time.time()
         requeued: List[dict] = []
@@ -1023,7 +1024,13 @@ class DurableScheduler:
                         (ts, t["attempt_id"]),
                     )
 
-                if has_payload and rec_cnt < max_rec:
+                try:
+                    inv_mode = (json.loads(t.get("invocation_json") or "null") or {}).get("mode")
+                except (TypeError, ValueError):
+                    inv_mode = None
+                is_sync_request = inv_mode in WEB_REQUEST_INVOCATION_MODES
+
+                if has_payload and rec_cnt < max_rec and not is_sync_request:
                     next_retry = None if rec_cnt == 0 else ts + round(min(30.0, (1.5 ** rec_cnt)) * random.uniform(0.8, 1.2), 3)
                     cur.execute(
                         """
@@ -1053,11 +1060,12 @@ class DurableScheduler:
                         cur.execute("SELECT * FROM tasks WHERE task_id = ?", (tid,))
                         requeued.append(Database._hydrate_task_row(cur.fetchone()))
                 else:
-                    reason = (
-                        f"Lease expired on worker '{t.get('lease_owner')}'; recovery budget ({max_rec}) exhausted"
-                        if has_payload
-                        else "Lease expired and task payload missing"
-                    )
+                    if is_sync_request:
+                        reason = "Lease expired on a synchronous request; its caller is gone, so it is not re-run"
+                    elif has_payload:
+                        reason = f"Lease expired on worker '{t.get('lease_owner')}'; recovery budget ({max_rec}) exhausted"
+                    else:
+                        reason = "Lease expired and task payload missing"
                     cur.execute(
                         """
                         UPDATE tasks

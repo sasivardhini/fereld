@@ -1176,6 +1176,20 @@ def _migration_0017_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
                 cur.execute(f"ALTER TABLE web_endpoints DROP COLUMN {col}")
 
 
+def _migration_0018_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Cron jobs keep the GPU model string (e.g. "A100:2") instead of a yes/no flag.
+    _ensure_column(conn, cur, "cron_jobs", "gpu_spec", "TEXT")
+
+
+def _migration_0018_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    if conn.is_postgres:
+        cur.execute("ALTER TABLE cron_jobs DROP COLUMN IF EXISTS gpu_spec")
+    else:
+        cur.execute("PRAGMA table_info(cron_jobs)")
+        if "gpu_spec" in {row["name"] for row in cur.fetchall()}:
+            cur.execute("ALTER TABLE cron_jobs DROP COLUMN gpu_spec")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1194,6 +1208,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=15, name="0015_manifest_deployments_and_revisions", up=_migration_0015_up, down=_migration_0015_down),
     Migration(version=16, name="0016_manifest_fencing_token", up=_migration_0016_up, down=_migration_0016_down),
     Migration(version=17, name="0017_web_endpoint_gpu_spec_and_secrets", up=_migration_0017_up, down=_migration_0017_down),
+    Migration(version=18, name="0018_cron_job_gpu_spec", up=_migration_0018_up, down=_migration_0018_down),
 ]
 
 

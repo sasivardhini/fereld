@@ -3,18 +3,73 @@ import hmac
 from contextlib import closing
 import json
 import logging
+import os
+import socket
 import time
 from typing import Any, Dict, List, Optional
 
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
-from .security import decrypt_secret_payload, encrypt_secret_payload
+from .security import (
+    decrypt_secret_payload,
+    decrypt_task_env,
+    decrypt_task_secrets,
+    encrypt_secret_payload,
+    encrypt_task_env,
+    encrypt_task_secrets,
+)
 
 log = logging.getLogger("fereld.database")
 
-# Invocation modes of synchronous web requests: their caller cannot outlive a control-plane restart.
-WEB_REQUEST_INVOCATION_MODES = ("web", "asgi_http", "asgi_ws")
+# Invocation modes of synchronous requests (web endpoints and the OpenAI-compatible gateway):
+# the HTTP/WebSocket caller waits on one control-plane process and cannot outlive it, so these
+# tasks are never re-run after that process goes away.
+WEB_REQUEST_INVOCATION_MODES = ("web", "asgi_http", "asgi_ws", "llm")
+# Extra time past the request timeout before another control plane may treat the request as orphaned.
+SYNC_REQUEST_LEASE_GRACE_S = 60.0
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def stamp_sync_request(task, timeout_s: Optional[float] = None, now: Optional[float] = None):
+    """Marks a synchronous request task as owned by this control-plane process until its timeout.
+
+    Startup recovery on another control-plane instance leaves the task alone while the lease is
+    live; once it lapses, the expired-lease reaper fails it instead of re-running it.
+    """
+    ts = now if now is not None else time.time()
+    inv = dict(task.invocation or {})
+    inv["control_plane"] = {"host": socket.gethostname(), "pid": os.getpid()}
+    task.invocation = inv
+    task.lease_expires_at = ts + float(timeout_s if timeout_s is not None else (task.timeout or 300)) + SYNC_REQUEST_LEASE_GRACE_S
+    return task
+
+
+def sync_request_owner_alive(task: dict, now: Optional[float] = None) -> bool:
+    """True while a synchronous request may still have a live caller on another control plane."""
+    ts = now if now is not None else time.time()
+    lease_exp = task.get("lease_expires_at")
+    owner = (task.get("invocation") or {}).get("control_plane") or {}
+    if not owner or lease_exp is None or float(lease_exp) <= ts:
+        return False
+    if owner.get("host") == socket.gethostname():
+        try:
+            pid = int(owner.get("pid"))
+        except (TypeError, ValueError):
+            return False
+        return pid != os.getpid() and _pid_alive(pid)
+    return True
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -168,8 +223,8 @@ class Database:
             json.dumps(task.get("volumes")),
             json.dumps(task.get("mounts") or []),
             json.dumps(task.get("ports") or []),
-            json.dumps(task.get("env") or {}),
-            json.dumps(task.get("secrets") or []),
+            encrypt_task_env(task.get("env")),
+            encrypt_task_secrets(task.get("secrets")),
             task.get("payload_b64"),
             json.dumps(task.get("invocation")) if task.get("invocation") is not None else None,
             gpu_str,
@@ -216,6 +271,17 @@ class Database:
         conn.close()
 
     @staticmethod
+    def _decrypt_task_column(r, keys, col, decode, default):
+        raw = r[col] if col in keys else None
+        if not raw:
+            return default
+        try:
+            return decode(raw)
+        except Exception:
+            log.warning("Could not decrypt %s for task %s", col, r["task_id"], exc_info=True)
+            return default
+
+    @staticmethod
     def _hydrate_task_row(r) -> dict:
         keys = r.keys()
         def _jload(col, default):
@@ -238,8 +304,8 @@ class Database:
             "volumes": _jload("volumes", {}),
             "mounts": _jload("mounts_json", []),
             "ports": _jload("ports_json", []),
-            "env": _jload("env_json", {}),
-            "secrets": _jload("secrets_json", []),
+            "env": Database._decrypt_task_column(r, keys, "env_json", decrypt_task_env, {}),
+            "secrets": Database._decrypt_task_column(r, keys, "secrets_json", decrypt_task_secrets, []),
             "payload_b64": r["payload_b64"] if "payload_b64" in keys else None,
             "invocation": _jload("invocation_json", None),
             "region": r["region"] if "region" in keys else None,
@@ -367,13 +433,18 @@ class Database:
         skipped_active_leases = 0
         for r in rows:
             t = Database._hydrate_task_row(r)
-            if t["status"] == "RUNNING" and respect_active_leases:
+            is_sync_request = (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES
+            if is_sync_request and respect_active_leases and sync_request_owner_alive(t, now):
+                # Another live control plane is still serving this request's caller.
+                skipped_active_leases += 1
+                continue
+            if t["status"] == "RUNNING" and respect_active_leases and not is_sync_request:
                 lease_exp = t.get("lease_expires_at")
                 if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
                     skipped_active_leases += 1
                     continue
 
-            if (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES:
+            if is_sync_request:
                 # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
                 cursor.execute(
                     "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
@@ -669,9 +740,9 @@ class Database:
         cursor.execute("""
         INSERT INTO cron_jobs (
             job_key, org_id, app_name, function_name, schedule_type, schedule_expr,
-            image, image_recipe, volumes, gpu, timeout, payload_b64,
+            image, image_recipe, volumes, gpu, gpu_spec, timeout, payload_b64,
             last_run_at, next_run_at, total_runs, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (job_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -682,6 +753,7 @@ class Database:
             image_recipe = EXCLUDED.image_recipe,
             volumes = EXCLUDED.volumes,
             gpu = EXCLUDED.gpu,
+            gpu_spec = EXCLUDED.gpu_spec,
             timeout = EXCLUDED.timeout,
             payload_b64 = EXCLUDED.payload_b64,
             last_run_at = EXCLUDED.last_run_at,
@@ -692,7 +764,9 @@ class Database:
             f"{org}/{job['app_name']}/{job['function_name']}", org,
             job["app_name"], job["function_name"],
             job["schedule_type"], job["schedule_expr"], job["image"], json.dumps(job.get("image_recipe")),
-            json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0, job.get("timeout", 300),
+            json.dumps(job.get("volumes")), 1 if job.get("gpu") else 0,
+            str(job["gpu"]) if isinstance(job.get("gpu"), (str, int)) and not isinstance(job.get("gpu"), bool) else None,
+            job.get("timeout", 300),
             job["payload_b64"], job.get("last_run_at"), job.get("next_run_at", time.time()),
             job.get("total_runs", 0), 1 if job.get("is_active", True) else 0
         ))
@@ -721,7 +795,7 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
                 "timeout": r["timeout"],
                 "payload_b64": r["payload_b64"],
                 "last_run_at": r["last_run_at"],
