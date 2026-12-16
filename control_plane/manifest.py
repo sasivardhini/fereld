@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import yaml
 
 log = logging.getLogger("fereld.manifest")
+
+# Managed-service template categories whose containers own persistent data. The reconciler never
+# removes, replaces or "repairs" these implicitly: they are preserved and reported for manual action.
+DATA_BEARING_CATEGORIES = frozenset({"database", "vector-db", "storage"})
 
 
 def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
@@ -36,6 +40,8 @@ def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
             raise ValueError("Runtime selectors must be nonempty strings")
         if sum(key in service for key in ("template", "engine", "runtime")) > 1:
             raise ValueError("A service can specify only one runtime selector")
+        if "required" in service and not isinstance(service["required"], bool):
+            raise ValueError("Service 'required' must be a boolean")
         port = service.get("port", 8080)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Service port must be an integer from 1 to 65535")
@@ -105,12 +111,25 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
                 "image": svc.get("image"),
             })
 
+    # `required: false` is recorded only when explicitly set so existing spec hashes stay stable.
+    for action in actions:
+        if services[action["service"]].get("required") is False:
+            action["required"] = False
+
+    from .hosting import SERVICE_TEMPLATES
+
+    data_bearing = [
+        a["service"] for a in actions
+        if a["kind"] == "managed_service"
+        and (SERVICE_TEMPLATES.get(str(a["template"]).lower()) or {}).get("category") in DATA_BEARING_CATEGORIES
+    ]
     return {
         "name": manifest["name"],
         "version": manifest["version"],
         "policies": manifest["policies"],
         "order": order,
         "actions": actions,
+        "data_bearing": data_bearing,
     }
 
 
@@ -121,11 +140,525 @@ def _manifest_spec_hash(plan: Dict[str, Any], policies: Dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps({"actions": plan["actions"], "policies": policies}, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any]) -> None:
-    """Stops/removes Docker containers & updates DB records when a service is removed or rolled back."""
+class ManifestFenceLost(RuntimeError):
+    """The reconciliation lease or its fencing token was lost: no further side effects or state commits are allowed."""
+
+
+class ManifestApplyError(RuntimeError):
+    """A manifest apply failed part-way. ``report`` records what was applied, what failed and what is still pending."""
+
+    def __init__(self, message: str, report: Dict[str, Any]):
+        super().__init__(message)
+        self.report = report
+
+
+# ---------------------------------------------------------------------------
+# Runtime inspection helpers (Docker, hosting tables, inference endpoints)
+# ---------------------------------------------------------------------------
+
+def _docker_cmd(args: List[str], timeout: float = 10.0) -> Optional[Any]:
+    import shutil
+    import subprocess
+
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        return None
+    try:
+        return subprocess.run([docker_bin, *args], capture_output=True, text=True, check=False, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _docker_inspect(object_type: str, name: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Returns ``(runtime_reachable, inspect_document_or_None)``; ``(True, None)`` means the object does not exist."""
+    import json
+
+    proc = _docker_cmd(["inspect", "--type", object_type, name])
+    if proc is None:
+        return False, None
+    if proc.returncode != 0:
+        err = (proc.stderr or "").lower()
+        if "no such" in err or "not found" in err:
+            return True, None
+        return False, None
+    try:
+        data = json.loads(proc.stdout or "[]")
+    except ValueError:
+        return False, None
+    return True, (data[0] if isinstance(data, list) and data else None)
+
+
+def _find_app_containers(app_id: str) -> List[str]:
+    prefix = f"fereld-app-{app_id}-"
+    proc = _docker_cmd(["ps", "-a", "--filter", f"name={prefix}", "--format", "{{.Names}}"])
+    if proc is None or proc.returncode != 0:
+        return []
+    return sorted(n.strip() for n in (proc.stdout or "").splitlines() if n.strip().startswith(prefix))
+
+
+def _image_matches_digest(image_id: Optional[str], digest: Optional[str]) -> bool:
+    """`digest` is either a local image ID or a registry repo digest (`sha256:...` without the repo part)."""
+    import json
+
+    if not image_id or not digest:
+        return False
+    if image_id == digest or image_id.endswith(digest):
+        return True
+    proc = _docker_cmd(["image", "inspect", "--format", "{{json .RepoDigests}}", image_id])
+    if proc is None or proc.returncode != 0:
+        return False
+    try:
+        repo_digests = json.loads(proc.stdout or "[]") or []
+    except ValueError:
+        return False
+    return any(str(rd) == digest or str(rd).endswith("@" + digest) for rd in repo_digests)
+
+
+def _container_host_port(container: Dict[str, Any], port: int) -> Optional[int]:
+    bindings = ((container.get("NetworkSettings") or {}).get("Ports") or {}).get(f"{port}/tcp") or []
+    for binding in bindings:
+        try:
+            return int(binding.get("HostPort"))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _probe_http(url: str, timeout: float = 2.0) -> bool:
+    import urllib.request
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(url, method="GET"), timeout=timeout) as resp:
+            return 200 <= resp.status < 400
+    except Exception:
+        return False
+
+
+def _probe_tcp(port: Optional[int], timeout: float = 2.0) -> bool:
+    import socket
+
+    if not port:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _served_models(endpoint: str, timeout: float = 3.0) -> Optional[List[str]]:
+    """Lists models an inference endpoint really serves (OpenAI `/models` or Ollama `/api/tags`); None if not exposed."""
+    import json
+    import urllib.request
+
+    base = endpoint.rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for url, key, field in ((f"{base}/models", "data", "id"), (f"{root}/api/tags", "models", "name")):
+        try:
+            with opener.open(url, timeout=timeout) as resp:
+                if not 200 <= resp.status < 300:
+                    continue
+                doc = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+        except Exception:
+            continue
+        items = doc.get(key) if isinstance(doc, dict) else None
+        if isinstance(items, list):
+            return [str(i.get(field) or i.get("model") or "") for i in items if isinstance(i, dict)]
+    return None
+
+
+def _model_matches(declared: str, served: List[str]) -> bool:
+    want = declared.strip().lower()
+    for model in served:
+        have = model.strip().lower()
+        if not have:
+            continue
+        if have == want or have == f"{want}:latest" or want == f"{have}:latest":
+            return True
+        if have.endswith("/" + want) or want.endswith("/" + have):
+            return True
+    return False
+
+
+def _query_one(sql: str, params: Tuple[Any, ...]) -> Optional[Dict[str, Any]]:
+    from .db_backend import get_db
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute(sql, params)
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _is_data_bearing(org_id: str, rec: Dict[str, Any]) -> bool:
+    """Databases, vector stores, object storage and apps with attached volumes own persistent data."""
+    from .hosting import SERVICE_TEMPLATES
+
+    kind = rec.get("kind")
+    if kind == "managed_service":
+        tpl = SERVICE_TEMPLATES.get(str(rec.get("template") or "").lower()) or {}
+        return tpl.get("category") in DATA_BEARING_CATEGORIES
+    if kind in ("app", "worker") and rec.get("app_id"):
+        row = _query_one("SELECT COUNT(*) AS n FROM app_volumes WHERE app_id = ? AND org_id = ?", (rec["app_id"], org_id))
+        return bool(row and int(row["n"] or 0) > 0)
+    return False
+
+
+def _new_component(name: str, rec: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "component": name,
+        "kind": rec.get("kind") or "unknown",
+        "state": "in_sync",
+        "required": rec.get("required", True) is not False,
+        "data_bearing": False,
+        "retained": bool(rec.get("retained")),
+        "running": None,
+        "healthy": None,
+        "diffs": [],
+        "warnings": [],
+        "notes": [],
+        "repairable": False,
+    }
+
+
+def _add_diff(comp: Dict[str, Any], field: str, expected: Any, actual: Any, repairable: bool = True) -> None:
+    comp["diffs"].append({"field": field, "expected": expected, "actual": actual, "repairable": repairable})
+
+
+def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
+    import time
+
+    app_id = rec.get("app_id")
+    comp["app_id"] = app_id
+    if not app_id:
+        comp["state"] = "missing"
+        _add_diff(comp, "hosted_app", "hosted app record", None)
+        return
+    comp["data_bearing"] = _is_data_bearing(org_id, rec)
+    app = _query_one("SELECT * FROM hosted_apps WHERE app_id = ? AND org_id = ?", (app_id, org_id))
+    if not app or app.get("status") == "REMOVED":
+        comp["state"] = "missing"
+        _add_diff(comp, "hosted_app", "RUNNING", (app or {}).get("status") or "absent")
+        return
+    active_dep = app.get("active_deployment_id")
+    comp["deployment_id"] = active_dep
+    if not active_dep:
+        comp["state"] = "missing"
+        _add_diff(comp, "active_deployment", rec.get("deployment_id") or "an active deployment", None)
+        return
+    if rec.get("deployment_id") and active_dep != rec["deployment_id"]:
+        _add_diff(comp, "deployment_id", rec["deployment_id"], active_dep)
+    dep = _query_one("SELECT image_tag, image_digest, status FROM app_deployments WHERE deployment_id = ?", (active_dep,)) or {}
+    expected_digest = dep.get("image_digest") or app.get("active_image_digest")
+    comp["image_digest"] = expected_digest
+    if rec.get("image") and dep.get("image_tag") and dep["image_tag"] != rec["image"]:
+        _add_diff(comp, "image", rec["image"], dep["image_tag"])
+
+    expected_name = f"fereld-app-{app_id}-{active_dep}"
+    reachable, ctr = _docker_inspect("container", expected_name)
+    if not reachable:
+        comp["state"] = "unknown"
+        comp["notes"].append("Docker runtime unavailable; container state could not be verified")
+        return
+    if ctr is None:
+        others = _find_app_containers(app_id)
+        if others:
+            reachable, ctr = _docker_inspect("container", others[0])
+            if ctr is not None:
+                _add_diff(comp, "container", expected_name, others[0])
+    if ctr is None:
+        comp["state"] = "missing"
+        comp["running"] = False
+        _add_diff(comp, "container", expected_name, None)
+        return
+    comp["container"] = str(ctr.get("Name") or "").lstrip("/")
+    state = ctr.get("State") or {}
+    comp["running"] = bool(state.get("Running"))
+    if not comp["running"]:
+        comp["state"] = "unhealthy"
+        comp["healthy"] = False
+        _add_diff(comp, "running", True, f"{state.get('Status')} (exit code {state.get('ExitCode')})")
+        return
+    if expected_digest and not _image_matches_digest(ctr.get("Image"), expected_digest):
+        _add_diff(comp, "image_digest", expected_digest, ctr.get("Image"))
+    port = int(rec.get("port") or app.get("port") or 8080)
+    bound = set(((ctr.get("HostConfig") or {}).get("PortBindings") or {}).keys()) | set(((ctr.get("Config") or {}).get("ExposedPorts") or {}).keys())
+    if f"{port}/tcp" not in bound:
+        _add_diff(comp, "port", port, sorted(bound))
+    health = state.get("Health") or {}
+    if health.get("Status"):
+        comp["healthy"] = health["Status"] == "healthy"
+    else:
+        host_port = _container_host_port(ctr, port)
+        path = str(app.get("healthcheck_path") or "")
+        comp["healthy"] = _probe_http(f"http://127.0.0.1:{host_port}{path}") if (host_port and path) else _probe_tcp(host_port)
+    if not comp["healthy"]:
+        comp["state"] = "unhealthy"
+        _add_diff(comp, "health", "passing healthcheck", "failing")
+    if rec.get("kind") == "worker":
+        hostname = (ctr.get("Config") or {}).get("Hostname") or ""
+        worker = _query_one(
+            "SELECT worker_id, last_heartbeat FROM workers_state WHERE hostname = ? AND status = 'ONLINE' AND last_heartbeat >= ?",
+            (hostname, time.time() - 90.0),
+        ) if hostname else None
+        comp["enrolled"] = bool(worker)
+        if worker:
+            comp["worker_id"] = worker["worker_id"]
+        else:
+            comp["warnings"].append(
+                "runs as a generic container: no Fereld worker heartbeat comes from this container, "
+                "so it is not enrolled in the scheduler"
+            )
+
+
+def _inspect_managed_service(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
+    from .hosting import SERVICE_TEMPLATES
+
+    sid = rec.get("service_id")
+    template = str(rec.get("template") or "").lower()
+    tpl = SERVICE_TEMPLATES.get(template) or {}
+    comp["service_id"] = sid
+    comp["template"] = template
+    comp["data_bearing"] = tpl.get("category") in DATA_BEARING_CATEGORIES
+    if not sid:
+        comp["state"] = "missing"
+        _add_diff(comp, "managed_service", "provisioned service", None)
+        return
+    row = _query_one("SELECT status, image FROM managed_services WHERE service_id = ? AND org_id = ?", (sid, org_id))
+    if not row or row.get("status") == "REMOVED":
+        comp["state"] = "missing"
+        _add_diff(comp, "managed_service", "RUNNING", (row or {}).get("status") or "absent", repairable=not comp["data_bearing"])
+        return
+    if row.get("status") not in ("RUNNING", "ACTIVE"):
+        _add_diff(comp, "status", "RUNNING", row.get("status"))
+    reachable, ctr = _docker_inspect("container", f"fereld-svc-{sid}")
+    if not reachable:
+        comp["state"] = "unknown"
+        comp["notes"].append("Docker runtime unavailable; container state could not be verified")
+        return
+    if comp["data_bearing"]:
+        volume = f"fereld-svc-{sid}-data"
+        comp["volume"] = volume
+        vol_reachable, vol = _docker_inspect("volume", volume)
+        comp["volume_present"] = vol is not None if vol_reachable else None
+        if vol_reachable and vol is None:
+            _add_diff(comp, "volume", volume, None, repairable=False)
+    if ctr is None:
+        comp["state"] = "missing"
+        comp["running"] = False
+        _add_diff(comp, "container", f"fereld-svc-{sid}", None, repairable=not comp["data_bearing"])
+        return
+    state = ctr.get("State") or {}
+    comp["running"] = bool(state.get("Running"))
+    expected_image = tpl.get("image") or row.get("image")
+    actual_image = (ctr.get("Config") or {}).get("Image")
+    if expected_image and actual_image != expected_image:
+        _add_diff(comp, "image", expected_image, actual_image, repairable=not comp["data_bearing"])
+    if not comp["running"]:
+        comp["state"] = "unhealthy"
+        comp["healthy"] = False
+        _add_diff(comp, "running", True, f"{state.get('Status')} (exit code {state.get('ExitCode')})", repairable=not comp["data_bearing"])
+        return
+    health = state.get("Health") or {}
+    if health.get("Status"):
+        comp["healthy"] = health["Status"] == "healthy"
+    else:
+        comp["healthy"] = _probe_tcp(_container_host_port(ctr, int(tpl.get("port") or 0)))
+    if not comp["healthy"]:
+        comp["state"] = "unhealthy"
+        _add_diff(comp, "health", "accepting connections", "failing", repairable=not comp["data_bearing"])
+
+
+def _inspect_inference(rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
+    from .agent_platform import InferenceEngineAdapter
+
+    endpoint = rec.get("endpoint")
+    comp.update({"engine": rec.get("engine"), "model": rec.get("model"), "endpoint": endpoint})
+    if not endpoint:
+        comp["state"] = "missing"
+        _add_diff(comp, "endpoint", "serving endpoint", None)
+        return
+    healthy = bool(InferenceEngineAdapter.check_server_health(endpoint, timeout=2.0))
+    comp["running"] = healthy
+    comp["healthy"] = healthy
+    if not healthy:
+        comp["state"] = "unhealthy"
+        _add_diff(comp, "endpoint", f"{endpoint} serving", "unreachable")
+        return
+    model = rec.get("model")
+    if not model:
+        return
+    served = _served_models(endpoint)
+    if served is None:
+        comp["model_verified"] = None
+        comp["notes"].append("endpoint does not list its models; declared model could not be verified")
+    elif _model_matches(str(model), served):
+        comp["model_verified"] = True
+    else:
+        comp["model_verified"] = False
+        # A missing model needs a pull/download on the engine; redeploying the endpoint does not fix it.
+        _add_diff(comp, "model", model, served[:20], repairable=False)
+
+
+def inspect_component(org_id: str, name: str, rec: Dict[str, Any]) -> Dict[str, Any]:
+    """Compares one recorded (desired) component against what is actually running."""
+    comp = _new_component(name, rec)
+    apply_state = rec.get("apply_state")
+    if apply_state in ("pending", "failed"):
+        comp["state"] = apply_state
+        comp["data_bearing"] = _is_data_bearing(org_id, rec) if rec.get("kind") else False
+        if rec.get("apply_error"):
+            comp["notes"].append(f"last apply error: {rec['apply_error']}")
+        if rec.get("desired"):
+            comp["desired"] = rec["desired"]
+        return comp
+    if rec.get("pending_removal"):
+        comp["notes"].append("removed from the manifest; removal is pending until an apply completes")
+    try:
+        kind = rec.get("kind")
+        if kind in ("app", "worker"):
+            _inspect_app(org_id, rec, comp)
+        elif kind == "managed_service":
+            _inspect_managed_service(org_id, rec, comp)
+        elif kind == "inference":
+            _inspect_inference(rec, comp)
+        else:
+            comp["state"] = "unknown"
+            comp["notes"].append(f"unknown component kind {kind!r}")
+    except Exception as exc:  # inspection must never take the API down
+        log.warning("Drift inspection failed for component %s", name, exc_info=True)
+        comp["state"] = "unknown"
+        comp["notes"].append(f"inspection error: {exc}")
+    if comp["state"] == "in_sync" and comp["diffs"]:
+        comp["state"] = "drifted"
+    comp["repairable"] = (
+        comp["state"] in ("missing", "unhealthy", "drifted")
+        and not comp["data_bearing"]
+        and all(d.get("repairable", True) for d in comp["diffs"])
+    )
+    return comp
+
+
+def _ordered_names(services: Dict[str, Any], order: Optional[List[str]]) -> List[str]:
+    names = [n for n in (order or []) if n in services]
+    return names + sorted(n for n in services if n not in names)
+
+
+def _inspect_services(org_id: str, services: Dict[str, Any], order: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    return [inspect_component(org_id, n, services[n]) for n in _ordered_names(services, order)]
+
+
+def _apply_complete(services: Dict[str, Any]) -> bool:
+    return all(
+        rec.get("apply_state", "applied") in ("applied", "retained") and not rec.get("pending_removal")
+        for rec in services.values()
+    )
+
+
+def compute_stack_status(components: List[Dict[str, Any]], apply_complete: bool = True) -> str:
+    """ACTIVE only when every managed component is verified in sync.
+
+    FAILED: the last apply is incomplete, or a required component is missing / not running.
+    DEGRADED: something is drifted or unhealthy (or an optional component is down).
+    UNKNOWN: nothing is known to be wrong but some component could not be verified (e.g. Docker unreachable).
+    Retained (data-bearing, no longer declared) services are reported but do not affect status.
+    """
+    active = [c for c in components if not c.get("retained")]
+    if not apply_complete or any(c["state"] in ("pending", "failed") for c in active):
+        return "FAILED"
+    for c in active:
+        down = c["state"] == "missing" or (c["state"] == "unhealthy" and c.get("running") is False)
+        if down and c.get("required", True):
+            return "FAILED"
+    if any(c["state"] in ("missing", "unhealthy", "drifted") for c in active):
+        return "DEGRADED"
+    if any(c["state"] == "unknown" for c in active):
+        return "UNKNOWN"
+    return "ACTIVE"
+
+
+def _summarize(components: List[Dict[str, Any]]) -> Dict[str, int]:
+    summary: Dict[str, int] = {}
+    for c in components:
+        summary[c["state"]] = summary.get(c["state"], 0) + 1
+    return summary
+
+
+def _load_deployment_row(org_id: str, name: str) -> Dict[str, Any]:
+    return _query_one("SELECT * FROM manifest_deployments WHERE org_id = ? AND name = ?", (org_id, name)) or {}
+
+
+def _latest_revision(org_id: str, name: str) -> Dict[str, Any]:
+    return _query_one(
+        "SELECT * FROM manifest_revisions WHERE org_id = ? AND name = ? ORDER BY created_at DESC LIMIT 1",
+        (org_id, name),
+    ) or {}
+
+
+def manifest_drift(org_id: str, name: str, manifest: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Read-only drift report: last applied revision (desired) vs. what is actually running.
+
+    When `manifest` is given, also reports whether that spec differs from the last applied one.
+    """
+    import json
+    import time
+
+    row = _load_deployment_row(org_id, name)
+    if not row:
+        return None
+    services = json.loads(row.get("services_json") or "{}")
+    order = json.loads(row.get("order_json") or "[]")
+    components = _inspect_services(org_id, services, order)
+    complete = _apply_complete(services)
+    status = compute_stack_status(components, complete)
+    report: Dict[str, Any] = {
+        "name": name,
+        "project_id": row.get("project_id"),
+        "spec_hash": row.get("spec_hash"),
+        "recorded_status": row.get("status"),
+        "status": status,
+        "in_sync": status == "ACTIVE",
+        "apply_complete": complete,
+        "components": [c for c in components if not c["retained"]],
+        "retained_services": [c for c in components if c["retained"]],
+        "summary": _summarize([c for c in components if not c["retained"]]),
+        "manual_action_required": [
+            c["component"] for c in components
+            if c["state"] in ("missing", "unhealthy", "drifted") and not c["repairable"]
+        ],
+        "checked_at": time.time(),
+    }
+    if manifest is not None:
+        local_hash = _manifest_spec_hash(plan_manifest(manifest), manifest["policies"])
+        report["spec_changed"] = local_hash != row.get("spec_hash")
+        report["local_spec_hash"] = local_hash
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Side-effecting helpers
+# ---------------------------------------------------------------------------
+
+def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_attempt: bool = False) -> Dict[str, Any]:
+    """Stops/removes a stateless component's runtime and marks its DB record.
+
+    Data-bearing components (databases, vector stores, object storage, apps with volumes) are NEVER removed
+    here: they are returned as ``{"action": "retained"}`` so the caller preserves and reports them. The only
+    exception is ``failed_attempt=True``: the container of a managed service whose provisioning in this very run
+    never became healthy is removed (its named volume is kept; volumes are never deleted).
+    """
     import shutil
     import subprocess
     from .db_backend import db_transaction
+
+    if svc_record.get("retained") or (not failed_attempt and _is_data_bearing(org_id, svc_record)):
+        return {"action": "retained", "reason": "data-bearing service preserved; remove it manually if intended"}
 
     kind = svc_record.get("kind")
     docker_bin = shutil.which("docker")
@@ -139,30 +672,285 @@ def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any]) -> None:
             for cid in (ps.stdout or "").splitlines():
                 if cid.strip():
                     subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=15)
-    elif kind == "inference" and svc_record.get("process_id"):
+        return {"action": "removed"}
+    if kind == "inference" and svc_record.get("process_id"):
         from .agent_platform import InferenceEngineAdapter
         try:
             InferenceEngineAdapter.stop_local_server(svc_record["process_id"])
         except Exception:
             log.warning("Could not stop inference server %s", svc_record["process_id"], exc_info=True)
-    elif kind == "managed_service" and svc_record.get("service_id"):
+        return {"action": "stopped"}
+    if kind == "managed_service" and svc_record.get("service_id"):
         svc_id = svc_record["service_id"]
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("UPDATE managed_services SET status = 'REMOVED' WHERE service_id = ? AND org_id = ?", (svc_id, org_id))
+            cur.execute(
+                "UPDATE managed_services SET status = ? WHERE service_id = ? AND org_id = ?",
+                ("FAILED" if failed_attempt else "REMOVED", svc_id, org_id),
+            )
         if docker_bin:
             ps = subprocess.run([docker_bin, "ps", "-a", "-q", "--filter", f"name={svc_id}"], capture_output=True, text=True, check=False, timeout=10)
             for cid in (ps.stdout or "").splitlines():
                 if cid.strip():
+                    # No `-v`: named data volumes survive container removal.
                     subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=15)
+        return {"action": "removed"}
+    return {"action": "noop"}
 
 
-def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
-    """Idempotently reconciles runnable manifest services in dedicated tables with locking & partial-failure cleanup."""
+def _was_retained(result: Any) -> bool:
+    return isinstance(result, dict) and result.get("action") == "retained"
+
+
+def _retained_key(services: Dict[str, Any], name: str, rec: Dict[str, Any]) -> str:
+    if name not in services:
+        return name
+    ident = rec.get("service_id") or rec.get("app_id") or "prev"
+    return f"{name}.retained.{ident}"
+
+
+def _target_image(action: Dict[str, Any]) -> str:
+    return str(action.get("image") or ("python:3.10-slim" if str(action.get("runtime")).lower() == "python" else f"{action.get('runtime')}:latest"))
+
+
+def _reusable(prev: Optional[Dict[str, Any]], action: Dict[str, Any], forced: bool) -> bool:
+    """True when the recorded component already satisfies `action` and needs no side effect."""
+    if not prev or forced or prev.get("apply_state", "applied") not in ("applied", "retained"):
+        return False
+    kind = action["kind"]
+    if kind == "managed_service":
+        return (
+            prev.get("kind", "managed_service") == "managed_service"
+            and bool(prev.get("service_id"))
+            and prev.get("template") == action["template"]
+            and prev.get("status") in ("RUNNING", "ACTIVE")
+        )
+    if kind == "inference":
+        return (
+            prev.get("kind") == "inference"
+            and prev.get("engine") == action["engine"]
+            and prev.get("model") == action.get("model")
+            and prev.get("status") == "ACTIVE"
+        )
+    return (
+        prev.get("kind", kind) == kind
+        and bool(prev.get("app_id"))
+        and prev.get("image") == _target_image(action)
+        and int(prev.get("port") or 8080) == int(action.get("port") or 8080)
+    )
+
+
+def _same_instance(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    for key in ("service_id", "app_id", "process_id"):
+        if a.get(key) or b.get(key):
+            return a.get(key) == b.get(key)
+    return True
+
+
+def _find_or_create_project(org_id: str, name: str) -> Tuple[str, str]:
+    """Reuses the project a previous (failed) first apply of this stack created instead of duplicating it."""
+    from .hosting import HostingPlatform
+
+    proj = _query_one(
+        "SELECT project_id FROM projects WHERE org_id = ? AND name = ? AND description = ? ORDER BY created_at ASC LIMIT 1",
+        (org_id, name, "Managed by fereld manifest"),
+    )
+    if proj:
+        env = _query_one(
+            "SELECT env_id FROM environments WHERE project_id = ? AND org_id = ? AND name = 'production' ORDER BY created_at ASC LIMIT 1",
+            (proj["project_id"], org_id),
+        )
+        if env:
+            return proj["project_id"], env["env_id"]
+    created = HostingPlatform.create_project(org_id, name, description="Managed by fereld manifest")
+    return created["project_id"], created["default_env_id"]
+
+
+def _commit_state(
+    org_id: str,
+    name: str,
+    project_id: str,
+    env_id: str,
+    spec_hash: str,
+    policies: Dict[str, Any],
+    services: Dict[str, Any],
+    order: List[str],
+    status: str,
+    fencing_token: int,
+    push_revision: Optional[Dict[str, Any]] = None,
+    delete_revision_id: Optional[str] = None,
+) -> None:
+    """Fenced upsert of the stack state; a writer holding an older fencing token is rejected."""
     import json
-    import os
     import time
     import uuid
-    from .db_backend import db_transaction, get_db
+    from .db_backend import db_transaction
+
+    now = time.time()
+    with db_transaction(immediate=True) as (_conn, cur):
+        cur.execute(
+            """
+            INSERT INTO manifest_deployments (org_id, name, project_id, env_id, spec_hash, policies_json, services_json, order_json, status, fencing_token, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org_id, name) DO UPDATE SET
+                spec_hash = EXCLUDED.spec_hash,
+                policies_json = EXCLUDED.policies_json,
+                services_json = EXCLUDED.services_json,
+                order_json = EXCLUDED.order_json,
+                status = EXCLUDED.status,
+                fencing_token = EXCLUDED.fencing_token,
+                updated_at = EXCLUDED.updated_at
+            WHERE manifest_deployments.fencing_token <= EXCLUDED.fencing_token
+            """,
+            (org_id, name, project_id, env_id, spec_hash, json.dumps(policies), json.dumps(services), json.dumps(order), status, fencing_token, now),
+        )
+        if cur.rowcount == 0:
+            raise RuntimeError(f"Stale manifest fencing token {fencing_token} rejected for '{name}'")
+        if push_revision:
+            cur.execute(
+                """
+                INSERT INTO manifest_revisions (revision_id, org_id, name, spec_hash, services_json, order_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"mrev_{uuid.uuid4().hex[:12]}",
+                    org_id,
+                    name,
+                    push_revision["spec_hash"],
+                    push_revision["services_json"],
+                    push_revision["order_json"],
+                    now,
+                ),
+            )
+        if delete_revision_id:
+            cur.execute("DELETE FROM manifest_revisions WHERE revision_id = ?", (delete_revision_id,))
+
+
+def _persist_status(org_id: str, name: str, status: str, fencing_token: int) -> None:
+    import time
+    from .db_backend import db_transaction
+
+    with db_transaction(immediate=True) as (_conn, cur):
+        cur.execute(
+            "UPDATE manifest_deployments SET status = ?, fencing_token = ?, updated_at = ? WHERE org_id = ? AND name = ? AND fencing_token <= ?",
+            (status, fencing_token, time.time(), org_id, name, fencing_token),
+        )
+        if cur.rowcount == 0:
+            raise RuntimeError(f"Stale manifest fencing token {fencing_token} rejected for '{name}'")
+
+
+def _restore_services(
+    org_id: str,
+    current_services: Dict[str, Any],
+    target_services: Dict[str, Any],
+    fence: Callable[[], None],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Brings runtime back to `target_services` (a recorded revision). Returns (restored_services, retained)."""
+    from .hosting import HostingPlatform
+
+    restored: Dict[str, Any] = {}
+    for sname, prev_svc in target_services.items():
+        fence()
+        if prev_svc.get("kind") in ("app", "worker") and prev_svc.get("app_id") and prev_svc.get("deployment_id") and not prev_svc.get("retained"):
+            rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"], fence_check=fence)
+            restored[sname] = {
+                **prev_svc,
+                "status": "ACTIVE",
+                "apply_state": "applied",
+                "deployment_id": rb.get("active_deployment_id") or rb.get("deployment_id") or prev_svc["deployment_id"],
+            }
+        else:
+            restored[sname] = prev_svc
+
+    retained: Dict[str, Any] = {}
+    for cur_name, cur_svc in current_services.items():
+        target = target_services.get(cur_name)
+        if target is not None and _same_instance(cur_svc, target):
+            continue
+        if cur_svc.get("apply_state") in ("pending", "failed") and not (cur_svc.get("service_id") or cur_svc.get("app_id") or cur_svc.get("process_id")):
+            continue  # never provisioned: nothing to compensate
+        fence()
+        if cur_svc.get("retained"):
+            res: Any = {"action": "retained"}
+        else:
+            res = _cleanup_removed_service(org_id, cur_svc)
+        if _was_retained(res):
+            key = _retained_key(restored, cur_name, cur_svc)
+            retained[key] = {**cur_svc, "retained": True, "apply_state": "retained"}
+    restored.update(retained)
+    return restored, retained
+
+
+def _compensate_run(org_id: str, touched: List[Dict[str, Any]], fence: Callable[[], None]) -> Dict[str, Any]:
+    """Undoes the side effects of one failed apply in reverse order. Data-bearing services are retained."""
+    from .hosting import HostingPlatform
+
+    compensated: List[Dict[str, Any]] = []
+    retained: List[Tuple[str, Dict[str, Any]]] = []
+    restored_deployments: Dict[str, str] = {}
+    errors: List[Dict[str, Any]] = []
+    for item in reversed(touched):
+        fence()
+        sname, rec, prev = item["service"], item["rec"], item.get("prev") or {}
+        kind = rec.get("kind")
+        try:
+            if kind in ("app", "worker"):
+                if item["created"]:
+                    res = _cleanup_removed_service(org_id, rec)
+                    compensated.append({"service": sname, "action": res.get("action") if isinstance(res, dict) else "removed"})
+                elif prev.get("deployment_id") and prev["deployment_id"] != rec.get("deployment_id"):
+                    rb = HostingPlatform.rollback_app(rec["app_id"], org_id, prev["deployment_id"], fence_check=fence)
+                    dep_id = rb.get("active_deployment_id") or rb.get("deployment_id") or prev["deployment_id"]
+                    restored_deployments[sname] = dep_id
+                    compensated.append({"service": sname, "action": "rolled_back", "deployment_id": dep_id})
+            elif item["created"]:
+                res = _cleanup_removed_service(org_id, rec)
+                if _was_retained(res):
+                    retained.append((sname, rec))
+                    compensated.append({"service": sname, "action": "retained", "reason": res.get("reason")})
+                else:
+                    compensated.append({"service": sname, "action": res.get("action") if isinstance(res, dict) else "removed"})
+        except ManifestFenceLost:
+            raise
+        except Exception as exc:
+            log.warning("Compensating action failed for manifest component %s", sname, exc_info=True)
+            errors.append({"service": sname, "error": str(exc)})
+    return {"compensated": compensated, "retained": retained, "restored_deployments": restored_deployments, "errors": errors}
+
+
+def _make_fence(lease_name: str, holder: str, fencing_token: int) -> Callable[[], None]:
+    from .ha_coordinator import HACoordinator
+
+    def _fence() -> None:
+        res = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+        if not res.get("is_leader") or int(res.get("fencing_token", -1)) != int(fencing_token):
+            raise ManifestFenceLost(f"Lost reconciliation lease for manifest '{lease_name.rsplit(':', 1)[-1]}' (fencing token {fencing_token})")
+
+    return _fence
+
+
+# ---------------------------------------------------------------------------
+# Reconciler
+# ---------------------------------------------------------------------------
+
+def reconcile_manifest(
+    org_id: str,
+    manifest: Dict[str, Any],
+    *,
+    repair: bool = False,
+    rollback_on_failure: bool = False,
+) -> Dict[str, Any]:
+    """Idempotently reconciles a manifest under a fenced lease.
+
+    - Re-running an unchanged, fully applied manifest is a no-op that reports live status.
+    - A failed apply keeps (and records) the components that were applied; re-running resumes from there
+      without duplicating containers. With ``rollback_on_failure`` the run's side effects are compensated
+      instead and the stack returns to its last healthy revision.
+    - ``repair`` redeploys drifted/missing/unhealthy *stateless* components; data-bearing ones are only reported.
+    - Data-bearing services are never removed implicitly (removed from the manifest -> retained and reported).
+    """
+    import json
+    import os
+    import uuid
     from .ha_coordinator import HACoordinator
     from .hosting import HostingPlatform
 
@@ -174,214 +962,370 @@ def reconcile_manifest(org_id: str, manifest: Dict[str, Any]) -> Dict[str, Any]:
             if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() != "docker":
                 raise NotImplementedError(f"FERELD_HOSTING_RUNTIME=docker is required for live {action['kind']} manifest deployment")
 
-    lease_name = f"manifest:{org_id}:{manifest['name']}"
+    name = manifest["name"]
+    lease_name = f"manifest:{org_id}:{name}"
     holder = f"manifest:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
     lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
     if not lease.get("is_leader"):
-        raise RuntimeError(f"Manifest '{manifest['name']}' is currently being reconciled by another worker")
+        raise RuntimeError(f"Manifest '{name}' is currently being reconciled by another worker")
     fencing_token = int(lease["fencing_token"])
+    _fence = _make_fence(lease_name, holder, fencing_token)
 
     try:
         spec_hash = _manifest_spec_hash(plan, manifest["policies"])
-        conn = get_db()
-        cur = conn.cursor()
-        try:
-            cur.execute("SELECT * FROM manifest_deployments WHERE org_id = ? AND name = ?", (org_id, manifest["name"]))
-            existing_row = dict(cur.fetchone() or {})
-        finally:
-            cur.close()
-            conn.close()
+        existing_row = _load_deployment_row(org_id, name)
+        prior_services: Dict[str, Any] = json.loads(existing_row.get("services_json") or "{}") if existing_row else {}
+        prior_complete = _apply_complete(prior_services)
+        same_spec = bool(existing_row) and existing_row.get("spec_hash") == spec_hash
 
-        if existing_row and existing_row.get("spec_hash") == spec_hash and existing_row.get("status") == "ACTIVE":
-            return {
+        def _public(services: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+            return ({k: v for k, v in services.items() if not v.get("retained")}, {k: v for k, v in services.items() if v.get("retained")})
+
+        def _noop_response(components: List[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            status = compute_stack_status(components, True)
+            if status != existing_row.get("status"):
+                _fence()
+                _persist_status(org_id, name, status, fencing_token)
+            services, retained = _public(prior_services)
+            out = {
                 "dry_run": False,
                 "idempotent_noop": True,
-                "name": manifest["name"],
+                "name": name,
                 "project_id": existing_row["project_id"],
                 "env_id": existing_row["env_id"],
                 "policies": json.loads(existing_row["policies_json"]),
-                "services": json.loads(existing_row["services_json"]),
+                "services": services,
+                "retained_services": retained,
                 "order": json.loads(existing_row["order_json"]),
                 "spec_hash": spec_hash,
-                "status": "ACTIVE",
+                "status": status,
+                "drift_summary": _summarize([c for c in components if not c["retained"]]),
             }
+            if status != "ACTIVE":
+                out["hint"] = "Live state differs from the applied revision; run `fereld drift` for details or deploy with --repair"
+            out.update(extra or {})
+            return out
+
+        # 1. Repair planning: which recorded components are drifted, and may we touch them?
+        force: set = set()
+        manual_actions: List[Dict[str, Any]] = []
+        if repair and prior_services:
+            planned = {a["service"] for a in plan["actions"]}
+            for comp in _inspect_services(org_id, {k: v for k, v in prior_services.items() if k in planned}, plan["order"]):
+                if comp["state"] not in ("missing", "unhealthy", "drifted"):
+                    continue
+                if comp["repairable"]:
+                    force.add(comp["component"])
+                else:
+                    manual_actions.append({
+                        "component": comp["component"],
+                        "state": comp["state"],
+                        "data_bearing": comp["data_bearing"],
+                        "diffs": comp["diffs"],
+                        "reason": (
+                            "data-bearing component: Fereld never recreates, replaces or restarts it automatically; "
+                            "inspect its container and volume and fix it manually"
+                            if comp["data_bearing"]
+                            else "drift cannot be fixed by redeploying (e.g. model not pulled on the engine)"
+                        ),
+                    })
+
+        if same_spec and prior_complete and not force:
+            reused = {k: v for k, v in prior_services.items()}
+            components = _inspect_services(org_id, reused, json.loads(existing_row.get("order_json") or "[]"))
+            extra = {"repair": {"repaired": [], "manual_actions": manual_actions}} if repair else None
+            return _noop_response(components, extra)
 
         if existing_row.get("project_id"):
-            project_id = existing_row["project_id"]
-            env_id = existing_row["env_id"]
-            prior_services = json.loads(existing_row.get("services_json") or "{}")
+            project_id, env_id = existing_row["project_id"], existing_row["env_id"]
         else:
-            proj = HostingPlatform.create_project(org_id, manifest["name"], description="Managed by fereld manifest")
-            project_id = proj["project_id"]
-            env_id = proj["default_env_id"]
-            prior_services = {}
+            project_id, env_id = _find_or_create_project(org_id, name)
 
         new_services: Dict[str, Any] = {}
-        created_this_run: List[Dict[str, Any]] = []
+        touched: List[Dict[str, Any]] = []
+        replaced: List[Tuple[str, Dict[str, Any]]] = []
+        current: Optional[str] = None
+        inflight: Dict[str, Any] = {}
         try:
             for action in plan["actions"]:
-                if not HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0).get("is_leader"):
-                    raise RuntimeError(f"Lost reconciliation lease for manifest '{manifest['name']}'")
                 sname = action["service"]
-                if action["kind"] == "managed_service":
-                    prev = prior_services.get(sname)
-                    if prev and prev.get("service_id") and prev.get("template") == action["template"] and prev.get("status") in ("RUNNING", "ACTIVE"):
-                        new_services[sname] = prev
-                    else:
-                        res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
-                        rec = {"kind": "managed_service", "service_id": res["service_id"], "template": action["template"], "status": res["status"]}
-                        created_this_run.append(rec)
-                        if res.get("status") not in ("RUNNING", "ACTIVE"):
-                            raise RuntimeError(f"Manifest managed service '{sname}' provisioning failed with status: {res.get('status')}")
-                        new_services[sname] = rec
+                current, inflight = sname, {}
+                prev = prior_services.get(sname)
+                required = action.get("required", True) is not False
+                _fence()
+                if _reusable(prev, action, sname in force):
+                    rec = {k: v for k, v in prev.items() if k not in ("retained", "pending_removal", "apply_error", "desired")}
+                elif action["kind"] == "managed_service":
+                    res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
+                    rec = {"kind": "managed_service", "service_id": res["service_id"], "template": action["template"], "status": res["status"]}
+                    inflight["created"] = rec
+                    if res.get("status") not in ("RUNNING", "ACTIVE"):
+                        raise RuntimeError(f"Manifest managed service '{sname}' provisioning failed with status: {res.get('status')}")
+                    touched.append({"service": sname, "created": True, "prev": prev, "rec": rec})
+                    if prev and prev.get("service_id") and prev["service_id"] != rec["service_id"]:
+                        replaced.append((sname, prev))
                 elif action["kind"] == "inference":
                     from .agent_platform import InferenceEngineAdapter
 
-                    prev = prior_services.get(sname)
-                    if prev and prev.get("kind") == "inference" and prev.get("engine") == action["engine"] and prev.get("model") == action.get("model") and prev.get("status") == "ACTIVE":
-                        new_services[sname] = prev
+                    key = str(action["engine"]).strip().lower().replace("-", "_")
+                    probed = InferenceEngineAdapter.probe_engines().get(key) or {}
+                    endpoint = probed.get("endpoint")
+                    process_id = None
+                    if endpoint and InferenceEngineAdapter.check_server_health(endpoint, timeout=2.0):
+                        pass
+                    elif key in ("ollama", "llama_cpp") and probed.get("installed"):
+                        started = InferenceEngineAdapter.start_local_server(
+                            key,
+                            model_path=str(action.get("model") or ""),
+                            port=int(action.get("port") or 11435),
+                        )
+                        endpoint = started["endpoint"]
+                        process_id = started["process_id"]
                     else:
-                        key = str(action["engine"]).strip().lower().replace("-", "_")
-                        probed = InferenceEngineAdapter.probe_engines().get(key) or {}
-                        endpoint = probed.get("endpoint")
-                        process_id = None
-                        if endpoint and InferenceEngineAdapter.check_server_health(endpoint, timeout=2.0):
-                            pass
-                        elif key in ("ollama", "llama_cpp") and probed.get("installed"):
-                            started = InferenceEngineAdapter.start_local_server(
-                                key,
-                                model_path=str(action.get("model") or ""),
-                                port=int(action.get("port") or 11435),
-                            )
-                            endpoint = started["endpoint"]
-                            process_id = started["process_id"]
-                        else:
-                            raise RuntimeError(f"Inference service '{sname}' ({action['engine']}) has no healthy endpoint or installed local runtime")
-                        rec = {
-                            "kind": "inference",
-                            "engine": action["engine"],
-                            "model": action.get("model"),
-                            "endpoint": endpoint,
-                            "process_id": process_id,
-                            "status": "ACTIVE",
-                        }
-                        new_services[sname] = rec
-                        if process_id:
-                            created_this_run.append(rec)
-                elif action["kind"] in ("app", "worker"):
-                    target_image = str(action.get("image") or ("python:3.10-slim" if str(action.get("runtime")).lower() == "python" else f"{action.get('runtime')}:latest"))
+                        raise RuntimeError(f"Inference service '{sname}' ({action['engine']}) has no healthy endpoint or installed local runtime")
+                    rec = {
+                        "kind": "inference",
+                        "engine": action["engine"],
+                        "model": action.get("model"),
+                        "endpoint": endpoint,
+                        "process_id": process_id,
+                        "status": "ACTIVE",
+                    }
+                    touched.append({"service": sname, "created": bool(process_id), "prev": prev, "rec": rec})
+                    if prev and prev.get("process_id") and prev["process_id"] != process_id:
+                        replaced.append((sname, prev))
+                else:  # app / worker
+                    target_image = _target_image(action)
                     target_port = int(action.get("port") or 8080)
-                    prev = prior_services.get(sname)
-                    if prev and prev.get("app_id") and prev.get("image") == target_image and int(prev.get("port") or 8080) == target_port:
-                        new_services[sname] = prev
+                    if prev and prev.get("app_id"):
+                        app_id = prev["app_id"]  # resume / update in place: never create a second app
+                        created = prev.get("apply_state") == "failed" and not prev.get("deployment_id")
                     else:
-                        if prev and prev.get("app_id"):
-                            app_id = prev["app_id"]
-                        else:
-                            app = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=target_port)
-                            app_id = app["app_id"]
-                        dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{manifest['name']}", target_image)
-                        if dep.get("status") != "ACTIVE":
-                            raise RuntimeError(f"Manifest {action['kind']} '{sname}' deployment failed: {dep.get('error') or dep.get('status')}")
-                        rec = {
-                            "kind": action["kind"],
-                            "app_id": app_id,
-                            "deployment_id": dep["deployment_id"],
-                            "image": target_image,
-                            "port": target_port,
-                            "status": dep["status"],
-                        }
-                        if action["kind"] == "worker":
-                            rec["runtime"] = action["runtime"]
-                            rec["cpu"] = action.get("cpu", 1)
-                        new_services[sname] = rec
-                        if not (prev and prev.get("app_id")):
-                            created_this_run.append(rec)
-        except Exception:
-            for rec in created_this_run:
+                        app = HostingPlatform.create_app(org_id, project_id, env_id, sname, port=target_port)
+                        app_id = app["app_id"]
+                        created = True
+                    inflight["app_id"] = app_id
+                    inflight["app_created"] = created
+                    _fence()
+                    dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{name}", target_image, fence_check=_fence)
+                    if dep.get("status") != "ACTIVE":
+                        raise RuntimeError(f"Manifest {action['kind']} '{sname}' deployment failed: {dep.get('error') or dep.get('build_logs') or dep.get('status')}")
+                    rec = {
+                        "kind": action["kind"],
+                        "app_id": app_id,
+                        "deployment_id": dep["deployment_id"],
+                        "image": target_image,
+                        "port": target_port,
+                        "status": dep["status"],
+                    }
+                    if action["kind"] == "worker":
+                        rec["runtime"] = action["runtime"]
+                        rec["cpu"] = action.get("cpu", 1)
+                    touched.append({"service": sname, "created": created, "prev": prev, "rec": rec})
+                rec["required"] = required
+                rec["apply_state"] = "applied"
+                new_services[sname] = rec
+            current = None
+        except ManifestFenceLost:
+            raise  # another holder owns the stack now: no compensation, no state commit
+        except Exception as exc:
+            error = str(exc)
+            failed_name = current
+            created_attempt = inflight.get("created")
+            if created_attempt is not None:
+                _fence()
                 try:
-                    _cleanup_removed_service(org_id, rec)
+                    _cleanup_removed_service(org_id, created_attempt, failed_attempt=True)
+                except ManifestFenceLost:
+                    raise
                 except Exception:
-                    log.warning("Could not clean up service created by a failed manifest apply", exc_info=True)
-            raise
+                    log.warning("Could not clean up the failed attempt of manifest component %s", failed_name, exc_info=True)
 
-        # Clean up services removed in the new manifest
-        for old_name, old_svc in prior_services.items():
-            if old_name not in new_services:
-                _cleanup_removed_service(org_id, old_svc)
-
-        now = time.time()
-        with db_transaction(immediate=True) as (tx_conn, tx_cur):
-            tx_cur.execute(
-                """
-                INSERT INTO manifest_deployments (org_id, name, project_id, env_id, spec_hash, policies_json, services_json, order_json, status, fencing_token, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
-                ON CONFLICT (org_id, name) DO UPDATE SET
-                    spec_hash = EXCLUDED.spec_hash,
-                    policies_json = EXCLUDED.policies_json,
-                    services_json = EXCLUDED.services_json,
-                    order_json = EXCLUDED.order_json,
-                    status = 'ACTIVE',
-                    fencing_token = EXCLUDED.fencing_token,
-                    updated_at = EXCLUDED.updated_at
-                WHERE manifest_deployments.fencing_token <= EXCLUDED.fencing_token
-                """,
-                (
-                    org_id,
-                    manifest["name"],
-                    project_id,
-                    env_id,
-                    spec_hash,
-                    json.dumps(manifest["policies"]),
-                    json.dumps(new_services),
-                    json.dumps(plan["order"]),
-                    fencing_token,
-                    now,
-                ),
-            )
-            if tx_cur.rowcount == 0:
-                raise RuntimeError(f"Stale manifest fencing token {fencing_token} rejected for '{manifest['name']}'")
-            if existing_row and prior_services:
-                tx_cur.execute(
-                    """
-                    INSERT INTO manifest_revisions (revision_id, org_id, name, spec_hash, services_json, order_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        f"mrev_{uuid.uuid4().hex[:12]}",
-                        org_id,
-                        manifest["name"],
-                        existing_row["spec_hash"],
-                        existing_row["services_json"],
-                        existing_row["order_json"],
-                        now,
-                    ),
+            touched_names = [t["service"] for t in touched]
+            report: Dict[str, Any] = {
+                "name": name,
+                "status": "FAILED",
+                "error": error,
+                "failed_component": failed_name,
+                "applied": touched_names,
+                "reused": [n for n in new_services if n not in touched_names],
+                "pending": [],
+                "rolled_back": False,
+                "retained_services": [],
+                "fencing_token": fencing_token,
+            }
+            if rollback_on_failure:
+                if inflight.get("app_created") and inflight.get("app_id"):
+                    # The failing app was created in this run and never became active: drop its record too.
+                    touched.append({"service": failed_name, "created": True, "prev": None,
+                                    "rec": {"kind": "app", "app_id": inflight["app_id"]}})
+                report["rollback"] = _rollback_after_failure(
+                    org_id, name, existing_row, prior_services, prior_complete, touched, project_id, env_id,
+                    manifest["policies"], fencing_token, _fence,
                 )
-        return {
+                report["rolled_back"] = True
+                report["status"] = report["rollback"]["status"]
+                report["retained_services"] = report["rollback"]["retained_services"]
+            else:
+                partial: Dict[str, Any] = dict(new_services)
+                reached = False
+                for action in plan["actions"]:
+                    sname = action["service"]
+                    if sname == failed_name:
+                        reached = True
+                        base = dict(prior_services.get(sname) or {})
+                        rec = {**base, "kind": action["kind"], "apply_state": "failed", "apply_error": error[:500], "desired": action}
+                        if action["kind"] == "managed_service":
+                            rec.setdefault("template", action["template"])
+                            if not base.get("service_id"):
+                                rec["status"] = "FAILED"
+                        elif action["kind"] in ("app", "worker") and inflight.get("app_id"):
+                            rec["app_id"] = inflight["app_id"]
+                        rec["required"] = action.get("required", True) is not False
+                        partial[sname] = rec
+                    elif reached:
+                        prev = prior_services.get(sname)
+                        if _reusable(prev, action, sname in force):
+                            partial[sname] = prev
+                        else:
+                            partial[sname] = {**(prev or {"kind": action["kind"]}), "apply_state": "pending", "desired": action,
+                                              "required": action.get("required", True) is not False}
+                            report["pending"].append(sname)
+                for old_name, old_svc in prior_services.items():
+                    if old_name not in partial:
+                        partial[old_name] = old_svc if old_svc.get("retained") else {**old_svc, "pending_removal": True}
+                if existing_row or new_services:
+                    push = existing_row if (existing_row and prior_complete and prior_services and not same_spec) else None
+                    _fence()
+                    _commit_state(org_id, name, project_id, env_id, spec_hash, manifest["policies"], partial, plan["order"],
+                                  "FAILED", fencing_token, push_revision=push)
+                    report["recorded"] = True
+                    report["hint"] = "Fix the cause and re-run `fereld deploy` to resume, or deploy with --rollback-on-failure"
+                else:
+                    report["recorded"] = False
+            raise ManifestApplyError(error, report) from exc
+
+        # 2. Remove services dropped from the manifest and instances superseded in this run (stateless only).
+        retained: Dict[str, Any] = {}
+        removed: List[str] = []
+        for old_name, old_svc in [(n, s) for n, s in prior_services.items() if n not in new_services] + replaced:
+            if old_svc.get("retained"):
+                res: Any = {"action": "retained"}
+            else:
+                _fence()
+                res = _cleanup_removed_service(org_id, old_svc)
+            if _was_retained(res):
+                key = _retained_key({**new_services, **retained}, old_name, old_svc)
+                retained[key] = {**{k: v for k, v in old_svc.items() if k != "pending_removal"}, "retained": True, "apply_state": "retained"}
+            else:
+                removed.append(old_name)
+
+        # 3. Status: components touched in this run were verified by the platform; re-check the reused ones live.
+        touched_names = {t["service"] for t in touched}
+        components = _inspect_services(org_id, {k: v for k, v in new_services.items() if k not in touched_names}, plan["order"])
+        for t in touched:
+            comp = _new_component(t["service"], new_services[t["service"]])
+            comp["running"] = comp["healthy"] = True
+            comp["notes"].append("verified healthy at apply time")
+            components.append(comp)
+        status = compute_stack_status(components, True)
+
+        final_services = {**new_services, **retained}
+        push = existing_row if (existing_row and prior_complete and prior_services and not same_spec) else None
+        _fence()
+        _commit_state(org_id, name, project_id, env_id, spec_hash, manifest["policies"], final_services, plan["order"],
+                      status, fencing_token, push_revision=push)
+        out: Dict[str, Any] = {
             "dry_run": False,
             "idempotent_noop": False,
-            "name": manifest["name"],
+            "name": name,
             "project_id": project_id,
             "env_id": env_id,
             "policies": manifest["policies"],
             "services": new_services,
+            "retained_services": retained,
+            "removed_services": removed,
+            "applied": [t["service"] for t in touched],
+            "resumed": bool(existing_row) and not prior_complete,
             "order": plan["order"],
             "spec_hash": spec_hash,
             "fencing_token": fencing_token,
-            "status": "ACTIVE",
+            "status": status,
+            "drift_summary": _summarize(components),
         }
+        if repair:
+            out["repair"] = {"repaired": sorted(force & touched_names), "manual_actions": manual_actions}
+        return out
     finally:
         HACoordinator.release_lease(lease_name, holder_id=holder)
+
+
+def _rollback_after_failure(
+    org_id: str,
+    name: str,
+    existing_row: Dict[str, Any],
+    prior_services: Dict[str, Any],
+    prior_complete: bool,
+    touched: List[Dict[str, Any]],
+    project_id: str,
+    env_id: str,
+    policies: Dict[str, Any],
+    fencing_token: int,
+    fence: Callable[[], None],
+) -> Dict[str, Any]:
+    """Compensates a failed run and returns the stack to its last healthy (fully applied) revision."""
+    import json
+
+    comp = _compensate_run(org_id, touched, fence)
+    services = {k: dict(v) for k, v in prior_services.items()}
+    for sname, dep_id in comp["restored_deployments"].items():
+        if sname in services:
+            services[sname]["deployment_id"] = dep_id
+    for sname, rec in comp["retained"]:
+        key = _retained_key(services, sname, rec)
+        services[key] = {**rec, "retained": True, "apply_state": "retained"}
+
+    result: Dict[str, Any] = {
+        "compensated": comp["compensated"],
+        "errors": comp["errors"],
+        "retained_services": [k for k, v in services.items() if v.get("retained")],
+    }
+    if existing_row and prior_complete:
+        fence()
+        _commit_state(org_id, name, project_id, env_id, existing_row["spec_hash"], json.loads(existing_row["policies_json"]),
+                      services, json.loads(existing_row["order_json"]), "ROLLED_BACK", fencing_token)
+        result.update({"status": "ROLLED_BACK", "restored_spec_hash": existing_row["spec_hash"]})
+        return result
+    rev = _latest_revision(org_id, name) if existing_row else {}
+    if rev:
+        restored, _retained = _restore_services(org_id, services, json.loads(rev["services_json"] or "{}"), fence)
+        fence()
+        _commit_state(org_id, name, project_id, env_id, rev["spec_hash"], json.loads(existing_row["policies_json"]),
+                      restored, json.loads(rev["order_json"]), "ROLLED_BACK", fencing_token, delete_revision_id=rev["revision_id"])
+        result.update({
+            "status": "ROLLED_BACK",
+            "restored_spec_hash": rev["spec_hash"],
+            "retained_services": [k for k, v in restored.items() if v.get("retained")],
+        })
+        return result
+    if existing_row:
+        fence()
+        _commit_state(org_id, name, project_id, env_id, existing_row["spec_hash"], json.loads(existing_row["policies_json"]),
+                      services, json.loads(existing_row["order_json"]), "FAILED", fencing_token)
+        result.update({"status": "FAILED", "note": "no healthy revision recorded; this run's changes were compensated"})
+        return result
+    if services:  # first apply: only retained data-bearing services remain; keep tracking them
+        fence()
+        _commit_state(org_id, name, project_id, env_id, "", policies, services, [], "ROLLED_BACK", fencing_token)
+    result.update({"status": "ROLLED_BACK", "note": "first apply rolled back; no previous revision exists"})
+    return result
 
 
 def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
     """Rolls back manifest services and state to the previous recorded manifest revision."""
     import json
-    import time
     import uuid
-    from .db_backend import db_transaction, get_db
     from .ha_coordinator import HACoordinator
-    from .hosting import HostingPlatform
 
     lease_name = f"manifest:{org_id}:{name}"
     holder = f"manifest-rb:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
@@ -389,62 +1333,32 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
     if not lease.get("is_leader"):
         raise RuntimeError(f"Manifest '{name}' is currently locked by another operation")
     fencing_token = int(lease["fencing_token"])
+    fence = _make_fence(lease_name, holder, fencing_token)
 
     try:
-        conn = get_db()
-        cur = conn.cursor()
-        try:
-            cur.execute("SELECT * FROM manifest_deployments WHERE org_id = ? AND name = ?", (org_id, name))
-            existing_row = dict(cur.fetchone() or {})
-            if not existing_row:
-                return None
-            cur.execute(
-                "SELECT * FROM manifest_revisions WHERE org_id = ? AND name = ? ORDER BY created_at DESC LIMIT 1",
-                (org_id, name),
-            )
-            rev_row = dict(cur.fetchone() or {})
-        finally:
-            cur.close()
-            conn.close()
-
+        existing_row = _load_deployment_row(org_id, name)
+        if not existing_row:
+            return None
+        rev_row = _latest_revision(org_id, name)
         if not rev_row:
             raise ValueError("No previous manifest revision available for rollback")
 
         current_services = json.loads(existing_row.get("services_json") or "{}")
         target_services = json.loads(rev_row.get("services_json") or "{}")
-        restored_services: Dict[str, Any] = {}
+        restored_services, retained = _restore_services(org_id, current_services, target_services, fence)
 
-        for sname, prev_svc in target_services.items():
-            if not HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0).get("is_leader"):
-                raise RuntimeError(f"Lost rollback lease for manifest '{name}'")
-            if prev_svc.get("kind") in ("app", "worker") and prev_svc.get("app_id") and prev_svc.get("deployment_id"):
-                rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"])
-                restored_services[sname] = {**prev_svc, "status": rb.get("status", "ACTIVE"), "deployment_id": rb.get("deployment_id", prev_svc["deployment_id"])}
-            else:
-                restored_services[sname] = prev_svc
-
-        for cur_name, cur_svc in current_services.items():
-            if cur_name not in target_services:
-                _cleanup_removed_service(org_id, cur_svc)
-
-        now = time.time()
-        with db_transaction(immediate=True) as (tx_conn, tx_cur):
-            tx_cur.execute(
-                """
-                UPDATE manifest_deployments
-                SET spec_hash = ?, services_json = ?, order_json = ?, status = 'ROLLED_BACK', fencing_token = ?, updated_at = ?
-                WHERE org_id = ? AND name = ? AND fencing_token <= ?
-                """,
-                (rev_row["spec_hash"], json.dumps(restored_services), rev_row["order_json"], fencing_token, now, org_id, name, fencing_token),
-            )
-            if tx_cur.rowcount == 0:
-                raise RuntimeError(f"Stale rollback fencing token {fencing_token} rejected for '{name}'")
-            tx_cur.execute("DELETE FROM manifest_revisions WHERE revision_id = ?", (rev_row["revision_id"],))
+        fence()
+        _commit_state(
+            org_id, name, existing_row["project_id"], existing_row["env_id"], rev_row["spec_hash"],
+            json.loads(existing_row.get("policies_json") or "{}"), restored_services, json.loads(rev_row["order_json"]),
+            "ROLLED_BACK", fencing_token, delete_revision_id=rev_row["revision_id"],
+        )
         return {
             "name": name,
             "project_id": existing_row["project_id"],
             "env_id": existing_row["env_id"],
-            "services": restored_services,
+            "services": {k: v for k, v in restored_services.items() if not v.get("retained")},
+            "retained_services": retained,
             "order": json.loads(rev_row["order_json"]),
             "spec_hash": rev_row["spec_hash"],
             "fencing_token": fencing_token,
