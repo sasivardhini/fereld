@@ -5,9 +5,14 @@ and inline secrets directly into remote containers.
 """
 
 import os
+import secrets
 import urllib.request
 import json
 import fereld
+
+# Demo-only placeholder values. Nothing here is a real credential: set FERELD_DEMO_SECRET_VALUE to
+# inject your own value, otherwise a random throwaway value is generated for this run.
+DEMO_SECRET_VALUE = os.getenv("FERELD_DEMO_SECRET_VALUE") or f"demo-placeholder-{secrets.token_hex(4)}"
 
 # 1. Register a named secret with the Control Plane
 def setup_secret_in_control_plane():
@@ -19,8 +24,8 @@ def setup_secret_in_control_plane():
     body = {
         "name": "production-credentials",
         "env_vars": {
-            "DATABASE_URL": "postgresql://admin:super_secret_password@db.cloud.com:5432/main",
-            "HF_API_KEY": "hf_abc123xyz789_token"
+            "DATABASE_URL": "postgresql://demo-user:demo-password@db.example.invalid:5432/demo",
+            "HF_API_KEY": "placeholder-not-a-real-token"
         }
     }
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
@@ -36,7 +41,7 @@ app = fereld.App(name="secrets-demo")
     image="python:3.10-slim",
     secrets=[
         fereld.Secret.from_name("production-credentials"),
-        fereld.Secret.from_dict({"DYNAMIC_API_KEY": "sk-modal-killer-999"})
+        fereld.Secret.from_dict({"DYNAMIC_API_KEY": DEMO_SECRET_VALUE})
     ]
 )
 def inspect_container_secrets():
@@ -49,7 +54,7 @@ def inspect_container_secrets():
     return {
         "database_url_masked": db_url[:15] + "..." + db_url[-10:],
         "hf_api_key_masked": hf_key[:6] + "..." + hf_key[-4:],
-        "dynamic_key": dyn_key,
+        "dynamic_key_masked": dyn_key[:5] + "..." + dyn_key[-2:],
         "is_authenticated": True
     }
 
