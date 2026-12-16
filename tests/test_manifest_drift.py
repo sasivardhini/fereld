@@ -542,6 +542,7 @@ class LiveDockerManifestDriftTests(IsolatedDatabaseTestCase):
                 subprocess.run(["docker", "rm", "-f", f"fereld-svc-{cache_sid}"], capture_output=True)
                 subprocess.run(["docker", "volume", "rm", "-f", f"fereld-svc-{cache_sid}-data"], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", tag, bad], capture_output=True)
+            subprocess.run(["docker", "network", "rm", M.stack_network_name(org, "live-drift")], capture_output=True)
 
 
 if __name__ == "__main__":

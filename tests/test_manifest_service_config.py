@@ -303,6 +303,7 @@ services:
                 for n in containers():
                     subprocess.run(["docker", "rm", "-f", n], capture_output=True)
             subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True)
+            subprocess.run(["docker", "network", "rm", M.stack_network_name(org, "live-cfg")], capture_output=True)
 
 
 if __name__ == "__main__":
