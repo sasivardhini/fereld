@@ -21,6 +21,7 @@ import time
 import unittest
 import urllib.request
 import uuid
+from urllib.parse import urlsplit
 from pathlib import Path
 from unittest.mock import patch
 
@@ -87,7 +88,8 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
         return code, buf.getvalue()
 
     def test_imported_compose_stack_deploys_and_runs(self):
-        from control_plane.routes.hosting import ManifestApplyReq, apply_manifest_route, manifest_drift_route
+        from control_plane.routes.hosting import (ManifestApplyReq, apply_manifest_route, managed_service_connection_route,
+                                                  manifest_drift_route, rollback_manifest_route)
         from control_plane.routes.secrets import SecretCreateRequest, create_or_update_secret
 
         run = uuid.uuid4().hex[:8]
@@ -96,6 +98,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
         org = Database.create_organization(f"compose-live-{run}")["org_id"]
         member = {"org_id": org, "role": "member"}
         uploads_volume = M.stack_volume_name(org, stack, "uploads")
+        network = M.stack_network_name(org, stack)
 
         def app_containers():
             names = []
@@ -118,15 +121,15 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 self.assertNotIn(value, preview)
             commands = re.findall(r"^\s*fereld secret set (\S+) (.+)$", preview, re.M)
             self.assertEqual([c[0] for c in commands], [f"{stack}-web"], preview)
+            # Connection URLs to the databases became references that deploy resolves to the managed URIs.
+            self.assertIn("DATABASE_URL: ${services.db.uri}", manifest_text)
+            self.assertIn("REDIS_URL: ${services.cache.uri}", manifest_text)
 
             # 2. Create those secrets through the real secrets route, filled in from the Compose .env.
-            real_values = {
-                "API_TOKEN": dotenv["API_TOKEN"],
-                "DATABASE_URL": f"postgres://shop:{dotenv['POSTGRES_PASSWORD']}@db:5432/shop",
-            }
+            real_values = {"API_TOKEN": dotenv["API_TOKEN"]}
             for secret_name, pairs in commands:
                 keys = [p.split("=", 1)[0] for p in pairs.split()]
-                self.assertEqual(sorted(keys), ["API_TOKEN", "DATABASE_URL"])
+                self.assertEqual(keys, ["API_TOKEN"])
                 asyncio.run(create_or_update_secret(
                     SecretCreateRequest(name=secret_name, env_vars={k: real_values[k] for k in keys}), auth=member))
 
@@ -149,7 +152,13 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 self.assertEqual(env["APP_MODE"], "production")
                 self.assertEqual(env["GREETING"], "hello from fereld")  # ${GREETING_NAME:-compose} from .env
                 self.assertEqual(env["API_TOKEN"], real_values["API_TOKEN"])
-                self.assertEqual(env["DATABASE_URL"], real_values["DATABASE_URL"])
+                pg_conn = asyncio.run(managed_service_connection_route(stack, "db", auth=member))
+                redis_conn = asyncio.run(managed_service_connection_route(stack, "cache", auth=member))
+                self.assertEqual(env["DATABASE_URL"], pg_conn["uri"])
+                self.assertEqual(env["REDIS_URL"], redis_conn["uri"])
+                self.assertTrue(pg_conn["uri"].startswith("postgresql://fereld:") and pg_conn["uri"].endswith("@db:5432/db"))
+                self.assertTrue(redis_conn["uri"].startswith("redis://default:") and redis_conn["uri"].endswith("@cache:6379/0"))
+                self.assertEqual(doc["NetworkSettings"]["Networks"][network]["Aliases"], ["web"])
                 self.assertEqual(doc["Config"]["WorkingDir"], "/srv")
                 self.assertEqual(doc["HostConfig"]["NanoCpus"], 500_000_000)
                 self.assertEqual(doc["HostConfig"]["Memory"], 128 * 1024 * 1024)  # Compose `128mb`
@@ -171,6 +180,24 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                                         "has_database_url": True, "hits": 1, "cwd": "/srv"})
                 self.assertEqual(_docker("exec", names[0], "cat", "/data/hits.txt").stdout, "hit\n")
 
+                # 5b. The app reaches Postgres and Redis over the stack network by their Compose service names.
+                _, deps = _http_json(host_port, "/deps")
+                self.assertEqual(deps["postgres"], {"visits": 1, "user": "fereld"}, deps)
+                self.assertEqual(deps["redis"], {"incr": 1}, deps)
+                self.assertFalse(any(str(ip).startswith("error") for ip in deps["resolved"].values()), deps)
+                _, deps = _http_json(host_port, "/deps")
+                self.assertEqual((deps["postgres"]["visits"], deps["redis"]["incr"]), (2, 2))
+
+                # 5c. The host-published URI works from the control-plane host; reads are audit-logged without the password.
+                import psycopg
+
+                with psycopg.connect(pg_conn["host_uri"], autocommit=True) as conn:
+                    self.assertEqual(conn.execute("select count(*) from visits").fetchone()[0], 2)
+                audits = _rows("SELECT action, resource_id, details_json FROM audit_logs WHERE org_id = ? AND action = ?",
+                               (org, "MANAGED_SERVICE_CONNECTION_READ"))
+                self.assertEqual(len(audits), 2)
+                self.assertNotIn(urlsplit(pg_conn["uri"]).password, json.dumps(audits))
+
                 # 6. Managed Postgres and Redis are running and answer with their generated credentials.
                 rows = {r["template_type"]: r for r in _rows(
                     "SELECT service_id, template_type, status, connection_uri_enc FROM managed_services WHERE org_id = ?", (org,))}
@@ -182,10 +209,11 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 redis_pwd = decrypt_secret_payload(rows["redis"]["connection_uri_enc"])["password"]
                 pong = _wait(lambda: _docker("exec", "-e", f"REDISCLI_AUTH={redis_pwd}", redis, "redis-cli", "ping").stdout.strip() == "PONG")
                 self.assertTrue(pong)
-                self.assertIn("NOAUTH", _docker("exec", redis, "redis-cli", "ping").stdout)  # password really required
-                for name in (pg, redis):
-                    vols = [m["Name"] for m in _inspect(name)["Mounts"] if m["Type"] == "volume"]
-                    self.assertEqual(vols, [f"{name}-data"])
+                self.assertIn("NOAUTH", _docker("exec", redis, "sh", "-c", "unset REDISCLI_AUTH; redis-cli ping").stdout)  # password required
+                for name, alias in ((pg, "db"), (redis, "cache")):
+                    svc_doc = _inspect(name)
+                    self.assertEqual([m["Name"] for m in svc_doc["Mounts"] if m["Type"] == "volume"], [f"{name}-data"])
+                    self.assertEqual(svc_doc["NetworkSettings"]["Networks"][network]["Aliases"], [alias])
 
                 # 7. Drift: the deployed stack matches the imported manifest.
                 rep = asyncio.run(manifest_drift_route(stack, auth=member))
@@ -193,7 +221,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 self.assertEqual({c["component"]: c["state"] for c in rep["components"]},
                                  {"cache": "in_sync", "db": "in_sync", "web": "in_sync"})
                 stored = json.dumps(_rows("SELECT services_json FROM manifest_deployments WHERE org_id = ?", (org,)))
-                for value in real_values.values():
+                for value in [*real_values.values(), urlsplit(pg_conn["uri"]).password, urlsplit(redis_conn["uri"]).password]:
                     self.assertNotIn(value, stored)
 
                 # 8. Re-applying the same imported manifest is a no-op that keeps the same containers.
@@ -201,6 +229,46 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 self.assertTrue(again["idempotent_noop"])
                 self.assertEqual(again["status"], "ACTIVE")
                 self.assertEqual(app_containers(), names)
+
+                # 9. A database detached from the stack network is reported by drift and re-attached by the next deploy.
+                _docker("network", "disconnect", network, pg, check=True)
+                rep = asyncio.run(manifest_drift_route(stack, auth=member))
+                db_comp = [c for c in rep["components"] if c["component"] == "db"][0]
+                self.assertIn("network", [d["field"] for d in db_comp["diffs"]])
+                self.assertEqual(rep["status"], "DEGRADED")
+                again = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=manifest_text), auth=member))
+                self.assertEqual(again["status"], "ACTIVE")
+                self.assertEqual(_inspect(pg)["NetworkSettings"]["Networks"][network]["Aliases"], ["db"])
+                self.assertEqual(_http_json(host_port, "/deps")[1]["postgres"]["visits"], 3)
+                pg_conn = asyncio.run(managed_service_connection_route(stack, "db", auth=member))
+                with psycopg.connect(pg_conn["host_uri"], autocommit=True) as conn:  # host publishing survived
+                    self.assertEqual(conn.execute("select count(*) from visits").fetchone()[0], 3)
+
+                # 10. A config change redeploys the app on the network; rolling back restores it, still connected.
+                changed = manifest_text.replace("APP_MODE: production", "APP_MODE: staging")
+                r2 = asyncio.run(apply_manifest_route(ManifestApplyReq(yaml_content=changed), auth=member))
+                self.assertEqual(r2["status"], "ACTIVE")
+                new_names = app_containers()
+                self.assertEqual(len(new_names), 1)
+                self.assertNotEqual(new_names, names)
+                port2 = int(_inspect(new_names[0])["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"])
+                self.assertEqual(_http_json(port2)[1]["mode"], "staging")
+                self.assertEqual(_http_json(port2, "/deps")[1]["redis"], {"incr": 4})
+                rb = asyncio.run(rollback_manifest_route(stack, confirm=True, auth=member))
+                self.assertEqual(rb["status"], "ROLLED_BACK", json.dumps(rb, indent=1))
+                rb_names = app_containers()
+                self.assertEqual(len(rb_names), 1)
+                rb_doc = _inspect(rb_names[0])
+                self.assertEqual(rb_doc["NetworkSettings"]["Networks"][network]["Aliases"], ["web"])
+                port3 = int(rb_doc["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"])
+                self.assertEqual(_http_json(port3)[1]["mode"], "production")
+                self.assertEqual(_http_json(port3, "/deps")[1]["postgres"]["visits"], 5)
+                self.assertEqual(asyncio.run(manifest_drift_route(stack, auth=member))["status"], "ACTIVE")
+
+                # 11. The stack network is only removed once nothing is attached to it.
+                from control_plane.hosting import HostingPlatform
+
+                self.assertFalse(HostingPlatform.remove_network_if_empty(network))
         finally:
             for name in app_containers():
                 _docker("rm", "-f", name)
@@ -210,6 +278,9 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 _docker("volume", "rm", "-f", f"fereld-svc-{sid}-data")
             _docker("volume", "rm", "-f", uploads_volume)
             _docker("rmi", "-f", image)
+            from control_plane.hosting import HostingPlatform
+
+            self.assertTrue(HostingPlatform.remove_network_if_empty(network))
 
     def test_every_mapped_database_template_starts_with_its_connection_uri(self):
         """Compose database images the importer maps to managed templates really start, and the
@@ -243,12 +314,31 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 uri = urlsplit(decrypt_secret_payload(row["connection_uri_enc"])["uri"])
                 argv = cached[row["template_type"]][1](uri, uri.path.lstrip("/"))
                 name = f"fereld-svc-{row['service_id']}"
-                out = _wait(lambda: (p := _docker("exec", name, *argv, timeout=30)).returncode == 0 and p.stdout.strip().splitlines()[-1], timeout=120)
+                # No retry loop: provisioning only reports RUNNING once a real login succeeded.
+                proc = _docker("exec", name, *argv, timeout=30)
+                out = proc.returncode == 0 and proc.stdout.strip().splitlines()[-1]
                 self.assertIn(out, ("1", "PONG"), f"{row['template_type']}: {_docker('logs', '--tail', '5', name).stderr}")
         finally:
             for row in _rows("SELECT service_id FROM managed_services WHERE org_id = ?", (org,)):
                 _docker("rm", "-f", f"fereld-svc-{row['service_id']}")
                 _docker("volume", "rm", "-f", f"fereld-svc-{row['service_id']}-data")
+            from control_plane.hosting import HostingPlatform
+
+            self.assertTrue(HostingPlatform.remove_network_if_empty(M.stack_network_name(org, f"compose-db-{run}")))
+
+    def test_image_that_cannot_be_pulled_fails_the_deploy_clearly(self):
+        org = Database.create_organization(f"compose-pull-{uuid.uuid4().hex[:8]}")["org_id"]
+        raw = "version: '1'\nname: pull-fail\nservices:\n  web:\n    image: localhost:1/fereld-missing:none\n"
+        try:
+            with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}):
+                with self.assertRaises(M.ManifestApplyError) as ctx:
+                    M.reconcile_manifest(org, M.parse_manifest(raw))
+            self.assertIn("is not available locally and could not be pulled", str(ctx.exception))
+            self.assertEqual(ctx.exception.report["failed_component"], "web")
+        finally:
+            for row in _rows("SELECT app_id FROM hosted_apps WHERE org_id = ?", (org,)):
+                for name in M._find_app_containers(row["app_id"]):
+                    _docker("rm", "-f", name)
 
 
 if __name__ == "__main__":
