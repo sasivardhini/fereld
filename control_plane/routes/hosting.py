@@ -376,3 +376,26 @@ async def rollback_manifest_route(name: str, confirm: bool = False, auth: dict =
     if not res:
         raise HTTPException(status_code=404, detail="Manifest deployment not found")
     return res
+
+
+@router.get("/manifests/{name}/services/{service}/connection")
+async def managed_service_connection_route(name: str, service: str, auth: dict = Depends(require_role("member"))):
+    """Connection URI of a stack's managed service: `uri` (host = service alias on the stack network, for app
+    containers) and `host_uri` (published on the control-plane host). Every read is audit-logged; the password is not."""
+    from starlette.concurrency import run_in_threadpool
+    from ..manifest import managed_service_connection
+    from ..security import AuditLog
+
+    if auth.get("is_agent"):
+        raise HTTPException(status_code=403, detail="Agent credentials cannot read managed service credentials")
+    org_id = auth.get("org_id", "default-org")
+    audit = {"org_id": org_id, "actor_id": auth.get("key_id") or auth.get("user_id") or "api",
+             "actor_role": auth.get("role", "member"), "action": "MANAGED_SERVICE_CONNECTION_READ",
+             "resource_type": "managed_service", "details": {"stack": name, "service": service}}
+    try:
+        res = await run_in_threadpool(managed_service_connection, org_id, name, service)
+    except LookupError as exc:
+        await run_in_threadpool(lambda: AuditLog.record(**audit, resource_id=f"{name}/{service}", status="NOT_FOUND"))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await run_in_threadpool(lambda: AuditLog.record(**audit, resource_id=res["service_id"], status="ALLOWED"))
+    return res
