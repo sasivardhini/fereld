@@ -1,0 +1,53 @@
+# Realistic small stack for tests/test_compose_import_live.py: web app + Postgres + Redis.
+name: shop
+services:
+  web:
+    build: ./app
+    image: ${WEB_IMAGE:-fereld-compose-live-web:local}
+    ports:
+      - "8000:8080"
+    environment:
+      APP_MODE: production
+      GREETING: "hello from ${GREETING_NAME:-compose}"
+      API_TOKEN: ${API_TOKEN}
+      DATABASE_URL: postgres://shop:${POSTGRES_PASSWORD}@db:5432/shop
+      REDIS_HOST: cache
+    volumes:
+      - uploads:/data
+    working_dir: /srv
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+      start_period: 1s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128mb
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    restart: unless-stopped
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: shop
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop"]
+      interval: 5s
+  cache:
+    image: redis:7-alpine
+    volumes:
+      - redisdata:/data
+volumes:
+  uploads: {}
+  pgdata: {}
+  redisdata: {}
