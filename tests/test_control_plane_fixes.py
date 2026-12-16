@@ -331,5 +331,48 @@ class WebEndpointTimeoutTests(_WebEndpointTestBase):
         self.assertEqual(self.state.tasks[task_id].status, "COMPLETED")
         self.assertEqual(self.worker.active_tasks, 0)
 
+class RestartRecoveryOfWebRequestsTests(IsolatedDatabaseTestCase):
+    def _task(self, task_id, mode, status="RUNNING"):
+        from control_plane.state import TaskRecord
+
+        return TaskRecord(
+            task_id=task_id, app_name="app", function_name="fn", image="python:3.10-slim",
+            payload_b64="opaque", status=status, worker_id="old-worker", lease_owner="old-worker",
+            fencing_token=1, invocation={"mode": mode}, gpu="A100",
+        )
+
+    def test_in_flight_web_requests_fail_and_free_gpus_instead_of_rerunning(self):
+        from control_plane.database import Database
+        from control_plane.state import SystemState
+
+        GPUInventoryManager.register_worker_gpus("old-worker", [
+            {"uuid": f"GPU-{i}", "name": "NVIDIA A100", "vram_total_mb": 40000} for i in range(4)
+        ])
+        for i, (tid, mode, status) in enumerate([
+            ("web-1", "web", "RUNNING"),
+            ("asgi-1", "asgi_http", "RUNNING"),
+            ("web-requeued", "web", "QUEUED"),
+            ("batch-1", None, "RUNNING"),
+        ]):
+            Database.save_task(self._task(tid, mode, status).model_dump())
+            GPUInventoryManager.reserve_worker_gpus("old-worker", tid, "A100")
+
+        result = Database.prepare_startup_recovery()
+        restored = SystemState()
+
+        for tid in ("web-1", "asgi-1", "web-requeued"):
+            self.assertEqual(restored.tasks[tid].status, "FAILED", tid)
+            self.assertIn("in flight", restored.tasks[tid].error)
+            self.assertNotIn(tid, restored.pending_queue)
+        # Ordinary tasks keep their bounded recovery.
+        self.assertEqual(restored.tasks["batch-1"].status, "QUEUED")
+        self.assertEqual(result["failed"], 3)
+
+        owners = {d["device_uuid"]: d["allocated_task_id"] for d in GPUInventoryManager.list_devices("old-worker")}
+        self.assertNotIn("web-1", owners.values())
+        self.assertNotIn("asgi-1", owners.values())
+        self.assertNotIn("web-requeued", owners.values())
+
+
 if __name__ == "__main__":
     unittest.main()

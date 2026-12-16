@@ -13,6 +13,9 @@ from .security import decrypt_secret_payload, encrypt_secret_payload
 
 log = logging.getLogger("fereld.database")
 
+# Invocation modes of synchronous web requests: their caller cannot outlive a control-plane restart.
+WEB_REQUEST_INVOCATION_MODES = ("web", "asgi_http", "asgi_ws")
+
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -369,6 +372,20 @@ class Database:
                 if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
                     skipped_active_leases += 1
                     continue
+
+            if (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES:
+                # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
+                cursor.execute(
+                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                    "completed_at = ?, error = ? WHERE task_id = ?",
+                    (now, "Control plane restarted while this web request was in flight", t["task_id"]),
+                )
+                cursor.execute(
+                    "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
+                    (now, t["task_id"]),
+                )
+                failed += 1
+                continue
 
             has_payload = bool(t.get("payload_b64"))
             if not has_payload:
