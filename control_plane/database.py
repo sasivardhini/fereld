@@ -829,15 +829,26 @@ class Database:
         }
 
     @staticmethod
-    def update_cron_run(job_key: str, last_run: float, next_run: float):
+    def update_cron_run(job_key: str, last_run: float, next_run: float, expected_next_run: Optional[float] = None) -> bool:
+        """Records a cron run. With expected_next_run it is a compare-and-set claim: only the
+        caller that still sees the due time it read wins, so a stale scheduler leader (or a
+        second control plane) cannot fire the same scheduled run twice."""
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("""
-        UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
-        WHERE job_key = ?
-        """, (last_run, next_run, job_key))
+        if expected_next_run is None:
+            cursor.execute("""
+            UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
+            WHERE job_key = ?
+            """, (last_run, next_run, job_key))
+        else:
+            cursor.execute("""
+            UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
+            WHERE job_key = ? AND next_run_at = ?
+            """, (last_run, next_run, job_key, expected_next_run))
+        claimed = cursor.rowcount > 0
         conn.commit()
         conn.close()
+        return claimed
 
     @staticmethod
     def delete_cron_job(job_key: str) -> bool:
