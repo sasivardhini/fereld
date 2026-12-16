@@ -28,5 +28,42 @@ class GpuAnyMatchesEveryModelTests(IsolatedDatabaseTestCase):
         self.assertEqual(GPUInventoryManager.reserve_worker_gpus("w-any", "t-any", "any"), ["GPU-1"])
 
 
+class AsgiSetupFailureSurfacesTests(unittest.TestCase):
+    def _runner_namespace(self):
+        from agent.worker import RUNNER_SCRIPT
+
+        ns = {"__name__": "fereld_runner_under_test"}
+        exec(compile(RUNNER_SCRIPT, "<runner>", "exec"), ns)
+        return ns
+
+    def test_failing_asgi_setup_raises_its_own_error(self):
+        import asyncio
+
+        ns = self._runner_namespace()
+
+        def make_app():
+            raise RuntimeError("model weights missing")
+
+        with self.assertRaisesRegex(RuntimeError, "model weights missing"):
+            ns["_resolve_asgi_app"](make_app)
+        with self.assertRaisesRegex(RuntimeError, "model weights missing"):
+            asyncio.run(ns["run_asgi_request"](make_app, {"method": "GET", "path": "/"}))
+
+    def test_working_asgi_factory_still_resolves(self):
+        import asyncio
+
+        ns = self._runner_namespace()
+
+        def make_app():
+            async def app(scope, receive, send):
+                await send({"type": "http.response.start", "status": 201, "headers": []})
+                await send({"type": "http.response.body", "body": b"ok"})
+            return app
+
+        out = asyncio.run(ns["run_asgi_request"](make_app, {"method": "GET", "path": "/"}))
+        self.assertEqual(out["status_code"], 201)
+        self.assertEqual(out["body"], b"ok")
+
+
 if __name__ == "__main__":
     unittest.main()
