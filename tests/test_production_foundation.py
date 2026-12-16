@@ -30,14 +30,16 @@ class ProductionFoundationTests(unittest.TestCase):
             topup.assert_not_called()
 
     def test_election_requires_root(self):
-        with patch.object(cluster_ha.Database, "elect_ha_leader") as elect:
+        with patch.object(cluster_ha.HACoordinator, "request_lease_transfer") as elect:
             with self.assertRaises(HTTPException) as ctx:
                 asyncio.run(cluster_ha.elect_leader(cluster_ha.ElectLeaderRequest(node_id="node"), {"role": "admin"}))
             self.assertEqual(ctx.exception.status_code, 403)
             elect.assert_not_called()
 
     def test_ha_reports_actual_backend(self):
-        with patch.object(cluster_ha.Database, "list_ha_nodes", return_value=[]):
+        with patch.object(cluster_ha.Database, "list_ha_nodes", return_value=[]), \
+             patch.object(cluster_ha.HACoordinator, "get_lease_status", return_value=None), \
+             patch.object(cluster_ha.HACoordinator, "get_pending_transfer", return_value=None):
             result = asyncio.run(cluster_ha.get_ha_status({}))
         self.assertEqual(result["backend"], "sqlite")
         self.assertFalse(result["automatic_failover"])

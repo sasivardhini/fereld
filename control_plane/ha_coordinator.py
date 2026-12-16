@@ -60,6 +60,29 @@ class HACoordinator:
         expires_at = ts + ttl_seconds
 
         with db_transaction(immediate=True) as (conn, cur):
+            transfer_to = HACoordinator._active_transfer_target(cur, lease_name, ts)
+            if transfer_to and transfer_to != nid:
+                # A leadership transfer to another node is pending: the current holder steps down
+                # here (between scheduler iterations, never mid-iteration) and no other node may take
+                # the lease. The row and fencing token are kept, so the target's token is strictly higher.
+                cur.execute(
+                    "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? AND holder_id = ?",
+                    (lease_name, nid),
+                )
+                stepped_down = cur.rowcount > 0
+                cur.execute("SELECT * FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
+                row = cur.fetchone()
+                row = dict(row) if row else {"holder_id": "", "fencing_token": 0, "acquired_at": 0.0, "expires_at": 0.0}
+                return {
+                    "lease_name": lease_name,
+                    "is_leader": False,
+                    "holder_id": row["holder_id"],
+                    "fencing_token": int(row["fencing_token"]),
+                    "acquired_at": float(row["acquired_at"]),
+                    "expires_at": float(row["expires_at"]),
+                    "transfer_pending_to": transfer_to,
+                    "stepped_down": stepped_down,
+                }
             cur.execute(
                 """
                 INSERT INTO scheduler_leases (lease_name, holder_id, fencing_token, acquired_at, expires_at)
@@ -82,14 +105,106 @@ class HACoordinator:
             )
             cur.execute("SELECT * FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
             row = dict(cur.fetchone())
+            is_leader = row["holder_id"] == nid and float(row["expires_at"]) >= ts
+            if transfer_to == nid and is_leader:
+                # The transfer target now holds the lease: the request is fulfilled.
+                cur.execute("DELETE FROM scheduler_leases WHERE lease_name = ?", (HACoordinator.transfer_lease_name(lease_name),))
             return {
                 "lease_name": lease_name,
-                "is_leader": row["holder_id"] == nid and float(row["expires_at"]) >= ts,
+                "is_leader": is_leader,
                 "holder_id": row["holder_id"],
                 "fencing_token": int(row["fencing_token"]),
                 "acquired_at": float(row["acquired_at"]),
                 "expires_at": float(row["expires_at"]),
             }
+
+    # ---------------- Leadership transfer ----------------
+    # A transfer request is stored as a companion row `<lease_name>:transfer` in `scheduler_leases`
+    # whose holder_id is the target node and whose expires_at is the request deadline. It never grants
+    # leadership by itself: the target still has to win the normal atomic lease upsert, so there is at
+    # most one holder at any instant and the fencing token still increases on every change of holder.
+
+    @staticmethod
+    def transfer_lease_name(lease_name: str) -> str:
+        return f"{lease_name}:transfer"
+
+    @staticmethod
+    def _active_transfer_target(cur, lease_name: str, ts: float) -> Optional[str]:
+        cur.execute(
+            "SELECT holder_id, expires_at FROM scheduler_leases WHERE lease_name = ?",
+            (HACoordinator.transfer_lease_name(lease_name),),
+        )
+        row = cur.fetchone()
+        if not row or not row["holder_id"] or float(row["expires_at"]) < ts:
+            return None
+        return row["holder_id"]
+
+    @staticmethod
+    def request_lease_transfer(
+        target_id: str,
+        lease_name: str = "scheduler_leader",
+        timeout_seconds: float = 30.0,
+        now: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """
+        Asks the current holder of `lease_name` to step down in favour of `target_id`.
+
+        Until the request expires (`timeout_seconds`), the holder releases the lease on its next renewal
+        and only `target_id` may acquire it. Returns the lease state at request time.
+        """
+        if not target_id:
+            raise ValueError("target_id is required")
+        ts = now if now is not None else time.time()
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT * FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
+            row = cur.fetchone()
+            current = dict(row) if row else None
+            if current and current["holder_id"] == target_id and float(current["expires_at"]) >= ts:
+                cur.execute("DELETE FROM scheduler_leases WHERE lease_name = ?", (HACoordinator.transfer_lease_name(lease_name),))
+                return {"requested": False, "already_leader": True, "lease": current}
+            cur.execute(
+                """
+                INSERT INTO scheduler_leases (lease_name, holder_id, fencing_token, acquired_at, expires_at)
+                VALUES (?, ?, 1, ?, ?)
+                ON CONFLICT (lease_name) DO UPDATE SET
+                    holder_id = EXCLUDED.holder_id,
+                    acquired_at = EXCLUDED.acquired_at,
+                    expires_at = EXCLUDED.expires_at
+                """,
+                (HACoordinator.transfer_lease_name(lease_name), target_id, ts, ts + timeout_seconds),
+            )
+            return {"requested": True, "already_leader": False, "lease": current}
+
+    @staticmethod
+    def cancel_lease_transfer(lease_name: str = "scheduler_leader", target_id: Optional[str] = None) -> bool:
+        """Withdraws a pending transfer (optionally only if it still targets `target_id`)."""
+        with db_transaction(immediate=True) as (conn, cur):
+            if target_id is None:
+                cur.execute("DELETE FROM scheduler_leases WHERE lease_name = ?", (HACoordinator.transfer_lease_name(lease_name),))
+            else:
+                cur.execute(
+                    "DELETE FROM scheduler_leases WHERE lease_name = ? AND holder_id = ?",
+                    (HACoordinator.transfer_lease_name(lease_name), target_id),
+                )
+            return cur.rowcount > 0
+
+    @staticmethod
+    def get_pending_transfer(lease_name: str = "scheduler_leader", now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        ts = now if now is not None else time.time()
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                "SELECT holder_id, acquired_at, expires_at FROM scheduler_leases WHERE lease_name = ?",
+                (HACoordinator.transfer_lease_name(lease_name),),
+            )
+            row = cur.fetchone()
+            if not row or not row["holder_id"] or float(row["expires_at"]) < ts:
+                return None
+            return {"target_id": row["holder_id"], "requested_at": float(row["acquired_at"]), "deadline": float(row["expires_at"])}
+        finally:
+            cur.close()
+            conn.close()
 
     @staticmethod
     def release_lease(lease_name: str = "scheduler_leader", holder_id: Optional[str] = None) -> bool:

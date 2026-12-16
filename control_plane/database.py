@@ -1374,7 +1374,10 @@ class Database:
             """, (sha256, org_id)).fetchone()
             return dict(row) if row else None
 
-    # ---------------- HA Cluster Replication Methods ----------------
+    # ---------------- HA Cluster Membership Methods ----------------
+    # `ha_cluster_nodes` is a membership registry only (who is alive and where it can be reached).
+    # Leadership is decided solely by the `scheduler_leader` lease in `scheduler_leases`
+    # (see HACoordinator); the `role` reported for each node is derived from that lease.
     @staticmethod
     def register_ha_node(node_id: str, host: str, port: int, role: str = "FOLLOWER"):
         conn = get_db()
@@ -1401,7 +1404,16 @@ class Database:
         conn.close()
 
     @staticmethod
+    def deactivate_ha_node(node_id: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE ha_cluster_nodes SET is_active = 0, role = 'FOLLOWER' WHERE node_id = ?", (node_id,))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
     def expire_stale_ha_nodes(ttl_seconds: float = 15.0) -> dict:
+        """Marks nodes without a heartbeat in `ttl_seconds` inactive. Never changes leadership."""
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
@@ -1410,41 +1422,34 @@ class Database:
             (now, ttl_seconds),
         )
         expired_count = cursor.rowcount
-        # If no active LEADER remains, automatically fail over to the healthiest active FOLLOWER
-        cursor.execute("SELECT node_id FROM ha_cluster_nodes WHERE role = 'LEADER' AND is_active = 1 LIMIT 1")
-        active_leader = cursor.fetchone()
-        promoted_leader = None
-        if not active_leader:
-            cursor.execute(
-                "SELECT node_id FROM ha_cluster_nodes WHERE is_active = 1 ORDER BY last_heartbeat DESC LIMIT 1"
-            )
-            candidate = cursor.fetchone()
-            if candidate:
-                promoted_leader = candidate["node_id"]
-                cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
-                cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER' WHERE node_id = ?", (promoted_leader,))
         conn.commit()
         conn.close()
-        return {"expired_count": expired_count, "promoted_leader": promoted_leader}
+        return {"expired_count": expired_count}
 
     @staticmethod
-    def list_ha_nodes(ttl_seconds: float = 15.0):
+    def list_ha_nodes(ttl_seconds: float = 15.0, lease_name: str = "scheduler_leader"):
+        """Lists registered nodes; `role` is LEADER only for the node holding an unexpired lease."""
         Database.expire_stale_ha_nodes(ttl_seconds=ttl_seconds)
+        now = time.time()
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY role ASC, last_heartbeat DESC")
+        cursor.execute("SELECT holder_id, expires_at FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
+        lease = cursor.fetchone()
+        holder = lease["holder_id"] if lease and lease["holder_id"] and float(lease["expires_at"]) >= now else None
+        cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY last_heartbeat DESC")
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
+        for r in rows:
+            r["role"] = "LEADER" if holder and r["node_id"] == holder else "FOLLOWER"
+        rows.sort(key=lambda r: 0 if r["role"] == "LEADER" else 1)
         return rows
 
     @staticmethod
-    def elect_ha_leader(node_id: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
-        cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER', last_heartbeat = ?, is_active = 1 WHERE node_id = ?", (time.time(), node_id))
-        conn.commit()
-        conn.close()
+    def get_ha_node(node_id: str, ttl_seconds: float = 15.0):
+        for n in Database.list_ha_nodes(ttl_seconds=ttl_seconds):
+            if n["node_id"] == node_id:
+                return n
+        return None
 
     # ---------------- Billing & Micro-Metering Methods ----------------
     @staticmethod
