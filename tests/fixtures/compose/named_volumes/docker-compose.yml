@@ -1,0 +1,37 @@
+services:
+  app:
+    image: registry.example.com/team/app:2.0
+    ports: ["3000:3000"]
+    volumes:
+      - uploads:/app/uploads
+      - type: volume
+        source: cache
+        target: /app/.cache
+      - /tmp
+    depends_on: [mysql, mongo, legacy_pg, maria]
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql-fixture-root-2201
+      MYSQL_DATABASE: shop
+    volumes: [mysqldata:/var/lib/mysql]
+  mongo:
+    image: mongo:8.0
+    volumes: [mongodata:/data/db]
+  maria:
+    image: docker.io/library/mariadb:11.4
+    volumes: [mariadata:/var/lib/mysql]
+  legacy_pg:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: legacy-pg-fixture-5530
+    volumes:
+      - legacypg:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+volumes:
+  uploads:
+  cache:
+  mysqldata:
+  mongodata:
+  mariadata:
+  legacypg:

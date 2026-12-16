@@ -1,0 +1,16 @@
+services:
+  agent:
+    image: datadog/agent:7
+    privileged: true
+    network_mode: host
+    pid: host
+  child:
+    extends:
+      file: base.yml
+      service: web
+  proxy:
+    image: nginx:1.27
+    configs: [nginx_conf]
+configs:
+  nginx_conf:
+    file: ./nginx.conf

@@ -316,7 +316,10 @@ class CronScheduler:
             except Exception:
                 next_run = now + 60
 
-        Database.update_cron_run(job_key, last_run=now, next_run=next_run)
+        if not Database.update_cron_run(job_key, last_run=now, next_run=next_run,
+                                        expected_next_run=job.get("next_run_at")):
+            log.info("Cron job %s run already claimed by another scheduler; skipping", job_key)
+            return
 
         # 2. Dispatch task to worker
         task_id = str(uuid.uuid4())

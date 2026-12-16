@@ -302,11 +302,17 @@ async def get_gateway_config(domain: str, upstream: str = "127.0.0.1:8080", auth
 class ManifestApplyReq(BaseModel):
     yaml_content: str
     dry_run: bool = False
+    repair: bool = False
+    rollback_on_failure: bool = False
+
+
+class ManifestDriftReq(BaseModel):
+    yaml_content: str
 
 
 @router.post("/manifests/apply")
 async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(require_role("member", allow_agent=True))):
-    from ..manifest import parse_manifest, plan_manifest, reconcile_manifest
+    from ..manifest import ManifestApplyError, parse_manifest, plan_manifest, reconcile_manifest
 
     try:
         parsed = parse_manifest(req.yaml_content)
@@ -314,11 +320,45 @@ async def apply_manifest_route(req: ManifestApplyReq, auth: dict = Depends(requi
             return {"dry_run": True, "plan": plan_manifest(parsed)}
         if auth.get("is_agent"):
             raise HTTPException(status_code=403, detail="Agent credentials may only plan manifests")
-        return reconcile_manifest(auth.get("org_id", "default-org"), parsed)
+        return reconcile_manifest(
+            auth.get("org_id", "default-org"),
+            parsed,
+            repair=req.repair,
+            rollback_on_failure=req.rollback_on_failure,
+        )
     except NotImplementedError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ManifestApplyError as exc:
+        # Partial failure: the report says what was applied, what failed, what is pending or was rolled back.
+        raise HTTPException(status_code=409, detail={"error": str(exc), "report": exc.report}) from exc
+
+
+@router.get("/manifests/{name}/drift")
+async def manifest_drift_route(name: str, auth: dict = Depends(require_role("read_only", allow_agent=True))):
+    from starlette.concurrency import run_in_threadpool
+    from ..manifest import manifest_drift
+
+    res = await run_in_threadpool(manifest_drift, auth.get("org_id", "default-org"), name)
+    if not res:
+        raise HTTPException(status_code=404, detail="Manifest deployment not found")
+    return res
+
+
+@router.post("/manifests/drift")
+async def manifest_drift_from_yaml_route(req: ManifestDriftReq, auth: dict = Depends(require_role("read_only", allow_agent=True))):
+    from starlette.concurrency import run_in_threadpool
+    from ..manifest import manifest_drift, parse_manifest
+
+    try:
+        parsed = parse_manifest(req.yaml_content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    res = await run_in_threadpool(manifest_drift, auth.get("org_id", "default-org"), parsed["name"], parsed)
+    if not res:
+        raise HTTPException(status_code=404, detail=f"Manifest '{parsed['name']}' has not been deployed")
+    return res
 
 
 @router.post("/manifests/{name}/rollback")

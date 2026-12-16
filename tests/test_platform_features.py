@@ -346,7 +346,9 @@ class TestPlatformFeatures(unittest.TestCase):
         status, _ = asyncio.run(_asgi_request(app, "GET", "/v1/cluster/ha/status"))
         self.assertEqual(status, 401)
 
-        # Register stale leader + fresh follower -> status auto-promotes fresh follower
+        # Leadership comes from the scheduler lease, never from registry labels: a stale node is marked
+        # inactive and a fresh follower is not "promoted" unless it actually holds the lease.
+        from control_plane.ha_coordinator import HACoordinator
         Database.register_ha_node("cp-old-leader", "127.0.0.1", 8080, role="LEADER")
         Database.register_ha_node("cp-healthy-follower", "127.0.0.1", 8081, role="FOLLOWER")
         conn = __import__("control_plane.database", fromlist=["get_db"]).get_db()
@@ -357,7 +359,14 @@ class TestPlatformFeatures(unittest.TestCase):
         status, ha_raw = asyncio.run(_asgi_request(app, "GET", "/v1/cluster/ha/status", headers=headers))
         self.assertEqual(status, 200)
         ha_data = json.loads(ha_raw.decode("utf-8"))
-        self.assertEqual(ha_data["leader"]["node_id"], "cp-healthy-follower")
+        by_id = {n["node_id"]: n for n in ha_data["nodes"]}
+        self.assertEqual(by_id["cp-old-leader"]["is_active"], 0)
+        self.assertEqual(by_id["cp-old-leader"]["role"], "FOLLOWER")
+        lease = HACoordinator.get_lease_status("scheduler_leader")
+        holder = lease["holder_id"] if lease and lease["is_active"] and lease["holder_id"] else None
+        if holder != "cp-healthy-follower":
+            self.assertEqual(by_id["cp-healthy-follower"]["role"], "FOLLOWER")
+        self.assertEqual((ha_data["leader"] or {}).get("node_id"), holder)
 
     def test_debug_context_and_artifacts_security(self):
         from control_plane.main import app

@@ -81,8 +81,12 @@ class GpuDirectDispatchTests(IsolatedDatabaseTestCase):
         job = {
             "job_key": "app.nightly", "app_name": "app", "function_name": "nightly",
             "schedule_type": "PERIOD", "schedule_expr": "3600", "image": "python:3.10-slim",
-            "gpu": True, "payload_b64": "eA==", "org_id": "org-1",
+            "gpu": True, "payload_b64": "eA==", "org_id": "org-1", "next_run_at": 1.0,
         }
+        # Cron runs are claimed against the stored job, so dispatch a job loaded from the database.
+        from control_plane.database import Database
+        Database.save_cron_job(job)
+        job = Database.load_cron_jobs(org_id="org-1")[0]
         asyncio.run(scheduler._trigger_job(job))
         self.assertEqual(len(sent), 1)
         msg = sent[0]

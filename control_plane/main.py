@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
         )
     scheduler.start()
     autoscaler.start()
+    cluster_ha.start_membership()
     dev_note = ""
     if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
         dev_note = f"\n  local dev credentials: {DEV_SECRETS_FILE}"
@@ -44,6 +45,7 @@ async def lifespan(app: FastAPI):
     finally:
         from .ha_coordinator import HACoordinator
         HACoordinator.set_draining(True)
+        await cluster_ha.stop_membership()
         autoscaler.stop()
         await scheduler.drain(timeout=10.0)
 

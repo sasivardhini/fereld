@@ -14,8 +14,9 @@ import websockets
 from .config import config
 from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
+from .compose_import import add_import_parser, run_import
 
-def api_request(path: str, method: str = "GET", data: dict = None):
+def api_request(path: str, method: str = "GET", data: dict = None, timeout: float = None):
     if not config.api_key:
         print(
             "\033[31m[Auth Error]\033[0m Missing Fereld API key. "
@@ -32,7 +33,10 @@ def api_request(path: str, method: str = "GET", data: dict = None):
     body = json.dumps(data).encode("utf-8") if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
+        # Deploys wait for builds and health checks server-side; FERELD_CLI_TIMEOUT overrides.
+        if timeout is None:
+            timeout = float(os.getenv("FERELD_CLI_TIMEOUT", "600" if method != "GET" else "30"))
+        with urllib.request.urlopen(req, timeout=timeout) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
@@ -50,6 +54,49 @@ def api_request(path: str, method: str = "GET", data: dict = None):
             "Verify the control plane is running and FERELD_CONTROL_PLANE_URL is correct."
         )
         sys.exit(1)
+
+def format_drift_report(report: dict) -> str:
+    """Human-readable rendering of a manifest drift report (one line per component, diffs indented)."""
+    colors = {"in_sync": "32", "drifted": "33", "unhealthy": "33", "missing": "31", "pending": "31", "failed": "31", "unknown": "90"}
+    status = report.get("status", "UNKNOWN")
+    status_color = "32" if status == "ACTIVE" else ("33" if status in ("DEGRADED", "UNKNOWN") else "31")
+    lines = [f"\033[1mStack {report.get('name')}\033[0m: \033[{status_color}m{status}\033[0m (recorded: {report.get('recorded_status')})"]
+    if report.get("spec_changed"):
+        lines.append("  ! local fereld.yaml differs from the last applied revision (run `fereld deploy` to apply it)")
+    if not report.get("apply_complete", True):
+        lines.append("  ! last apply did not complete; re-run `fereld deploy` to resume")
+    for comp in list(report.get("components", [])) + list(report.get("retained_services", [])):
+        state = comp.get("state", "unknown")
+        tags = []
+        if comp.get("retained"):
+            tags.append("retained, not in manifest")
+        if comp.get("data_bearing"):
+            tags.append("data-bearing")
+        if not comp.get("required", True):
+            tags.append("optional")
+        tag = f" [{', '.join(tags)}]" if tags else ""
+        lines.append(f"  \033[{colors.get(state, '0')}m{state:<10}\033[0m {comp.get('component')} ({comp.get('kind')}){tag}")
+        for diff in comp.get("diffs", []):
+            fix = "" if diff.get("repairable", True) and not comp.get("data_bearing") else " (manual)"
+            lines.append(f"      - {diff.get('field')}: expected {diff.get('expected')!r}, actual {diff.get('actual')!r}{fix}")
+        for warning in comp.get("warnings", []):
+            lines.append(f"      ! {warning}")
+        for note in comp.get("notes", []):
+            lines.append(f"      · {note}")
+    if report.get("manual_action_required"):
+        lines.append(f"  Manual action required: {', '.join(report['manual_action_required'])}")
+    return "\n".join(lines)
+
+
+def manifest_drift_command(target: str, as_json: bool = False) -> int:
+    if str(target).endswith((".yaml", ".yml")) and os.path.isfile(target):
+        with open(target, "r", encoding="utf-8") as fh:
+            report = api_request("/v1/hosting/manifests/drift", method="POST", data={"yaml_content": fh.read()})
+    else:
+        report = api_request(f"/v1/hosting/manifests/{urllib.parse.quote(str(target), safe='')}/drift")
+    print(json.dumps(report, indent=2) if as_json else format_drift_report(report))
+    return 0 if report.get("status") == "ACTIVE" and not report.get("spec_changed") else 1
+
 
 async def run_interactive_shell(image: str, gpu: str):
     ws_url = f"{config.ws_url}/ws/shell?" + urllib.parse.urlencode({"image": image, "gpu": gpu})
@@ -866,6 +913,12 @@ def main():
     deploy_parser = subparsers.add_parser("deploy", help="Deploy a Fereld app script or fereld.yaml manifest")
     deploy_parser.add_argument("script", help="Path to Python script or fereld.yaml manifest")
     deploy_parser.add_argument("--dry-run", action="store_true", help="Plan manifest deployment without applying")
+    deploy_parser.add_argument("--repair", action="store_true", help="Manifest: redeploy drifted stateless components (data-bearing ones are only reported)")
+    deploy_parser.add_argument("--rollback-on-failure", action="store_true", help="Manifest: on a partial failure, compensate and return to the last healthy revision")
+
+    drift_parser = subparsers.add_parser("drift", help="Compare a deployed fereld.yaml stack against what is actually running")
+    drift_parser.add_argument("target", help="Path to fereld.yaml or a deployed stack name")
+    drift_parser.add_argument("--json", action="store_true", help="Print the raw drift report as JSON")
 
     # fereld app
     app_parser = subparsers.add_parser("app", help="Manage deployed Fereld apps")
@@ -1071,6 +1124,7 @@ def main():
     debug_parser.add_argument("target", help="Script to debug (e.g. app.py)")
 
     add_host_parser(subparsers)
+    add_import_parser(subparsers)
 
     # Parse known args so trailing flags can pass to fereld run
     args, unknown = parser.parse_known_args()
@@ -1079,6 +1133,9 @@ def main():
         if unknown:
             parser.error("unrecognized hosting arguments: " + " ".join(unknown))
         sys.exit(run_host(args))
+
+    elif args.command == "import":
+        sys.exit(run_import(args))
 
     elif args.command == "test":
         run_tests(args.pattern, args.stop_on_fail)
@@ -1198,11 +1255,19 @@ def main():
                 res = api_request(
                     "/v1/hosting/manifests/apply",
                     method="POST",
-                    data={"yaml_content": fh.read(), "dry_run": bool(getattr(args, "dry_run", False))},
+                    data={
+                        "yaml_content": fh.read(),
+                        "dry_run": bool(getattr(args, "dry_run", False)),
+                        "repair": bool(getattr(args, "repair", False)),
+                        "rollback_on_failure": bool(getattr(args, "rollback_on_failure", False)),
+                    },
                 )
             print(json.dumps(res, indent=2))
         else:
             deploy_script(args.script)
+
+    elif args.command == "drift":
+        sys.exit(manifest_drift_command(args.target, as_json=bool(args.json)))
 
     elif args.command == "app":
         if args.app_cmd == "list":

@@ -794,9 +794,9 @@ class Database:
                 "schedule_expr": r["schedule_expr"],
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
-                "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
+                "volumes": (json.loads(r["volumes"]) if r["volumes"] else None) or {},
                 "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
-                "timeout": r["timeout"],
+                "timeout": r["timeout"] if r["timeout"] is not None else 300,
                 "payload_b64": r["payload_b64"],
                 "last_run_at": r["last_run_at"],
                 "next_run_at": r["next_run_at"],
@@ -829,15 +829,26 @@ class Database:
         }
 
     @staticmethod
-    def update_cron_run(job_key: str, last_run: float, next_run: float):
+    def update_cron_run(job_key: str, last_run: float, next_run: float, expected_next_run: Optional[float] = None) -> bool:
+        """Records a cron run. With expected_next_run it is a compare-and-set claim: only the
+        caller that still sees the due time it read wins, so a stale scheduler leader (or a
+        second control plane) cannot fire the same scheduled run twice."""
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("""
-        UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
-        WHERE job_key = ?
-        """, (last_run, next_run, job_key))
+        if expected_next_run is None:
+            cursor.execute("""
+            UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
+            WHERE job_key = ?
+            """, (last_run, next_run, job_key))
+        else:
+            cursor.execute("""
+            UPDATE cron_jobs SET last_run_at = ?, next_run_at = ?, total_runs = total_runs + 1
+            WHERE job_key = ? AND next_run_at = ?
+            """, (last_run, next_run, job_key, expected_next_run))
+        claimed = cursor.rowcount > 0
         conn.commit()
         conn.close()
+        return claimed
 
     @staticmethod
     def delete_cron_job(job_key: str) -> bool:
@@ -1374,7 +1385,10 @@ class Database:
             """, (sha256, org_id)).fetchone()
             return dict(row) if row else None
 
-    # ---------------- HA Cluster Replication Methods ----------------
+    # ---------------- HA Cluster Membership Methods ----------------
+    # `ha_cluster_nodes` is a membership registry only (who is alive and where it can be reached).
+    # Leadership is decided solely by the `scheduler_leader` lease in `scheduler_leases`
+    # (see HACoordinator); the `role` reported for each node is derived from that lease.
     @staticmethod
     def register_ha_node(node_id: str, host: str, port: int, role: str = "FOLLOWER"):
         conn = get_db()
@@ -1401,7 +1415,16 @@ class Database:
         conn.close()
 
     @staticmethod
+    def deactivate_ha_node(node_id: str):
+        conn = get_db()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE ha_cluster_nodes SET is_active = 0, role = 'FOLLOWER' WHERE node_id = ?", (node_id,))
+        conn.commit()
+        conn.close()
+
+    @staticmethod
     def expire_stale_ha_nodes(ttl_seconds: float = 15.0) -> dict:
+        """Marks nodes without a heartbeat in `ttl_seconds` inactive. Never changes leadership."""
         conn = get_db()
         cursor = conn.cursor()
         now = time.time()
@@ -1410,41 +1433,34 @@ class Database:
             (now, ttl_seconds),
         )
         expired_count = cursor.rowcount
-        # If no active LEADER remains, automatically fail over to the healthiest active FOLLOWER
-        cursor.execute("SELECT node_id FROM ha_cluster_nodes WHERE role = 'LEADER' AND is_active = 1 LIMIT 1")
-        active_leader = cursor.fetchone()
-        promoted_leader = None
-        if not active_leader:
-            cursor.execute(
-                "SELECT node_id FROM ha_cluster_nodes WHERE is_active = 1 ORDER BY last_heartbeat DESC LIMIT 1"
-            )
-            candidate = cursor.fetchone()
-            if candidate:
-                promoted_leader = candidate["node_id"]
-                cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
-                cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER' WHERE node_id = ?", (promoted_leader,))
         conn.commit()
         conn.close()
-        return {"expired_count": expired_count, "promoted_leader": promoted_leader}
+        return {"expired_count": expired_count}
 
     @staticmethod
-    def list_ha_nodes(ttl_seconds: float = 15.0):
+    def list_ha_nodes(ttl_seconds: float = 15.0, lease_name: str = "scheduler_leader"):
+        """Lists registered nodes; `role` is LEADER only for the node holding an unexpired lease."""
         Database.expire_stale_ha_nodes(ttl_seconds=ttl_seconds)
+        now = time.time()
         conn = get_db()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY role ASC, last_heartbeat DESC")
+        cursor.execute("SELECT holder_id, expires_at FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
+        lease = cursor.fetchone()
+        holder = lease["holder_id"] if lease and lease["holder_id"] and float(lease["expires_at"]) >= now else None
+        cursor.execute("SELECT * FROM ha_cluster_nodes ORDER BY last_heartbeat DESC")
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
+        for r in rows:
+            r["role"] = "LEADER" if holder and r["node_id"] == holder else "FOLLOWER"
+        rows.sort(key=lambda r: 0 if r["role"] == "LEADER" else 1)
         return rows
 
     @staticmethod
-    def elect_ha_leader(node_id: str):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("UPDATE ha_cluster_nodes SET role = 'FOLLOWER' WHERE role = 'LEADER'")
-        cursor.execute("UPDATE ha_cluster_nodes SET role = 'LEADER', last_heartbeat = ?, is_active = 1 WHERE node_id = ?", (time.time(), node_id))
-        conn.commit()
-        conn.close()
+    def get_ha_node(node_id: str, ttl_seconds: float = 15.0):
+        for n in Database.list_ha_nodes(ttl_seconds=ttl_seconds):
+            if n["node_id"] == node_id:
+                return n
+        return None
 
     # ---------------- Billing & Micro-Metering Methods ----------------
     @staticmethod

@@ -206,3 +206,40 @@ class TaskSecretsAtRestTests(IsolatedDatabaseTestCase):
 
         Database.save_task(_task("t-empty").model_dump())
         self.assertEqual(self._raw("t-empty"), ("{}", "[]"))
+
+
+class CronRunClaimTests(IsolatedDatabaseTestCase):
+    def test_only_one_scheduler_claims_a_due_run(self):
+        from control_plane.database import Database
+
+        due = time.time() - 1
+        Database.save_cron_job({
+            "job_key": "app/fn", "org_id": "org-a", "app_name": "app", "function_name": "fn",
+            "schedule_type": "PERIOD", "schedule_expr": "60", "image": "python:3.10-slim",
+            "volumes": {}, "gpu": False, "timeout": 30, "payload_b64": "x", "next_run_at": due,
+        })
+        job = Database.load_cron_jobs(org_id="org-a")[0]
+        now = time.time()
+        first = Database.update_cron_run(job["job_key"], now, now + 60, expected_next_run=job["next_run_at"])
+        second = Database.update_cron_run(job["job_key"], now, now + 60, expected_next_run=job["next_run_at"])
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertEqual(Database.load_cron_jobs(org_id="org-a")[0]["total_runs"], 1)
+
+    def test_stale_scheduler_does_not_dispatch(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from control_plane.database import Database
+        from control_plane.scheduler import CronScheduler
+
+        Database.save_cron_job({
+            "job_key": "app/fn", "org_id": "org-a", "app_name": "app", "function_name": "fn",
+            "schedule_type": "PERIOD", "schedule_expr": "60", "image": "python:3.10-slim",
+            "volumes": {}, "gpu": False, "timeout": 30, "payload_b64": "x", "next_run_at": time.time() - 1,
+        })
+        stale = Database.load_cron_jobs(org_id="org-a")[0]
+        Database.update_cron_run(stale["job_key"], time.time(), time.time() + 60, expected_next_run=stale["next_run_at"])
+        with patch("control_plane.scheduler.state.find_worker_and_reserve_gpus") as find:
+            asyncio.run(CronScheduler()._trigger_job(stale))
+        find.assert_not_called()

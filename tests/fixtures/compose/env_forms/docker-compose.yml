@@ -1,0 +1,22 @@
+name: env-forms
+services:
+  listform:
+    image: nginx:1.27
+    ports: ["8080:80"]
+    env_file: [common.env]
+    environment:
+      - MODE=${APP_MODE:-production}
+      - REGION=${REGION}
+      - PRICE=$$5
+      - FEATURE_FLAGS
+      - AWS_SECRET_ACCESS_KEY=aws-fixture-secret-3307
+      - EMPTY_DEFAULT=${UNSET_VAR-fallback}
+  mapform:
+    image: busybox:1.36
+    command: sh -c "echo $$HOME"
+    environment:
+      DEBUG: false
+      WORKERS: 4
+      API_TOKEN: ${API_TOKEN}
+      SHARED_HOST: ${SHARED_HOST:-localhost}
+      NOTHING:
