@@ -285,6 +285,87 @@ class ComposeConversionUnitTests(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertIn("unknown service 'ghost'", res.fatal[0])
 
+    def test_every_documented_fatal_construct(self):
+        cases = {
+            "privileged": "    privileged: true\n",
+            "network_mode": "    network_mode: host\n",
+            "pid": "    pid: host\n",
+            "ipc": "    ipc: host\n",
+            "devices": "    devices: ['/dev/fuse']\n",
+            "volumes_from": "    volumes_from: [b]\n",
+            "extends": "    extends: {service: b}\n",
+            "configs": "    configs: [c]\n",
+            "env_file": "    env_file: does-not-exist.env\n",
+            "secrets": "    secrets: [undefined_secret]\n",
+        }
+        for field, snippet in cases.items():
+            with self.subTest(field=field):
+                res = self.convert("services:\n  a:\n    image: x\n" + snippet + "  b:\n    image: y\n")
+                self.assertFalse(res.ok)
+                self.assertTrue(any(f.startswith(f"a.{field}") for f in res.fatal), res.fatal)
+        res = self.convert("include: [other.yml]\nservices:\n  a:\n    image: x\n")
+        self.assertIn("top-level 'include'", res.fatal[0])
+        self.assertTrue(self.convert("services:\n  a:\n    image: x\n    env_file:\n"
+                                     "      - path: nope.env\n        required: false\n").ok)
+
+    def test_every_documented_ignored_field_is_listed(self):
+        fields = {
+            "restart": "always", "container_name": "c", "hostname": "h", "labels": {"a": "b"},
+            "logging": {"driver": "none"}, "profiles": ["p"], "extra_hosts": ["a:1.2.3.4"], "dns": ["8.8.8.8"],
+            "tmpfs": ["/run"], "cap_add": ["NET_ADMIN"], "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"],
+            "ulimits": {"nofile": 1024}, "sysctls": {"net.core.somaxconn": 1024}, "platform": "linux/amd64",
+            "pull_policy": "always", "init": True, "stop_signal": "SIGINT", "stop_grace_period": "5s",
+            "shm_size": "1g", "scale": 2, "made_up_field": 1,
+        }
+        res = self.convert(yaml.safe_dump({"version": "3.9", "services": {"a": {"image": "x", **fields}}}))
+        self.assertTrue(res.ok, res.fatal)
+        self.assertEqual(res.manifest["services"]["a"], {"image": "x"})
+        for field in fields:
+            with self.subTest(field=field):
+                self.assertTrue(any(u.startswith(f"a.{field}:") for u in res.unsupported), res.unsupported)
+        self.assertTrue(any(u.startswith("top-level 'version'") for u in res.unsupported))
+
+    def test_secret_from_environment_definition(self):
+        res = self.convert("services:\n  a:\n    image: x\n    secrets: [api]\n"
+                           "secrets:\n  api:\n    environment: API_SECRET_VALUE\n")
+        self.assertTrue(res.ok, res.fatal)
+        self.assertEqual(res.manifest["services"]["a"]["secrets"], [{"name": "api", "keys": ["API"]}])
+        self.assertIn('fereld secret set api API="$API_SECRET_VALUE"', res.secret_commands)
+
+    def test_database_with_extra_settings_stays_plain(self):
+        res = self.convert("services:\n  db:\n    image: postgres:17\n    environment:\n"
+                           "      POSTGRES_PASSWORD: pw-unit-1234\n      PGDATA: /var/lib/postgresql/data/pg\n      TZ: UTC\n")
+        self.assertNotIn("template", res.manifest["services"]["db"])
+        self.assertIn("PGDATA", res.services["db"]["notes"][0])
+        res = self.convert("services:\n  db:\n    image: postgres:17\n    environment:\n      TZ: UTC\n"
+                           "    ports: ['5432:5432']\n")
+        self.assertEqual(res.manifest["services"]["db"], {"template": "postgres"})
+        res = self.convert("services:\n  db:\n    image: postgres\n    volumes: [data:/srv/pg]\n")
+        self.assertNotIn("template", res.manifest["services"]["db"])
+
+    def test_secret_name_rules_and_pgvector(self):
+        from fereld.compose_import import looks_secret
+        for name in ("DB_PASSWORD", "db_passwd", "JWT_SECRET", "GITHUB_TOKEN", "API_KEY", "GCP_CREDENTIALS",
+                     "SSH_PRIVATE", "CACHE_KEY_PREFIX"):
+            self.assertTrue(looks_secret(name), name)
+        for name in ("LOG_LEVEL", "PORT", "DATABASE_HOST"):
+            self.assertFalse(looks_secret(name, "plain"), name)
+        res = self.convert("services:\n  v:\n    image: pgvector/pgvector:pg17\n")
+        self.assertEqual(res.manifest["services"]["v"], {"template": "pgvector"})
+
+    def test_input_errors_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = os.path.join(tmp, "bad.yml")
+            Path(bad).write_text("services: [unclosed\n", encoding="utf-8")
+            buf = io.StringIO()
+            self.assertEqual(run_import(_args(bad, "-o", os.path.join(tmp, "o.yaml")), environ={}, out=buf), EXIT_USAGE)
+            self.assertIn("invalid YAML", buf.getvalue())
+            good = str(FIXTURES / "healthchecks" / "docker-compose.yml")
+            buf = io.StringIO()
+            self.assertEqual(run_import(_args(good, "--env-file", os.path.join(tmp, "missing.env"), "--dry-run"),
+                                        environ={}, out=buf), EXIT_USAGE)
+            self.assertEqual(run_import(_args(os.path.join(tmp, "nope.yml")), environ={}, out=io.StringIO()), EXIT_USAGE)
+
 
 if __name__ == "__main__":
     unittest.main()
