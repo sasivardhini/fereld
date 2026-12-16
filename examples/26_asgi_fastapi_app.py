@@ -61,14 +61,14 @@ if __name__ == "__main__":
         assert "FastAPI on Fereld" in data1["message"]
 
     # 2. Test Subpath GET /items/42?q=searchterm
-    print(f"\n[2/3] GET {base_url}/items/42?q=modal-killer")
-    req2 = urllib.request.Request(f"{base_url}/items/42?q=modal-killer")
+    print(f"\n[2/3] GET {base_url}/items/42?q=searchterm")
+    req2 = urllib.request.Request(f"{base_url}/items/42?q=searchterm")
     with urllib.request.urlopen(req2, timeout=15) as res2:
         assert res2.status == 200, f"Expected 200, got {res2.status}"
         data2 = json.loads(res2.read().decode())
         print("Items Response:", data2)
         assert data2["item_id"] == 42
-        assert data2["query"] == "modal-killer"
+        assert data2["query"] == "searchterm"
 
     # 3. Test POST /echo with JSON payload
     print(f"\n[3/3] POST {base_url}/echo")
