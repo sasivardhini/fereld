@@ -81,6 +81,23 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
         self.assertEqual(len(run_migrations()["applied"]), 2)
         self.assertEqual(get_schema_status()["current_version"], latest)
 
+    def test_migration_17_adds_web_endpoint_columns_and_rolls_back(self):
+        from control_plane.db_backend import get_db
+        from control_plane.migrations import rollback_migration, run_migrations
+
+        def cols():
+            conn = get_db()
+            try:
+                return {r["name"] for r in conn.execute("PRAGMA table_info(web_endpoints)").fetchall()}
+            finally:
+                conn.close()
+
+        self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
+        self.assertTrue(rollback_migration(17))
+        self.assertFalse({"gpu_spec", "secrets_json"} & cols())
+        self.assertEqual(run_migrations()["applied"], ["0017_web_endpoint_gpu_spec_and_secrets"])
+        self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
+
 
 if __name__ == "__main__":
     unittest.main()

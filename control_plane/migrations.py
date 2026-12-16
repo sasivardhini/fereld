@@ -1160,6 +1160,22 @@ def _migration_0016_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
             cur.execute("ALTER TABLE manifest_deployments DROP COLUMN fencing_token")
 
 
+def _migration_0017_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Web endpoints keep the GPU model string (e.g. "A100:2") and their attached secrets.
+    _ensure_column(conn, cur, "web_endpoints", "gpu_spec", "TEXT")
+    _ensure_column(conn, cur, "web_endpoints", "secrets_json", "TEXT")
+
+
+def _migration_0017_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    for col in ("secrets_json", "gpu_spec"):
+        if conn.is_postgres:
+            cur.execute(f"ALTER TABLE web_endpoints DROP COLUMN IF EXISTS {col}")
+        else:
+            cur.execute("PRAGMA table_info(web_endpoints)")
+            if col in {row["name"] for row in cur.fetchall()}:
+                cur.execute(f"ALTER TABLE web_endpoints DROP COLUMN {col}")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1177,6 +1193,7 @@ MIGRATIONS: List[Migration] = [
     Migration(version=14, name="0014_artifact_blob_ownership", up=_migration_0014_up, down=_migration_0014_down),
     Migration(version=15, name="0015_manifest_deployments_and_revisions", up=_migration_0015_up, down=_migration_0015_down),
     Migration(version=16, name="0016_manifest_fencing_token", up=_migration_0016_up, down=_migration_0016_down),
+    Migration(version=17, name="0017_web_endpoint_gpu_spec_and_secrets", up=_migration_0017_up, down=_migration_0017_down),
 ]
 
 
