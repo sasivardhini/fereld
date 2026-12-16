@@ -105,6 +105,6 @@ No Fereld command removes a manifest deployment: `docker rm -f` the `fereld-svc-
 
 ## Known limitations
 
-- Fereld web endpoints (`@app.web_endpoint`, `@app.asgi_app`) do not receive secrets in this version, so the API runs as a port-forwarded task (`serve`) instead. That task has a time limit and publishes port 8000 on all interfaces of the worker's host, with no authentication: firewall it.
+- The API runs as a port-forwarded task (`serve`). Web endpoints (`@app.web_endpoint`, `@app.asgi_app`) now receive the function's secrets too, but this example has not been ported to one or tested that way. That task has a time limit and publishes port 8000 on all interfaces of the worker's host, with no authentication: firewall it.
 - One connection per request, no pool.
 - The manifest only provisions the database; it does not inject its credentials into functions.
