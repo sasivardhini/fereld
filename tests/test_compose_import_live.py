@@ -211,6 +211,45 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             _docker("volume", "rm", "-f", uploads_volume)
             _docker("rmi", "-f", image)
 
+    def test_every_mapped_database_template_starts_with_its_connection_uri(self):
+        """Compose database images the importer maps to managed templates really start, and the
+        credentials in Fereld's stored connection URI log in. Templates whose image is not cached are skipped."""
+        from urllib.parse import urlsplit
+
+        clients = {  # template -> (compose image, argv run inside the container with the URI's credentials)
+            "postgres": ("postgres:17-alpine", lambda u, db: ["psql", f"postgresql://{u.username}:{u.password}@127.0.0.1:5432/{db}", "-tAc", "select 1"]),
+            "pgvector": ("pgvector/pgvector:pg17", lambda u, db: ["psql", f"postgresql://{u.username}:{u.password}@127.0.0.1:5432/{db}", "-tAc",
+                                                                   "create extension if not exists vector; select 1"]),
+            "mysql": ("mysql:8.4", lambda u, db: ["mysql", "-h127.0.0.1", f"-u{u.username}", f"-p{u.password}", db, "-N", "-e", "select 1"]),
+            "mariadb": ("mariadb:11.4", lambda u, db: ["mariadb", "-h127.0.0.1", f"-u{u.username}", f"-p{u.password}", db, "-N", "-e", "select 1"]),
+            "redis": ("redis:7-alpine", lambda u, db: ["redis-cli", "--no-auth-warning", "-u", f"redis://{u.username}:{u.password}@127.0.0.1:6379/{db}", "ping"]),
+            "valkey": ("valkey/valkey:8.0-alpine", lambda u, db: ["valkey-cli", "--no-auth-warning", "-u", f"redis://{u.username}:{u.password}@127.0.0.1:6379/{db}", "ping"]),
+        }
+        cached = {t: c for t, c in clients.items() if _docker("image", "inspect", c[0], timeout=15).returncode == 0}
+        run = uuid.uuid4().hex[:8]
+        org = Database.create_organization(f"compose-db-{run}")["org_id"]
+        compose = "services:\n" + "".join(f"  {t}db:\n    image: {c[0]}\n" for t, c in cached.items())
+        from fereld.compose_import import convert_compose, render_manifest
+
+        conv = convert_compose(compose, name=f"compose-db-{run}")
+        self.assertEqual({s["template"] for s in conv.manifest["services"].values()}, set(cached))
+        try:
+            with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}):
+                res = M.reconcile_manifest(org, M.parse_manifest(render_manifest(conv, "compose.yml")))
+            self.assertEqual(res["status"], "ACTIVE", json.dumps(res, indent=1))
+            rows = _rows("SELECT service_id, template_type, name, connection_uri_enc FROM managed_services WHERE org_id = ?", (org,))
+            self.assertEqual({r["template_type"] for r in rows}, set(cached))
+            for row in rows:
+                uri = urlsplit(decrypt_secret_payload(row["connection_uri_enc"])["uri"])
+                argv = cached[row["template_type"]][1](uri, uri.path.lstrip("/"))
+                name = f"fereld-svc-{row['service_id']}"
+                out = _wait(lambda: (p := _docker("exec", name, *argv, timeout=30)).returncode == 0 and p.stdout.strip().splitlines()[-1], timeout=120)
+                self.assertIn(out, ("1", "PONG"), f"{row['template_type']}: {_docker('logs', '--tail', '5', name).stderr}")
+        finally:
+            for row in _rows("SELECT service_id FROM managed_services WHERE org_id = ?", (org,)):
+                _docker("rm", "-f", f"fereld-svc-{row['service_id']}")
+                _docker("volume", "rm", "-f", f"fereld-svc-{row['service_id']}-data")
+
 
 if __name__ == "__main__":
     unittest.main()
