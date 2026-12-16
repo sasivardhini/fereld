@@ -1,0 +1,39 @@
+services:
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile.prod
+      args:
+        PYTHON_VERSION: "3.12"
+        PIP_INDEX_TOKEN: build-arg-fixture-token-9931
+      target: runtime
+    command: ["gunicorn", "app:create_app()", "-b", "0.0.0.0:8080"]
+    entrypoint: /docker-entrypoint.sh
+    working_dir: /srv/api
+    user: "1000:1000"
+    ports:
+      - target: 8080
+        published: 80
+    environment:
+      - DJANGO_SETTINGS_MODULE=api.settings
+      - SECRET_KEY=django-fixture-secret-4410
+    secrets:
+      - source: jwt_signing
+        target: jwt_key
+    volumes:
+      - ./config:/srv/api/config:ro
+      - static:/srv/api/static
+    deploy:
+      resources:
+        limits: {cpus: "1.5", memory: 512M}
+  worker:
+    build: ./worker
+    command: celery -A tasks worker
+    cpus: 2
+    mem_limit: 1g
+    depends_on: [api]
+volumes:
+  static:
+secrets:
+  jwt_signing:
+    file: ./secrets/jwt.pem

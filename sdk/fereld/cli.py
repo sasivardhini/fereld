@@ -14,6 +14,7 @@ import websockets
 from .config import config
 from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
+from .compose_import import add_import_parser, run_import
 
 def api_request(path: str, method: str = "GET", data: dict = None):
     if not config.api_key:
@@ -1071,6 +1072,7 @@ def main():
     debug_parser.add_argument("target", help="Script to debug (e.g. app.py)")
 
     add_host_parser(subparsers)
+    add_import_parser(subparsers)
 
     # Parse known args so trailing flags can pass to fereld run
     args, unknown = parser.parse_known_args()
@@ -1079,6 +1081,9 @@ def main():
         if unknown:
             parser.error("unrecognized hosting arguments: " + " ".join(unknown))
         sys.exit(run_host(args))
+
+    elif args.command == "import":
+        sys.exit(run_import(args))
 
     elif args.command == "test":
         run_tests(args.pattern, args.stop_on_fail)

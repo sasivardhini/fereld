@@ -26,6 +26,9 @@ dependencies = [
     "pydantic>=2.0.0",
 ]
 
+[project.optional-dependencies]
+compose = ["pyyaml>=6.0"]
+
 [project.urls]
 Homepage = "https://github.com/sasivardhini/fereld"
 Issues = "https://github.com/sasivardhini/fereld/issues"

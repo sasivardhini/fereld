@@ -1,0 +1,27 @@
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+services:
+  gpu:
+    <<: *common
+    image: vllm/vllm-openai:v0.7.2
+    container_name: vllm
+    labels: {team: ml}
+    profiles: [gpu]
+    ports: ["8000:8000", "5353:5353/udp"]
+    deploy:
+      replicas: 2
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    tmpfs: [/run]
+    networks:
+      backend:
+        aliases: [llm]
+networks:
+  backend: {}
