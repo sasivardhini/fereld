@@ -33,8 +33,12 @@ network alias. A service named `db` is reachable as `db` from the other services
 as it was under Compose. Host port publishing is unchanged. Containers that are not on the network
 (for example a stack deployed before networks existed) are attached on the next `fereld deploy`
 without a restart, and `fereld drift` reports a container that is missing from the network.
-The network is not removed while any container is attached to it. Fereld has no stack teardown
-command yet, so an empty network stays until you remove it (`docker network rm`).
+The network is removed by `fereld teardown` once nothing is attached to it (see below), never while
+a container still uses it.
+
+Every hosted app container of the organization also joins the org network
+(`fereld-net-<hash>-org`), where standalone managed services live (see below). A stack app is on
+both networks; it reaches its own stack's services by their fereld.yaml names.
 
 An app reads a managed service's connection URI with an env reference that deploy resolves:
 
@@ -55,6 +59,57 @@ fereld service uri <stack> db --json   # every field
 
 It calls `GET /v1/hosting/manifests/{stack}/services/{service}/connection` (member role; agent
 keys are refused). Every read is written to the audit log; the password is not.
+
+### Tearing a stack down
+
+`docker compose down` keeps named volumes unless you pass `-v`. `fereld teardown` follows the same
+rule and goes one step further: it also keeps the services that hold data.
+
+```sh
+fereld teardown <stack>                        # or: fereld teardown fereld.yaml
+fereld teardown <stack> --delete-data          # asks you to type the stack name
+fereld teardown <stack> --delete-data --yes    # non-interactive
+```
+
+- Default: stateless apps and workers, inference processes and stateless managed services are
+  removed. Data-bearing services (databases, vector databases, object storage, and apps with
+  `volumes`) keep running, and every volume is kept (also the data volume of a removed stateless
+  managed service). The report lists them as retained.
+- `--delete-data` also removes the data-bearing services and deletes every volume of the stack.
+  Nothing is deleted without it, and the API refuses it unless `confirm` equals the stack name.
+- The stack network is removed once no container is attached to it, so it stays while retained
+  services use it.
+- The stack is recorded as `TORN_DOWN`; its revisions and the audit log are kept. `fereld drift`
+  reports `TORN_DOWN` with the retained services, and `fereld deploy` of a torn-down stack is not a
+  no-op: it re-creates the removed services and re-adopts the retained ones with their data (same
+  containers, same volumes; the result lists them under `readopted`). A manifest rollback
+  (`POST /v1/hosting/manifests/{stack}/rollback`) is refused for a torn-down stack. Re-running teardown is safe: it reports `already_torn_down`.
+- An unknown stack returns 404.
+
+The CLI calls `DELETE /v1/hosting/manifests/{stack}` (admin role; agent keys are refused), with
+`?delete_data=true&confirm=<stack>` or the JSON body `{"delete_data": true, "confirm": "<stack>"}`.
+It runs under the stack's reconciliation lease, so it cannot overlap a deploy, and every call
+(including a refused confirmation) is written to the audit log.
+
+### Standalone managed services
+
+A service created outside a manifest with `POST /v1/hosting/services` joins the org network with
+two aliases: its name and `<name>.<org>.internal`. Every hosted app of the same org joins that
+network when it is deployed, so it can reach the service by either name. Names must be unique
+among the org's standalone services (they are DNS names); a stack service with the same name does
+not conflict, since it lives on its stack's network.
+
+```sh
+fereld service uri --id svc_0123456789          # in-network URI (host = the service name)
+fereld service uri --id svc_0123456789 --host   # URI published on the control-plane host
+fereld service uri --id svc_0123456789 --json   # also internal_uri (host = <name>.<org>.internal)
+```
+
+It calls `GET /v1/hosting/services/{service_id}/connection` with the same rules as the stack
+endpoint (member role, agent keys refused, every read audit-logged without the password). For a
+service that belongs to a stack it returns the stack answer. A standalone service created before
+the org network existed is attached to it (without a restart) when its URI is read; apps deployed
+before then join on their next deploy.
 
 Not applied:
 - `build`: deploy does not run builds. Build the image yourself, push it, and set `image`.
@@ -195,3 +250,14 @@ rollback keep the app on the network. A second test starts every mapped database
 image is cached locally (Postgres, pgvector, MySQL, MariaDB, Redis, Valkey) and logs in with the
 stored connection URI right after provisioning returns. A third checks that an image that cannot be
 pulled fails the deploy with a clear error. MongoDB is not covered live.
+
+`tests/test_stack_teardown.py` covers teardown, re-deploy after teardown, the org network and the
+standalone connection API with the container runtime mocked. `tests/test_stack_teardown_live.py`
+(same Docker rules) deploys a stack (Redis, a stateless app, an app with a volume), tears it down
+and checks that the app is gone, the database and the app with a volume keep running with their
+volumes and the network, that a second teardown is a no-op and that `delete_data` without the stack
+name is refused; re-deploys it and checks that the same database container still has the key
+written before teardown and the volume still has its file; then tears it down with `delete_data`
+and checks that every container, volume and the network are gone. A second test provisions a
+standalone Redis, deploys an app in the same org, and connects from inside the app to Redis with
+the URI from the connection API, by its name and by `<name>.<org>.internal`.
