@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Union
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database
 from ..gpu_manager import GPUInventoryManager
@@ -29,7 +29,7 @@ class WebEndpointRegisterRequest(BaseModel):
     image: str
     image_recipe: Optional[Dict[str, Any]] = None
     volumes: Dict[str, Any] = Field(default_factory=dict)
-    gpu: bool = False
+    gpu: Union[bool, str] = False
     timeout: int = 300
     keep_warm: int = 0
     auth: bool = False

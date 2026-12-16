@@ -1,4 +1,7 @@
 """Regression tests for control-plane correctness fixes."""
+import asyncio
+import base64
+import json
 import unittest
 
 from tests._isolated_db import IsolatedDatabaseTestCase
@@ -97,6 +100,95 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
         self.assertFalse({"gpu_spec", "secrets_json"} & cols())
         self.assertEqual(run_migrations()["applied"], ["0017_web_endpoint_gpu_spec_and_secrets"])
         self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
+
+
+class _WebEndpointTestBase(IsolatedDatabaseTestCase):
+    """Drives the real FastAPI app with one fake worker whose socket records RUN_TASK messages."""
+
+    def setUp(self):
+        super().setUp()
+        from control_plane import config as cp_config
+        from control_plane.main import app
+        from control_plane.state import state
+
+        self.app = app
+        self.state = state
+        self._clear_state()
+        self.headers = {"Authorization": f"Bearer {cp_config.ADMIN_API_KEY}", "Content-Type": "application/json"}
+        self.sent = []
+        self.on_run = None
+
+        test = self
+
+        class _FakeWorkerSocket:
+            async def send_json(self, msg):
+                test.sent.append(msg)
+                if msg.get("type") == "RUN_TASK" and test.on_run:
+                    await test.on_run(msg)
+
+        from control_plane.state import WorkerInfo
+
+        self.worker = WorkerInfo(worker_id="w-web", hostname="h", gpus=[{"name": "NVIDIA A100", "uuid": "GPU-a100"}], max_containers=2)
+        state.workers["w-web"] = self.worker
+        state.worker_sockets["w-web"] = _FakeWorkerSocket()
+        GPUInventoryManager.register_worker_gpus("w-web", [{"uuid": "GPU-a100", "name": "NVIDIA A100", "vram_total_mb": 40000}])
+
+    def tearDown(self):
+        self._clear_state()
+        super().tearDown()
+
+    def _clear_state(self):
+        for attr in ("workers", "worker_sockets", "tasks", "web_endpoints", "task_wait_events", "task_yield_queues", "asgi_ws_out_queues"):
+            getattr(self.state, attr).clear()
+        self.state.pending_queue.clear()
+
+    def _request(self, method, path, body=None, headers=None):
+        from tests.test_security_and_worker import _asgi_request
+
+        raw = json.dumps(body).encode("utf-8") if body is not None else b""
+        return asyncio.run(_asgi_request(self.app, method, path, headers=headers or self.headers, body=raw))
+
+    def _register(self, **overrides):
+        body = {
+            "app_name": "web-app",
+            "function_name": "fn",
+            "method": "POST",
+            "image": "python:3.10-slim",
+            "payload_b64": base64.b64encode(b"opaque").decode("ascii"),
+        }
+        body.update(overrides)
+        st, raw = self._request("POST", "/v1/web/register", body)
+        self.assertEqual(st, 200, raw)
+
+    def _run_tasks(self):
+        return [m for m in self.sent if m.get("type") == "RUN_TASK"]
+
+
+class WebEndpointGpuTypeTests(_WebEndpointTestBase):
+    def test_gpu_model_string_is_kept_persisted_and_forwarded(self):
+        from control_plane.database import Database
+
+        async def complete(msg):
+            await self.state.notify_task_complete(msg["task_id"], "", result_json=json.dumps({"value": {"ok": True}}))
+
+        self.on_run = complete
+        self._register(gpu="A100")
+        self.assertEqual(self.state.web_endpoints["web-app/fn"].gpu, "A100")
+        saved = [ep for ep in Database.load_endpoints() if ep["function_name"] == "fn"]
+        self.assertEqual(saved[0]["gpu"], "A100")
+
+        st, raw = self._request("POST", "/web/web-app/fn", {"x": 1}, headers={"Content-Type": "application/json"})
+        self.assertEqual(st, 200, raw)
+        run = self._run_tasks()[0]
+        self.assertEqual(run["gpu"], "A100")
+        self.assertEqual(run["allocated_gpu_uuids"], ["GPU-a100"])
+
+    def test_boolean_gpu_still_round_trips(self):
+        from control_plane.database import Database
+
+        self._register(gpu=True)
+        saved = [ep for ep in Database.load_endpoints() if ep["function_name"] == "fn"]
+        self.assertIs(saved[0]["gpu"], True)
 
 
 if __name__ == "__main__":

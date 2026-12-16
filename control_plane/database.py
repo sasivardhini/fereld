@@ -444,8 +444,8 @@ class Database:
         cursor.execute("""
         INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            volumes, gpu, gpu_spec, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (endpoint_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -455,6 +455,7 @@ class Database:
             image_recipe = EXCLUDED.image_recipe,
             volumes = EXCLUDED.volumes,
             gpu = EXCLUDED.gpu,
+            gpu_spec = EXCLUDED.gpu_spec,
             timeout = EXCLUDED.timeout,
             keep_warm = EXCLUDED.keep_warm,
             auth = EXCLUDED.auth,
@@ -468,7 +469,8 @@ class Database:
             org,
             ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
-            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
+            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0,
+            ep.get("gpu") if isinstance(ep.get("gpu"), str) else None, ep.get("timeout", 300),
             ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
             json.dumps(ep.get("invocation_meta") or {}),
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
@@ -501,7 +503,7 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
                 "timeout": r["timeout"],
                 "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
                 "auth": bool(r["auth"]) if "auth" in keys else False,
