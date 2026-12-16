@@ -328,6 +328,18 @@ def _parse_volume(entry: Any) -> Dict[str, Any]:
     return {"type": vtype, "source": source, "target": target, "read_only": "ro" in mode.split(",")}
 
 
+def _memory(value: Any) -> Optional[str]:
+    """Compose byte value (``128M``, ``512mb``, ``1GB``, ``268435456``) -> manifest size (``128m``); None if invalid."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value > 0 else None
+    match = re.match(r"^(\d+(?:\.\d+)?)\s*([bkmg]?)b?$", str(value).strip().lower())
+    if not match:
+        return None
+    return match.group(1) + match.group(2)
+
+
 def _cpus(value: Any) -> Optional[float]:
     try:
         cpus = float(value)
@@ -755,7 +767,10 @@ def _convert_app(result: ConversionResult, sname: str, svc: Dict[str, Any], env:
     if cpus is not None and _cpus(cpus) is not None:
         out["cpu"] = _cpus(cpus)
     if memory is not None:
-        out["memory"] = str(memory)
+        if _memory(memory) is not None:
+            out["memory"] = _memory(memory)
+        else:
+            result.unsupported.append(f"{sname}.memory: '{memory}' is not a byte value such as '512m'; not written")
     deploy = svc.get("deploy") or {}
     for key in deploy:
         if key != "resources":
