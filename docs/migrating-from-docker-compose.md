@@ -17,18 +17,22 @@ Options: `-o/--output` (default `fereld.yaml`; an existing file is not overwritt
 Exit codes: `0` converted, `1` a fatal unsupported construct was found (nothing is written),
 `2` usage or input error (unreadable file, invalid YAML, missing `--env-file`, output exists).
 
-## Read this first: what deploy applies today
+## What deploy applies
 
-The manifest reconciler (`control_plane/manifest.py`) currently acts on only `template`,
-`image`, `port` and `depends_on` for each service. `build` is accepted by `fereld plan`, but a
-live deploy refuses an app service that has no `image`.
+`fereld deploy` applies, for each app service: `image`, `port`, `depends_on`, `env`, `secrets`
+(resolved from the Fereld secrets store at deploy time), named `volumes`, `command`,
+`entrypoint`, `working_dir`, `user`, `healthcheck`, `cpu` and `memory`. Managed databases use
+`template` and manage their own data volume.
 
-The importer also writes `env`, `secrets`, `volumes`, `command`, `entrypoint`, `healthcheck`,
-`cpu`, `memory`, `working_dir` and `user`, so that no configuration is lost. `parse_manifest`
-and `plan_manifest` accept these keys, but **deploy does not apply them yet**. The preview lists
-them per service under "Kept in fereld.yaml but NOT applied by the current reconciler". An app
-that needs its environment, secrets or volumes will not run correctly from the manifest alone
-until the reconciler supports those keys.
+Not applied:
+- `build`: deploy does not run builds. Build the image yourself, push it, and set `image`.
+- Host bind mounts: deploy rejects them, so the importer does not write them; it lists each one
+  under "Action required". Bake the files into the image or use a named volume.
+- A managed database starts on a new empty volume. The importer lists a dump/restore action for
+  each Compose data volume.
+
+Anything else the importer keeps is listed in the preview under "Kept in fereld.yaml but NOT
+applied by deploy".
 
 ## Supported
 
@@ -42,7 +46,7 @@ until the reconciler supports those keys.
 | Top-level `secrets` with `file:` or `environment:` | a Fereld secret named after the Compose secret, key = upper-cased target name. The printed command reads the file (`"$(cat ./file)"`). Fereld secrets are environment variables, not files under `/run/secrets` |
 | `ports` (short or long syntax) | `port` = the first TCP container port. The host-side port is not kept |
 | `expose` | `port`, only when no port is published |
-| `volumes`: named volumes and bind mounts | `volumes: [{volume: name, target}]` / `[{bind: path, target, read_only}]` |
+| `volumes`: named volumes | `volumes: [{volume: name, target, read_only}]` (bind mounts: listed under Action required, not written) |
 | `depends_on` (list, or map with `condition`) | `depends_on` list. Conditions become start ordering only |
 | `healthcheck` | `healthcheck: {test, interval, timeout, retries, start_period}`. `disable: true` is dropped |
 | `deploy.resources.limits.cpus/memory`, `cpus`, `mem_limit` | `cpu`, `memory` |

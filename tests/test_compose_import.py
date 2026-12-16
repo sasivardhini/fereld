@@ -80,7 +80,9 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(parsed["name"], "shop")
         self.assertEqual(services["db"]["template"], "postgres")
         self.assertEqual(services["cache"]["template"], "redis")
-        self.assertEqual(services["db"]["volumes"], [{"volume": "pgdata", "target": "/var/lib/postgresql/data"}])
+        # Managed templates own their volume (deploy rejects volumes on them); data migration is an action.
+        self.assertNotIn("volumes", services["db"])
+        self.assertIn("migrate data from Compose volume 'pgdata'", preview)
         web = services["web"]
         self.assertEqual(web["image"], "ghcr.io/acme/web:1.2")  # ${TAG:-1.2} default
         self.assertEqual(web["port"], 8000)
@@ -92,7 +94,7 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual({a["service"]: a["kind"] for a in plan["actions"]},
                          {"db": "managed_service", "cache": "managed_service", "web": "app"})
         self.assertIn("fereld secret set shop-web DATABASE_URL=<value> STRIPE_API_KEY=<value>", preview)
-        self.assertIn("NEW empty Fereld volume", preview)
+        self.assertIn("NEW empty volume", preview)
         self.assertIn("major version", preview)  # postgres:16 -> managed postgres 17
         self.assertIn("web.ports: extra port 9000:9000 dropped", preview)
         self.assertIn("web.networks (front): not needed", preview)
@@ -112,7 +114,9 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual((parsed["services"]["worker"]["cpu"], parsed["services"]["worker"]["memory"]), (2, "1g"))
         self.assertEqual(api["secrets"], [{"name": "build-app-api", "keys": ["SECRET_KEY"]},
                                           {"name": "jwt-signing", "keys": ["JWT_KEY"]}])
-        self.assertIn({"bind": "./config", "target": "/srv/api/config", "read_only": True}, api["volumes"])
+        # Deploy rejects bind mounts, so they are not written but listed as an action.
+        self.assertNotIn("bind", str(api["volumes"]))
+        self.assertIn("bind mount ./config -> /srv/api/config was not converted", preview)
         self.assertIn({"volume": "static", "target": "/srv/api/static"}, api["volumes"])
         build_actions = {a["service"]: a for a in plan["actions"]}
         self.assertEqual(build_actions["api"]["build"]["context"], "./api")
@@ -158,7 +162,7 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(services["mysql"]["template"], "mysql")
         self.assertEqual(services["mongo"]["template"], "mongodb")
         self.assertEqual(services["maria"]["template"], "mariadb")  # docker.io/library/ prefix recognised
-        self.assertEqual(services["mysql"]["volumes"], [{"volume": "mysqldata", "target": "/var/lib/mysql"}])
+        self.assertNotIn("volumes", services["mysql"])
         self.assertEqual(services["app"]["volumes"], [{"volume": "uploads", "target": "/app/uploads"},
                                                       {"volume": "cache", "target": "/app/.cache"}])
         self.assertIn("app.volumes: anonymous volume /tmp is not persistent", preview)
@@ -166,7 +170,7 @@ class ComposeImportFixtureTests(unittest.TestCase):
         legacy = services["legacy_pg"]
         self.assertNotIn("template", legacy)
         self.assertEqual(legacy["image"], "postgres:17-alpine")
-        self.assertIn({"bind": "./initdb", "target": "/docker-entrypoint-initdb.d", "read_only": True}, legacy["volumes"])
+        self.assertIn("bind mount ./initdb -> /docker-entrypoint-initdb.d was not converted", preview)
         self.assertIn({"volume": "legacypg", "target": "/var/lib/postgresql/data"}, legacy["volumes"])
         self.assertIn("kept as a plain container, not the managed 'postgres' template", preview)
         self.assertIn("migrate data from Compose volume 'mysqldata'", preview)
@@ -193,7 +197,8 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(plan["order"][-1], "api")
         self.assertIn("condition: service_completed_successfully) became start ordering only", preview)
         self.assertIn("api.depends_on.cache.restart: restart propagation is not supported", preview)
-        self.assertIn("Kept in fereld.yaml but NOT applied", preview)
+        # Everything converted here is applied by deploy, so nothing is listed as kept-but-ignored.
+        self.assertNotIn("Kept in fereld.yaml but NOT applied", preview)
 
     def test_fatal_constructs_exit_nonzero_and_write_nothing(self):
         code, preview, written = self.run_fixture("unsupported_fatal")
