@@ -145,11 +145,13 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
                     MagicMock(returncode=0, stdout="cid2\n", stderr=""),  # rollback docker run
                     MagicMock(returncode=0, stdout="127.0.0.1:49153\n", stderr=""),  # rollback docker port
                     MagicMock(returncode=0, stdout="", stderr=""),  # rollback ps -a
+                    MagicMock(returncode=0, stdout="[]", stderr=""),  # svc image already local (ensure_image)
                     MagicMock(returncode=0, stdout="cid3\n", stderr=""),  # svc docker run
                     MagicMock(returncode=0, stdout="127.0.0.1:49154\n", stderr=""),  # svc docker port
                 ],
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
+            patch("control_plane.hosting.HostingPlatform._managed_service_ready", return_value=True),
             patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker", "FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path)}),
         ):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")

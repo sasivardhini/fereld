@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.request
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .db_backend import db_transaction, get_db
 from .security import decrypt_secret_payload, encrypt_secret_payload
@@ -141,7 +141,7 @@ class HostingPlatform:
             return dict(cur.fetchone())
 
     @staticmethod
-    def resolve_oci_image_digest(image_tag: str) -> str:
+    def resolve_oci_image_digest(image_tag: str, _pull_attempted: bool = False) -> str:
         """Resolves a real OCI image digest from local Docker/OCI runtime; fails closed if unavailable."""
         docker_bin = shutil.which("docker")
         if not docker_bin:
@@ -166,7 +166,117 @@ class HostingPlatform:
         raw_id = (res_id.stdout or "").strip()
         if res_id.returncode == 0 and raw_id.startswith("sha256:"):
             return raw_id
+        if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() == "docker" and not _pull_attempted:
+            HostingPlatform.ensure_image(image_tag)  # not local: pull it (raises a clear error if the pull fails)
+            return HostingPlatform.resolve_oci_image_digest(image_tag, _pull_attempted=True)
         raise ValueError(f"Cannot resolve real OCI digest for '{image_tag}': {res_id.stderr.strip() or 'image not found'}")
+
+    @staticmethod
+    def ensure_image(image: str, timeout: float = 900.0) -> None:
+        """Pulls `image` unless it is already present locally. Raises RuntimeError when the pull fails."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            raise RuntimeError(f"Cannot pull image '{image}': docker binary unavailable")
+        if subprocess.run([docker_bin, "image", "inspect", image], capture_output=True, text=True, check=False, timeout=15).returncode == 0:
+            return
+        try:
+            pull = subprocess.run([docker_bin, "pull", image], capture_output=True, text=True, check=False, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Pulling image '{image}' timed out after {int(timeout)}s") from exc
+        if pull.returncode != 0:
+            detail = (pull.stderr or pull.stdout or "").strip().splitlines()
+            raise RuntimeError(f"Image '{image}' is not available locally and could not be pulled: {detail[-1] if detail else 'docker pull failed'}")
+
+    @staticmethod
+    def ensure_network(name: str, labels: Optional[Dict[str, str]] = None) -> None:
+        """Creates a user-defined bridge network unless it exists (safe under concurrent creators)."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            raise RuntimeError(f"Cannot create network '{name}': docker binary unavailable")
+        if subprocess.run([docker_bin, "network", "inspect", name], capture_output=True, text=True, check=False, timeout=10).returncode == 0:
+            return
+        cmd = [docker_bin, "network", "create", "--driver", "bridge"]
+        for key, value in sorted((labels or {}).items()):
+            cmd.extend(["--label", f"{key}={value}"])
+        res = subprocess.run([*cmd, name], capture_output=True, text=True, check=False, timeout=20)
+        if res.returncode != 0 and "already exists" not in (res.stderr or ""):
+            raise RuntimeError(f"Could not create Docker network '{name}': {(res.stderr or '').strip()}")
+
+    @staticmethod
+    def connect_network(container: str, network: str, aliases: List[str]) -> None:
+        """Attaches a running container to `network` with `aliases` (no restart). Idempotent."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            raise RuntimeError("docker binary unavailable")
+        cmd = [docker_bin, "network", "connect"]
+        for alias in aliases:
+            cmd.extend(["--alias", alias])
+        res = subprocess.run([*cmd, network, container], capture_output=True, text=True, check=False, timeout=20)
+        if res.returncode != 0 and "already exists" not in (res.stderr or ""):
+            raise RuntimeError(f"Could not attach {container} to network '{network}': {(res.stderr or '').strip()}")
+
+    @staticmethod
+    def remove_network_if_empty(name: str) -> bool:
+        """Removes `name` only when no container is attached to it. Returns True when it is gone."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return False
+        res = subprocess.run([docker_bin, "network", "inspect", "--format", "{{len .Containers}}", name],
+                             capture_output=True, text=True, check=False, timeout=10)
+        if res.returncode != 0:
+            return "not found" in (res.stderr or "").lower()
+        if (res.stdout or "").strip() != "0":
+            return False
+        return subprocess.run([docker_bin, "network", "rm", name], capture_output=True, check=False, timeout=20).returncode == 0
+
+    # In-container readiness probes: a real login with the container's own credentials (never on the host argv).
+    _READY_PROBES: Dict[str, Tuple[str, str]] = {
+        "postgres": ('PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"', "1"),
+        "pgvector": ('PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"', "1"),
+        "mysql": ('MYSQL_PWD="$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$MYSQL_USER" -N -e "select 1" "$MYSQL_DATABASE"', "1"),
+        "mariadb": ('MYSQL_PWD="$MARIADB_PASSWORD" mariadb -h127.0.0.1 -u"$MARIADB_USER" -N -e "select 1" "$MARIADB_DATABASE"', "1"),
+        "mongodb": ('mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" '
+                    '--authenticationDatabase admin --eval "db.runCommand({ping:1}).ok"', "1"),
+        "redis": ("redis-cli -h 127.0.0.1 ping", "PONG"),
+        "valkey": ("valkey-cli -h 127.0.0.1 ping", "PONG"),
+    }
+
+    @classmethod
+    def _managed_service_ready(cls, container: str, svc_type: str, host_port: Optional[int], timeout: Optional[float] = None) -> bool:
+        """Running + Docker health (if any) + a protocol-level ping; a TCP connect alone is not enough
+        because Docker's port proxy accepts connections before (and after) the database listens."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return False
+        timeout = float(timeout if timeout is not None else os.getenv("FERELD_MANAGED_READY_TIMEOUT", "180"))
+        deadline = time.time() + timeout
+        probe = cls._READY_PROBES.get(svc_type)
+        while time.time() < deadline:
+            st = subprocess.run(
+                [docker_bin, "inspect", "--format", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", container],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            out = (st.stdout or "").strip().split()
+            if st.returncode != 0 or not out or out[0] != "true":
+                return False  # exited / crashed / removed
+            health = out[1] if len(out) > 1 else ""
+            if health == "unhealthy":
+                return False
+            if health == "healthy" and not probe:
+                return True
+            if probe and health in ("", "healthy"):
+                try:
+                    res = subprocess.run([docker_bin, "exec", container, "sh", "-c", probe[0]],
+                                         capture_output=True, text=True, check=False, timeout=20)
+                    lines = (res.stdout or "").strip().splitlines()
+                    if res.returncode == 0 and lines and lines[-1].strip() == probe[1]:
+                        return True
+                except subprocess.TimeoutExpired:
+                    pass
+            elif not probe and not health:
+                return cls._verify_container_health(host_port, healthcheck_path="", timeout=max(1.0, deadline - time.time()))
+            time.sleep(1.0)
+        return False
 
     @staticmethod
     def _run_docker_container(
@@ -181,6 +291,9 @@ class HostingPlatform:
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"ok": False, "host_port": None}
+        network = (run_options or {}).get("network")
+        if network:
+            HostingPlatform.ensure_network(network["name"], network.get("labels"))
         cmd = [docker_bin, "run", "-d", "--name", container_name, "-p", f"127.0.0.1::{port}"]
         if volume_mount:
             cmd.extend(["-v", volume_mount])
@@ -214,6 +327,11 @@ class HostingPlatform:
         if not run_options:
             return []
         args: List[str] = []
+        network = run_options.get("network")
+        if network:
+            args.extend(["--network", str(network["name"])])
+            for alias in network.get("aliases") or []:
+                args.extend(["--network-alias", str(alias)])
         for vol in run_options.get("volumes") or []:
             spec = f"{vol['source']}:{vol['target']}"
             args.extend(["-v", spec + (":ro" if vol.get("read_only") else "")])
@@ -929,27 +1047,39 @@ class HostingPlatform:
         template_type: str,
         name: str,
         launch_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        network: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        """Provisions a template service. `network` ({name, aliases}) attaches it to a user-defined Docker network."""
         tpl = SERVICE_TEMPLATES.get(template_type.lower())
         if not tpl:
             raise ValueError(f"Unsupported service template '{template_type}'; supported: {list(SERVICE_TEMPLATES.keys())}")
         sid = f"svc_{uuid.uuid4().hex[:10]}"
         pwd = secrets.token_urlsafe(16)
         internal_host = f"{name}.{org_id}.internal"
-        uri = f"{tpl['scheme']}://fereld:{pwd}@{internal_host}:{tpl['port']}/{name}"
+        svc_type = template_type.lower()
+        if tpl["scheme"] == "redis":
+            # requirepass sets the password of Redis/Valkey's `default` user; the path is a DB index.
+            uri = f"redis://default:{pwd}@{internal_host}:{tpl['port']}/0"
+        else:
+            uri = f"{tpl['scheme']}://fereld:{pwd}@{internal_host}:{tpl['port']}/{name}"
+            if svc_type == "mongodb":
+                uri += "?authSource=admin"  # the fereld user is created in the admin database
         enc_uri = encrypt_secret_payload({"uri": uri, "password": pwd})
         now = time.time()
 
         runtime_mode = os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower()
-        svc_type = template_type.lower()
+        error: Optional[str] = None
         svc_env: Dict[str, str] = {}
         svc_cmd: Optional[List[str]] = None
         vol_target = "/data"
-        if svc_type == "postgres":
+        if svc_type in ("postgres", "pgvector"):
             svc_env = {"POSTGRES_USER": "fereld", "POSTGRES_PASSWORD": pwd, "POSTGRES_DB": name}
             vol_target = "/var/lib/postgresql/data"
         elif svc_type == "mysql":
-            svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name}
+            svc_env = {"MYSQL_ROOT_PASSWORD": pwd, "MYSQL_DATABASE": name, "MYSQL_USER": "fereld", "MYSQL_PASSWORD": pwd}
+            vol_target = "/var/lib/mysql"
+        elif svc_type == "mariadb":
+            svc_env = {"MARIADB_ROOT_PASSWORD": pwd, "MARIADB_DATABASE": name, "MARIADB_USER": "fereld", "MARIADB_PASSWORD": pwd}
             vol_target = "/var/lib/mysql"
         elif svc_type == "mongodb":
             svc_env = {"MONGO_INITDB_ROOT_USERNAME": "fereld", "MONGO_INITDB_ROOT_PASSWORD": pwd}
@@ -959,11 +1089,16 @@ class HostingPlatform:
             svc_cmd = ["server", "/data"]
         elif svc_type == "redis":
             svc_cmd = ["redis-server", "--requirepass", pwd]
+            svc_env = {"REDISCLI_AUTH": pwd}  # lets the in-container readiness probe authenticate
+        elif svc_type == "valkey":
+            svc_cmd = ["valkey-server", "--requirepass", pwd]
+            svc_env = {"REDISCLI_AUTH": pwd, "VALKEYCLI_AUTH": pwd}
 
         if launch_runner is not None:
             ok = bool(launch_runner({"service_id": sid, "image": tpl["image"], "port": tpl["port"], "name": name, "env": svc_env}))
             status = "RUNNING" if ok else "FAILED"
         elif runtime_mode == "docker":
+            cls.ensure_image(tpl["image"])
             run_res = cls._run_docker_container(
                 f"fereld-svc-{sid}",
                 tpl["image"],
@@ -971,9 +1106,13 @@ class HostingPlatform:
                 env_vars=svc_env,
                 volume_mount=f"fereld-svc-{sid}-data:{vol_target}",
                 command_args=svc_cmd,
+                run_options={"network": network} if network else None,
             )
-            ok = bool(run_res.get("ok")) and cls._verify_container_health(run_res.get("host_port"), healthcheck_path="", timeout=10.0)
+            ok = bool(run_res.get("ok")) and cls._managed_service_ready(f"fereld-svc-{sid}", svc_type, run_res.get("host_port"))
             status = "RUNNING" if ok else "FAILED"
+            if not ok:
+                error = (f"container fereld-svc-{sid} did not become ready (exited, unhealthy or failed its {svc_type} "
+                         f"login check); see `docker logs fereld-svc-{sid}`") if run_res.get("ok") else "docker run failed"
         else:
             status = "PENDING_PROVISION"
 
@@ -997,6 +1136,7 @@ class HostingPlatform:
             "port": tpl["port"],
             "internal_host": internal_host,
             "status": status,
+            **({"error": error} if error else {}),
         }
 
     @classmethod

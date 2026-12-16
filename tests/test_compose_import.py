@@ -87,13 +87,17 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(web["image"], "ghcr.io/acme/web:1.2")  # ${TAG:-1.2} default
         self.assertEqual(web["port"], 8000)
         self.assertEqual(web["depends_on"], ["db", "cache"])
-        self.assertEqual(web["env"], {"REDIS_URL": "redis://cache:6379/0", "LOG_LEVEL": "info"})
-        self.assertEqual(web["secrets"], [{"name": "shop-web", "keys": ["DATABASE_URL", "STRIPE_API_KEY"]}])
+        # URLs pointing at a managed database become references that deploy resolves to the managed URI.
+        self.assertEqual(web["env"], {"DATABASE_URL": "${services.db.uri}", "REDIS_URL": "${services.cache.uri}", "LOG_LEVEL": "info"})
+        self.assertEqual(web["secrets"], [{"name": "shop-web", "keys": ["STRIPE_API_KEY"]}])
+        self.assertEqual(plan["actions"][-1]["config"]["service_uris"], {"DATABASE_URL": "db", "REDIS_URL": "cache"})
         self.assertLess(plan["order"].index("db"), plan["order"].index("web"))
         self.assertLess(plan["order"].index("cache"), plan["order"].index("web"))
         self.assertEqual({a["service"]: a["kind"] for a in plan["actions"]},
                          {"db": "managed_service", "cache": "managed_service", "web": "app"})
-        self.assertIn("fereld secret set shop-web DATABASE_URL=<value> STRIPE_API_KEY=<value>", preview)
+        self.assertIn("fereld secret set shop-web STRIPE_API_KEY=<value>\n", preview)
+        self.assertNotIn("DATABASE_URL=<value>", preview)
+        self.assertIn("env DATABASE_URL (a URL to 'db') became ${services.db.uri}", preview)
         self.assertIn("NEW empty volume", preview)
         self.assertIn("major version", preview)  # postgres:16 -> managed postgres 17
         self.assertIn("web.ports: extra port 9000:9000 dropped", preview)
@@ -110,7 +114,7 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(api["command"], ["gunicorn", "app:create_app()", "-b", "0.0.0.0:8080"])
         self.assertEqual(api["entrypoint"], "/docker-entrypoint.sh")
         self.assertEqual(api["port"], 8080)
-        self.assertEqual((api["cpu"], api["memory"]), (1.5, "512M"))
+        self.assertEqual((api["cpu"], api["memory"]), (1.5, "512m"))
         self.assertEqual((parsed["services"]["worker"]["cpu"], parsed["services"]["worker"]["memory"]), (2, "1g"))
         self.assertEqual(api["secrets"], [{"name": "build-app-api", "keys": ["SECRET_KEY"]},
                                           {"name": "jwt-signing", "keys": ["JWT_KEY"]}])
@@ -278,6 +282,16 @@ class ComposeConversionUnitTests(unittest.TestCase):
         res = self.convert("services:\n  a:\n    image: x\n    environment:\n      DB: mysql://u:p4ssw0rd@db/x\n")
         self.assertEqual(res.manifest["services"]["a"]["secrets"][0]["keys"], ["DB"])
         self.assertNotIn("env", res.manifest["services"]["a"])
+
+    def test_compose_byte_units_become_manifest_memory(self):
+        for given, want in (("128mb", "128m"), ("1GB", "1g"), ("512M", "512m"), ("8192KB", "8192k"), ("1.5g", "1.5g"),
+                            (268435456, "268435456")):
+            res = self.convert(f"services:\n  a:\n    image: x\n    mem_limit: {given}\n")
+            self.assertEqual(res.manifest["services"]["a"]["memory"], want)
+            parse_manifest(yaml.safe_dump(res.manifest))
+        res = self.convert("services:\n  a:\n    image: x\n    mem_limit: lots\n")
+        self.assertNotIn("memory", res.manifest["services"]["a"])
+        self.assertTrue(any("a.memory" in u for u in res.unsupported))
 
     def test_third_party_registry_postgres_is_not_a_template(self):
         res = self.convert("services:\n  db:\n    image: quay.io/someone/postgres:16\n")

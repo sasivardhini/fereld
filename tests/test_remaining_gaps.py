@@ -243,3 +243,47 @@ class CronRunClaimTests(IsolatedDatabaseTestCase):
         with patch("control_plane.scheduler.state.find_worker_and_reserve_gpus") as find:
             asyncio.run(CronScheduler()._trigger_job(stale))
         find.assert_not_called()
+
+
+class LeaderFenceTests(IsolatedDatabaseTestCase):
+    def test_still_leader_tracks_holder_token_and_expiry(self):
+        from control_plane.ha_coordinator import HACoordinator
+
+        now = time.time()
+        a = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id="cp-a", ttl_seconds=15, now=now)
+        self.assertTrue(a["is_leader"])
+        self.assertTrue(HACoordinator.still_leader(a["fencing_token"], holder_id="cp-a", now=now + 1))
+        # cp-a stalls past its TTL and cp-b takes over with a higher token.
+        b = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id="cp-b", ttl_seconds=15, now=now + 20)
+        self.assertTrue(b["is_leader"])
+        self.assertGreater(b["fencing_token"], a["fencing_token"])
+        self.assertFalse(HACoordinator.still_leader(a["fencing_token"], holder_id="cp-a", now=now + 21))
+        self.assertFalse(HACoordinator.still_leader(b["fencing_token"], holder_id="cp-a", now=now + 21))
+        self.assertTrue(HACoordinator.still_leader(b["fencing_token"], holder_id="cp-b", now=now + 21))
+        self.assertFalse(HACoordinator.still_leader(b["fencing_token"], holder_id="cp-b", now=now + 40))
+
+    def test_scheduler_stops_leader_work_when_lease_is_lost_mid_iteration(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+
+        from control_plane.database import Database
+        from control_plane.scheduler import CronScheduler
+
+        Database.save_cron_job({
+            "job_key": "app/fn", "org_id": "org-a", "app_name": "app", "function_name": "fn",
+            "schedule_type": "PERIOD", "schedule_expr": "60", "image": "python:3.10-slim",
+            "volumes": {}, "gpu": False, "timeout": 30, "payload_b64": "x", "next_run_at": time.time() - 1,
+        })
+        sched = CronScheduler()
+        sched.is_running = True
+
+        async def stop_after_one(*_a, **_k):
+            sched.is_running = False
+
+        with patch("control_plane.scheduler.HACoordinator.still_leader", return_value=False), \
+             patch("control_plane.scheduler.state.dispatch_next_pending", new=AsyncMock()) as dispatch, \
+             patch.object(CronScheduler, "_trigger_job", new=AsyncMock()) as trigger, \
+             patch("control_plane.scheduler.asyncio.sleep", new=AsyncMock(side_effect=stop_after_one)):
+            asyncio.run(sched._loop())
+        dispatch.assert_not_called()
+        trigger.assert_not_called()

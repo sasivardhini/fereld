@@ -230,6 +230,16 @@ class CronScheduler:
                 if not lease["is_leader"]:
                     await asyncio.sleep(2)
                     continue
+                fence = lease["fencing_token"]
+
+                def fenced() -> bool:
+                    # Re-checked before each leader-only step: a leader paused past its lease TTL and
+                    # replaced must not carry on. Row-level guards (task fencing tokens, the cron
+                    # compare-and-set, atomic task claims) still protect each individual write.
+                    if HACoordinator.still_leader(fence):
+                        return True
+                    log.warning("Scheduler lost the leader lease (token %s) mid-iteration; stopping leader work", fence)
+                    return False
 
                 # 2b. Reclaim expired durable task leases, reroute dead-replica messages, & enforce deadlines
                 HACoordinator.reroute_dead_replica_messages()
@@ -258,6 +268,9 @@ class CronScheduler:
                         await state._emit_terminal_failure(state.tasks[tid], dt.get("error") or "Deadline exceeded")
 
                 # 1c. Dispatch any queued or retry-ready tasks
+                if not fenced():
+                    await asyncio.sleep(2)
+                    continue
                 await state.dispatch_next_pending()
 
                 # 2. Enforce Sandbox TTL expirations
@@ -267,6 +280,9 @@ class CronScheduler:
                 Database.expire_stale_ha_nodes(ttl_seconds=15.0)
 
                 # 3b. Execute queued GitHub webhook deployment jobs non-blockingly in background thread executor
+                if not fenced():
+                    await asyncio.sleep(2)
+                    continue
                 if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() == "docker":
                     from .hosting import HostingPlatform
                     if not getattr(self, "_webhook_task", None) or self._webhook_task.done():
@@ -282,11 +298,13 @@ class CronScheduler:
 
                     next_run = job.get("next_run_at", 0)
                     if now >= next_run:
+                        if not fenced():
+                            break
                         await self._trigger_job(job)
 
                 # 5. Scheduled backups when FERELD_BACKUP_DIR is configured
                 bkp_dir = os.getenv("FERELD_BACKUP_DIR", "").strip()
-                if bkp_dir:
+                if bkp_dir and fenced():
                     interval = float(os.getenv("FERELD_BACKUP_INTERVAL_SECONDS", "3600"))
                     if (now - self._last_backup_at) >= interval:
                         self._last_backup_at = now

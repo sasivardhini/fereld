@@ -995,6 +995,16 @@ def main():
     del_parser = secret_sub.add_parser("delete", help="Delete a secret")
     del_parser.add_argument("name", help="Secret name to delete")
 
+    # fereld service
+    service_parser = subparsers.add_parser("service", help="Managed services of a deployed fereld.yaml stack")
+    service_sub = service_parser.add_subparsers(dest="service_cmd")
+    uri_parser = service_sub.add_parser("uri", help="Print a managed service's connection URI (contains its password)")
+    uri_parser.add_argument("stack", help="Manifest (stack) name")
+    uri_parser.add_argument("service", help="Service name in fereld.yaml, e.g. db")
+    uri_parser.add_argument("--host", action="store_true",
+                            help="Print the URI published on the control-plane host instead of the in-network one")
+    uri_parser.add_argument("--json", action="store_true", help="Print every connection field as JSON")
+
     # fereld status
     status_parser = subparsers.add_parser("status", help="Show cluster status, workers, and tasks")
     status_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
@@ -1310,6 +1320,22 @@ def main():
     elif args.command == "tunnel":
         run_tunnel(args.port, image=args.image, gpu=args.gpu)
 
+    elif args.command == "service":
+        if args.service_cmd != "uri":
+            print("usage: fereld service uri <stack> <service> [--host] [--json]")
+            sys.exit(2)
+        from urllib.parse import quote
+
+        res = api_request(f"/v1/hosting/manifests/{quote(args.stack, safe='')}/services/{quote(args.service, safe='')}/connection")
+        if args.json:
+            print(json.dumps(res, indent=2))
+        elif args.host:
+            if not res.get("host_uri"):
+                print("error: the service has no published host port", file=sys.stderr)
+                sys.exit(1)
+            print(res["host_uri"])
+        else:
+            print(res["uri"])
     elif args.command == "secret":
         if args.secret_cmd == "set":
             env_vars = {}
