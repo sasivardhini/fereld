@@ -118,6 +118,29 @@ class HACoordinator:
                 "expires_at": float(row["expires_at"]),
             }
 
+    @staticmethod
+    def still_leader(
+        fencing_token: int,
+        lease_name: str = "scheduler_leader",
+        holder_id: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> bool:
+        """True only if this node still holds `lease_name` with the same fencing token and the lease
+        has not expired. Leader-only work checks this between steps, so a leader that was paused past
+        its TTL (and replaced) stops instead of finishing the iteration."""
+        nid = holder_id or HACoordinator.get_node_id()
+        ts = now if now is not None else time.time()
+        with db_transaction() as (conn, cur):
+            cur.execute(
+                "SELECT holder_id, fencing_token, expires_at FROM scheduler_leases WHERE lease_name = ?",
+                (lease_name,),
+            )
+            row = cur.fetchone()
+        if not row:
+            return False
+        row = dict(row)
+        return row["holder_id"] == nid and int(row["fencing_token"]) == int(fencing_token) and float(row["expires_at"]) >= ts
+
     # ---------------- Leadership transfer ----------------
     # A transfer request is stored as a companion row `<lease_name>:transfer` in `scheduler_leases`
     # whose holder_id is the target node and whose expires_at is the request deadline. It never grants
