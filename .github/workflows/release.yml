@@ -1,0 +1,83 @@
+# Release: build the Python package, generate an SBOM, attest build provenance and
+# create a GitHub release when a tag like v1.8.0 is pushed.
+#
+# This workflow deliberately does NOT publish to PyPI or npm. Publishing to a public
+# package registry needs the maintainer's explicit approval and a separately
+# configured trusted publisher; add that as its own reviewed change.
+#
+# Actions are pinned by full commit SHA; Dependabot keeps the pins current.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, attest and create GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write      # create the GitHub release and upload assets
+      id-token: write      # Sigstore signing for build provenance
+      attestations: write  # store the provenance attestation
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Check tag matches package version
+        run: |
+          pkg_version=$(python - <<'PY'
+          import re, pathlib
+          text = pathlib.Path("sdk/pyproject.toml").read_text()
+          print(re.search(r'^version\s*=\s*"([^"]+)"', text, re.M).group(1))
+          PY
+          )
+          if [ "v${pkg_version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match sdk/pyproject.toml version ${pkg_version}" >&2
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build twine
+          python -m build sdk/ --outdir dist/
+          twine check dist/*
+
+      - name: Generate CycloneDX SBOM for the source tree
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: fereld-${{ github.ref_name }}-sbom.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attest build provenance for dist/*
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Write checksums
+        run: |
+          sha256sum dist/* fereld-${GITHUB_REF_NAME}-sbom.cdx.json > SHA256SUMS
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            dist/*
+            fereld-${{ github.ref_name }}-sbom.cdx.json
+            SHA256SUMS

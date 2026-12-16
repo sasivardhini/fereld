@@ -155,6 +155,26 @@ def teardown_command(target: str, delete_data: bool = False, yes: bool = False, 
     return 1 if res.get("errors") else 0
 
 
+def manifest_rollback_command(target: str, yes: bool = False, as_json: bool = False) -> int:
+    """Roll a fereld.yaml stack back to its previous successful revision (data is not rolled back)."""
+    name = _stack_name(target)
+    if not yes:
+        if not sys.stdin.isatty():
+            print("error: refusing to roll back without confirmation; pass --yes", file=sys.stderr)
+            return 2
+        print(f"Stack '{name}' returns to its previous revision. Database contents are NOT rolled back.")
+        if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Aborted.")
+            return 1
+    res = api_request(f"/v1/hosting/manifests/{urllib.parse.quote(name, safe='')}/rollback?confirm=true", method="POST")
+    if as_json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Stack {name} rolled back: {res.get('status', 'done')}"
+              + (f" (revision {res.get('revision')})" if res.get("revision") is not None else ""))
+    return 0 if str(res.get("status", "")).upper() not in ("FAILED", "ERROR") else 1
+
+
 def manifest_drift_command(target: str, as_json: bool = False) -> int:
     if str(target).endswith((".yaml", ".yml")) and os.path.isfile(target):
         with open(target, "r", encoding="utf-8") as fh:
@@ -987,6 +1007,11 @@ def main():
     drift_parser.add_argument("target", help="Path to fereld.yaml or a deployed stack name")
     drift_parser.add_argument("--json", action="store_true", help="Print the raw drift report as JSON")
 
+    rollback_parser = subparsers.add_parser("rollback", help="Roll a fereld.yaml stack back to its previous revision (data is not rolled back)")
+    rollback_parser.add_argument("target", help="Stack name or fereld.yaml path")
+    rollback_parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
+    rollback_parser.add_argument("--json", action="store_true")
+
     teardown_parser = subparsers.add_parser("teardown", help="Tear down a deployed fereld.yaml stack (keeps databases and volumes)")
     teardown_parser.add_argument("target", help="Deployed stack name or path to its fereld.yaml")
     teardown_parser.add_argument("--delete-data", action="store_true",
@@ -1353,6 +1378,9 @@ def main():
 
     elif args.command == "drift":
         sys.exit(manifest_drift_command(args.target, as_json=bool(args.json)))
+
+    elif args.command == "rollback":
+        sys.exit(manifest_rollback_command(args.target, yes=bool(args.yes), as_json=bool(args.json)))
 
     elif args.command == "teardown":
         sys.exit(teardown_command(args.target, delete_data=bool(args.delete_data), yes=bool(args.yes), as_json=bool(args.json)))

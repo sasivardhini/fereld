@@ -2,6 +2,8 @@
 
 Trusted Linux/macOS operator only. Docker and repository access are privileged.
 A rollback reapplies source configuration, not database state or immutable images.
+Each deploy and rollback first backs up running databases (see recovery.py),
+so data can be restored with `fereld host restore` if a release changed it.
 """
 from contextlib import contextmanager
 import hashlib
@@ -96,7 +98,7 @@ def _release_checkout(directory, repo, ref, manifest):
     return {"id": release_id, "commit": sha, "manifest": manifest}
 
 
-def _apply(directory, project, release, timeout):
+def _apply(directory, project, release, timeout, harden=True, snapshot=True):
     if not re.fullmatch(r"[0-9a-f]{32}", release["id"]):
         raise ValueError("Invalid stored release ID")
     checkout = directory / "releases" / release["id"]
@@ -105,19 +107,21 @@ def _apply(directory, project, release, timeout):
         raise ValueError("Stored release checkout was modified; refusing deployment")
     path = _manifest(checkout, release["manifest"])
     subprocess.run(compose_command(project, str(path), "validate"), check=True)
-    cmd = compose_command(project, str(path), "deploy", wait_timeout=timeout)
+    from .hosting import prepare_deploy
+    extra = prepare_deploy(project, str(path), harden, snapshot)
+    cmd = compose_command(project, str(path), "deploy", wait_timeout=timeout, extra_files=extra)
     # This project is owned by the release manager. Remove old service
     # containers, but never delete named volumes.
     subprocess.run(cmd + ["--remove-orphans"], check=True)
 
 
-def _operation(directory, state, project, release, timeout, kind):
+def _operation(directory, state, project, release, timeout, kind, harden=True, snapshot=True):
     entry = {"kind": kind, "release": release, "status": "running", "timestamp": time.time()}
     state["operations"].append(entry)
     _save(directory, state)
     try:
-        _apply(directory, project, release, timeout)
-    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt):
+        _apply(directory, project, release, timeout, harden, snapshot)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, KeyboardInterrupt):
         entry["status"] = "failed"
         _save(directory, state)
         raise
@@ -149,9 +153,10 @@ def run_release(args):
                 release = next((item for item in reversed(candidates) if item["id"] == args.release), None)
                 if release is None:
                     raise ValueError("Unknown successful release ID; use host history")
-            _operation(directory, state, args.project, release, args.wait_timeout, args.host_action)
+            _operation(directory, state, args.project, release, args.wait_timeout, args.host_action,
+                       not getattr(args, "no_harden", False), not getattr(args, "no_snapshot", False))
             print(json.dumps(release))
         return 0
-    except (OSError, ValueError, ImportError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+    except (OSError, ValueError, RuntimeError, ImportError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
         print(f"Fereld release failed: {exc}. Inspect history and actual Compose state before retrying.", file=sys.stderr)
         return 1
