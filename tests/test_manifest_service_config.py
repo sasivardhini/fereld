@@ -251,6 +251,7 @@ services:
       interval: 1s
       timeout: 2s
       retries: 5
+      start_period: 30s
     cpu: 0.5
     memory: 128m
 """
