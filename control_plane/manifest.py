@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import yaml
@@ -11,6 +12,199 @@ log = logging.getLogger("fereld.manifest")
 # Managed-service template categories whose containers own persistent data. The reconciler never
 # removes, replaces or "repairs" these implicitly: they are preserved and reported for manual action.
 DATA_BEARING_CATEGORIES = frozenset({"database", "vector-db", "storage"})
+
+
+# Per-service runtime configuration applied to image-based app/worker services (e.g. from `fereld import compose`).
+CONFIG_KEYS = ("env", "secrets", "volumes", "command", "entrypoint", "working_dir", "user", "healthcheck", "cpu", "memory")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_VOLUME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+_USER_RE = re.compile(r"^[A-Za-z0-9_.-]+(:[A-Za-z0-9_.-]+)?$")
+_DURATION_RE = re.compile(r"^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$")
+_MEMORY_RE = re.compile(r"^\d+(\.\d+)?[bkmg]?$")
+_DURATION_NS = {"ns": 1, "us": 1_000, "ms": 1_000_000, "s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
+_MEMORY_MULT = {"b": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
+
+
+def _duration(sname: str, field: str, value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"Service '{sname}' healthcheck.{field} must be a duration such as '10s' or a number of seconds")
+    if isinstance(value, (int, float)):
+        if value < 0:
+            raise ValueError(f"Service '{sname}' healthcheck.{field} must not be negative")
+        return f"{int(value) if float(value).is_integer() else value}s"
+    if not _DURATION_RE.match(value.strip()):
+        raise ValueError(f"Service '{sname}' healthcheck.{field} '{value}' is not a duration such as '10s', '1m30s' or '500ms'")
+    return value.strip()
+
+
+def duration_ns(value: str) -> int:
+    total = 0.0
+    for num, _frac, unit in re.findall(r"(\d+(\.\d+)?)(ns|us|ms|s|m|h)", value):
+        total += float(num) * _DURATION_NS[unit]
+    return int(total)
+
+
+def memory_bytes(value: str) -> int:
+    v = str(value).strip().lower()
+    unit = v[-1] if v[-1] in _MEMORY_MULT else "b"
+    return int(float(v.rstrip("bkmg")) * _MEMORY_MULT[unit])
+
+
+def _argv(sname: str, field: str, value: Any) -> List[str]:
+    import shlex
+
+    if isinstance(value, str):
+        if not value.strip():
+            raise ValueError(f"Service '{sname}' {field} must not be empty")
+        try:
+            return shlex.split(value)
+        except ValueError as exc:
+            raise ValueError(f"Service '{sname}' {field} is not a valid shell-style command: {exc}") from exc
+    if isinstance(value, list) and value and all(isinstance(v, (str, int, float)) and not isinstance(v, bool) for v in value):
+        return [str(v) for v in value]
+    raise ValueError(f"Service '{sname}' {field} must be a string or a non-empty list of strings")
+
+
+def _abs_container_path(sname: str, field: str, value: Any) -> str:
+    if not isinstance(value, str) or not value.startswith("/") or ".." in value.split("/") or ":" in value or "," in value:
+        raise ValueError(f"Service '{sname}' {field} must be an absolute container path without '..', ':' or ','")
+    return value
+
+
+def service_config(sname: str, service: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Validates and normalizes the per-service runtime keys; None when the service declares none."""
+    present = [k for k in CONFIG_KEYS if k in service]
+    if not present:
+        if "build" in service:
+            _validate_build(sname, service["build"])
+        return None
+    if any(k in service for k in ("template", "engine")):
+        raise ValueError(
+            f"Service '{sname}': {', '.join(present)} only apply to image-based app/worker services, not template or engine services"
+        )
+    cfg: Dict[str, Any] = {}
+    if "env" in service:
+        env = service["env"]
+        if not isinstance(env, dict):
+            raise ValueError(f"Service '{sname}' env must be a mapping of NAME: value")
+        out = {}
+        for k, v in env.items():
+            if not isinstance(k, str) or not _ENV_KEY_RE.match(k):
+                raise ValueError(f"Service '{sname}' env key {k!r} is not a valid environment variable name")
+            if v is None or isinstance(v, (dict, list)):
+                raise ValueError(f"Service '{sname}' env value for '{k}' must be a string, number or boolean")
+            out[k] = ("true" if v else "false") if isinstance(v, bool) else str(v)
+        cfg["env"] = dict(sorted(out.items()))
+    if "secrets" in service:
+        secrets = service["secrets"]
+        if not isinstance(secrets, list):
+            raise ValueError(f"Service '{sname}' secrets must be a list of {{name, keys}} entries")
+        norm = []
+        for entry in secrets:
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+                raise ValueError(f"Service '{sname}' secrets entries require a 'name' (a Fereld secret name)")
+            keys = entry.get("keys")
+            if keys is not None and (not isinstance(keys, list) or not keys or any(not isinstance(k, str) or not _ENV_KEY_RE.match(k) for k in keys)):
+                raise ValueError(f"Service '{sname}' secret '{entry['name']}' keys must be a non-empty list of variable names")
+            extra = set(entry) - {"name", "keys"}
+            if extra:
+                raise ValueError(f"Service '{sname}' secret '{entry['name']}' has unsupported fields: {sorted(extra)}")
+            norm.append({"name": entry["name"].strip(), "keys": sorted(keys) if keys else None})
+        cfg["secrets"] = norm
+    if "volumes" in service:
+        vols = service["volumes"]
+        if not isinstance(vols, list):
+            raise ValueError(f"Service '{sname}' volumes must be a list")
+        norm_v = []
+        targets = set()
+        for vol in vols:
+            if not isinstance(vol, dict):
+                raise ValueError(f"Service '{sname}' volume entries must be mappings ({{volume, target, read_only}})")
+            if "bind" in vol:
+                raise ValueError(
+                    f"Service '{sname}' bind mount of host path {vol.get('bind')!r} is not allowed: Fereld has no host-path "
+                    "allowlist policy for manifest deployments. Use a named volume instead ({volume: <name>, target: <path>})."
+                )
+            if not isinstance(vol.get("volume"), str) or not _VOLUME_NAME_RE.match(vol["volume"]):
+                raise ValueError(f"Service '{sname}' volume name {vol.get('volume')!r} must match [A-Za-z0-9][A-Za-z0-9_.-]*")
+            target = _abs_container_path(sname, "volume target", vol.get("target"))
+            if target in targets:
+                raise ValueError(f"Service '{sname}' mounts two volumes at {target}")
+            targets.add(target)
+            ro = vol.get("read_only", False)
+            if not isinstance(ro, bool):
+                raise ValueError(f"Service '{sname}' volume read_only must be a boolean")
+            extra = set(vol) - {"volume", "target", "read_only"}
+            if extra:
+                raise ValueError(f"Service '{sname}' volume '{vol['volume']}' has unsupported fields: {sorted(extra)}")
+            norm_v.append({"volume": vol["volume"], "target": target, "read_only": ro})
+        cfg["volumes"] = norm_v
+    for key in ("command", "entrypoint"):
+        if key in service:
+            cfg[key] = _argv(sname, key, service[key])
+    if "working_dir" in service:
+        cfg["working_dir"] = _abs_container_path(sname, "working_dir", service["working_dir"])
+    if "user" in service:
+        user = service["user"]
+        if isinstance(user, int) and not isinstance(user, bool):
+            user = str(user)
+        if not isinstance(user, str) or not _USER_RE.match(user):
+            raise ValueError(f"Service '{sname}' user must look like 'name', 'uid' or 'uid:gid'")
+        cfg["user"] = user
+    if "healthcheck" in service:
+        hc = service["healthcheck"]
+        if not isinstance(hc, dict) or "test" not in hc:
+            raise ValueError(f"Service '{sname}' healthcheck must be a mapping with a 'test'")
+        extra = set(hc) - {"test", "interval", "timeout", "retries", "start_period"}
+        if extra:
+            raise ValueError(f"Service '{sname}' healthcheck has unsupported fields: {sorted(extra)}")
+        test = hc["test"]
+        if test == "NONE" or test == ["NONE"]:
+            cfg["healthcheck"] = {"test": ["NONE"]}
+        else:
+            if isinstance(test, list) and test and test[0] in ("CMD", "CMD-SHELL"):
+                argv = _argv(sname, "healthcheck.test", test[1:])
+                shell = argv[0] if test[0] == "CMD-SHELL" and len(argv) == 1 else __import__("shlex").join(argv)
+            elif isinstance(test, str) and test.strip():
+                shell = test.strip()
+            else:
+                raise ValueError(f"Service '{sname}' healthcheck.test must be a shell string, [CMD, ...], [CMD-SHELL, cmd] or NONE")
+            norm_hc: Dict[str, Any] = {"test": ["CMD-SHELL", shell]}
+            for field in ("interval", "timeout", "start_period"):
+                if field in hc:
+                    norm_hc[field] = _duration(sname, field, hc[field])
+            if "retries" in hc:
+                if type(hc["retries"]) is not int or hc["retries"] < 0:
+                    raise ValueError(f"Service '{sname}' healthcheck.retries must be a non-negative integer")
+                norm_hc["retries"] = hc["retries"]
+            cfg["healthcheck"] = norm_hc
+    if "cpu" in service:
+        cpu = service["cpu"]
+        if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not 0 < cpu <= 512:
+            raise ValueError(f"Service '{sname}' cpu must be a number of CPUs greater than 0")
+        cfg["cpu"] = float(cpu)
+    if "memory" in service:
+        mem = service["memory"]
+        if isinstance(mem, bool) or not isinstance(mem, (int, str)) or (isinstance(mem, str) and not _MEMORY_RE.match(mem.strip().lower())):
+            raise ValueError(f"Service '{sname}' memory must be bytes (integer) or a size such as '512m' or '2g'")
+        mem_s = str(mem).strip().lower()
+        if memory_bytes(mem_s) < 6 * 1024 * 1024:
+            raise ValueError(f"Service '{sname}' memory must be at least 6m (Docker minimum)")
+        cfg["memory"] = mem_s
+    if "build" in service:
+        _validate_build(sname, service["build"])
+    return cfg
+
+
+def _validate_build(sname: str, build: Any) -> None:
+    if isinstance(build, str):
+        return
+    if not isinstance(build, dict) or not isinstance(build.get("context", ""), str):
+        raise ValueError(f"Service '{sname}' build must be a context path or a mapping {{context, dockerfile, args}}")
+    if "dockerfile" in build and not isinstance(build["dockerfile"], str):
+        raise ValueError(f"Service '{sname}' build.dockerfile must be a string")
+    if "args" in build and not isinstance(build["args"], dict):
+        raise ValueError(f"Service '{sname}' build.args must be a mapping")
 
 
 def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
@@ -45,6 +239,7 @@ def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
         port = service.get("port", 8080)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Service port must be an integer from 1 to 65535")
+        service_config(name_in_manifest, service)
     policies = data.get("policies", {})
     if not isinstance(policies, dict):
         raise ValueError("Manifest 'policies' must be a mapping")
@@ -111,10 +306,14 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
                 "image": svc.get("image"),
             })
 
-    # `required: false` is recorded only when explicitly set so existing spec hashes stay stable.
+    # `required: false` and runtime config are recorded only when declared so existing spec hashes stay stable.
     for action in actions:
         if services[action["service"]].get("required") is False:
             action["required"] = False
+        if action["kind"] in ("app", "worker"):
+            cfg = service_config(action["service"], services[action["service"]])
+            if cfg:
+                action["config"] = cfg
 
     from .hosting import SERVICE_TEMPLATES
 
@@ -304,6 +503,8 @@ def _is_data_bearing(org_id: str, rec: Dict[str, Any]) -> bool:
     if kind == "managed_service":
         tpl = SERVICE_TEMPLATES.get(str(rec.get("template") or "").lower()) or {}
         return tpl.get("category") in DATA_BEARING_CATEGORIES
+    if kind in ("app", "worker") and (rec.get("config") or {}).get("volumes"):
+        return True
     if kind in ("app", "worker") and rec.get("app_id"):
         row = _query_one("SELECT COUNT(*) AS n FROM app_volumes WHERE app_id = ? AND org_id = ?", (rec["app_id"], org_id))
         return bool(row and int(row["n"] or 0) > 0)
@@ -331,7 +532,67 @@ def _add_diff(comp: Dict[str, Any], field: str, expected: Any, actual: Any, repa
     comp["diffs"].append({"field": field, "expected": expected, "actual": actual, "repairable": repairable})
 
 
-def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
+def _check_app_config(org_id: str, stack: Optional[str], name: str, rec: Dict[str, Any], ctr: Dict[str, Any], comp: Dict[str, Any]) -> None:
+    """Compares declared runtime config (env, secrets, volumes, command, healthcheck, limits...) with the container."""
+    config = rec.get("config") or {}
+    if not config:
+        return
+    cfg = ctr.get("Config") or {}
+    host = ctr.get("HostConfig") or {}
+    env: Dict[str, str] = {}
+    for item in cfg.get("Env") or []:
+        key, _, value = str(item).partition("=")
+        env[key] = value
+    for key, value in (config.get("env") or {}).items():
+        if env.get(key) != value:
+            _add_diff(comp, f"env.{key}", value, env.get(key))
+    if config.get("secrets"):
+        try:
+            current = resolve_secret_env(org_id, name, config)
+        except RuntimeError as exc:
+            current = None
+            comp["warnings"].append(str(exc))
+        for sec in config["secrets"]:
+            for key in sec.get("keys") or sorted((current or {}).keys()):
+                if key not in env:
+                    _add_diff(comp, f"secret.{sec['name']}.{key}", "set", "unset")
+                elif current is not None and key in current and current[key] != env[key]:
+                    # Values are compared, never reported.
+                    _add_diff(comp, f"secret.{sec['name']}.{key}", "<current secret value>", "<stale value>")
+    mounts = {m.get("Destination"): m for m in ctr.get("Mounts") or []}
+    for vol in config.get("volumes") or []:
+        expected = stack_volume_name(org_id, stack, vol["volume"]) if stack else None
+        mount = mounts.get(vol["target"])
+        actual = None if not mount else f"{mount.get('Type')}:{mount.get('Name') or mount.get('Source')}{'' if mount.get('RW', True) else ':ro'}"
+        want = f"volume:{expected or vol['volume']}{':ro' if vol['read_only'] else ''}"
+        if not mount or mount.get("Type") != "volume" or (expected and mount.get("Name") != expected) or bool(mount.get("RW", True)) == bool(vol["read_only"]):
+            _add_diff(comp, f"volume.{vol['target']}", want, actual)
+    want_ep, want_cmd = _expected_argv(config)
+    if want_ep is not None and list(cfg.get("Entrypoint") or []) != want_ep:
+        _add_diff(comp, "entrypoint", want_ep, cfg.get("Entrypoint"))
+    if want_cmd is not None and list(cfg.get("Cmd") or []) != want_cmd:
+        _add_diff(comp, "command", want_cmd, cfg.get("Cmd"))
+    if config.get("working_dir") and cfg.get("WorkingDir") != config["working_dir"]:
+        _add_diff(comp, "working_dir", config["working_dir"], cfg.get("WorkingDir"))
+    if config.get("user") and cfg.get("User") != config["user"]:
+        _add_diff(comp, "user", config["user"], cfg.get("User"))
+    hc = config.get("healthcheck")
+    if hc:
+        actual_hc = cfg.get("Healthcheck") or {}
+        if list(actual_hc.get("Test") or []) != hc["test"]:
+            _add_diff(comp, "healthcheck.test", hc["test"], actual_hc.get("Test"))
+        for field, docker_field in (("interval", "Interval"), ("timeout", "Timeout"), ("start_period", "StartPeriod")):
+            if field in hc and int(actual_hc.get(docker_field) or 0) != duration_ns(hc[field]):
+                _add_diff(comp, f"healthcheck.{field}", hc[field], f"{int(actual_hc.get(docker_field) or 0) / 1e9:g}s")
+        if "retries" in hc and int(actual_hc.get("Retries") or 0) != hc["retries"]:
+            _add_diff(comp, "healthcheck.retries", hc["retries"], actual_hc.get("Retries"))
+    if config.get("cpu") is not None and int(host.get("NanoCpus") or 0) != int(round(config["cpu"] * 1e9)):
+        _add_diff(comp, "cpu", config["cpu"], (host.get("NanoCpus") or 0) / 1e9)
+    if config.get("memory") is not None and int(host.get("Memory") or 0) != memory_bytes(config["memory"]):
+        _add_diff(comp, "memory", config["memory"], host.get("Memory"))
+
+
+def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any], stack: Optional[str] = None) -> None:
     import time
 
     app_id = rec.get("app_id")
@@ -391,6 +652,7 @@ def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any]) -> None
     bound = set(((ctr.get("HostConfig") or {}).get("PortBindings") or {}).keys()) | set(((ctr.get("Config") or {}).get("ExposedPorts") or {}).keys())
     if f"{port}/tcp" not in bound:
         _add_diff(comp, "port", port, sorted(bound))
+    _check_app_config(org_id, stack, comp["component"], rec, ctr, comp)
     health = state.get("Health") or {}
     if health.get("Status"):
         comp["healthy"] = health["Status"] == "healthy"
@@ -506,7 +768,7 @@ def _inspect_inference(rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
         _add_diff(comp, "model", model, served[:20], repairable=False)
 
 
-def inspect_component(org_id: str, name: str, rec: Dict[str, Any]) -> Dict[str, Any]:
+def inspect_component(org_id: str, name: str, rec: Dict[str, Any], stack: Optional[str] = None) -> Dict[str, Any]:
     """Compares one recorded (desired) component against what is actually running."""
     comp = _new_component(name, rec)
     apply_state = rec.get("apply_state")
@@ -523,7 +785,7 @@ def inspect_component(org_id: str, name: str, rec: Dict[str, Any]) -> Dict[str, 
     try:
         kind = rec.get("kind")
         if kind in ("app", "worker"):
-            _inspect_app(org_id, rec, comp)
+            _inspect_app(org_id, rec, comp, stack)
         elif kind == "managed_service":
             _inspect_managed_service(org_id, rec, comp)
         elif kind == "inference":
@@ -550,8 +812,8 @@ def _ordered_names(services: Dict[str, Any], order: Optional[List[str]]) -> List
     return names + sorted(n for n in services if n not in names)
 
 
-def _inspect_services(org_id: str, services: Dict[str, Any], order: Optional[List[str]] = None) -> List[Dict[str, Any]]:
-    return [inspect_component(org_id, n, services[n]) for n in _ordered_names(services, order)]
+def _inspect_services(org_id: str, services: Dict[str, Any], order: Optional[List[str]] = None, stack: Optional[str] = None) -> List[Dict[str, Any]]:
+    return [inspect_component(org_id, n, services[n], stack) for n in _ordered_names(services, order)]
 
 
 def _apply_complete(services: Dict[str, Any]) -> bool:
@@ -614,7 +876,7 @@ def manifest_drift(org_id: str, name: str, manifest: Optional[Dict[str, Any]] = 
         return None
     services = json.loads(row.get("services_json") or "{}")
     order = json.loads(row.get("order_json") or "[]")
-    components = _inspect_services(org_id, services, order)
+    components = _inspect_services(org_id, services, order, name)
     complete = _apply_complete(services)
     status = compute_stack_status(components, complete)
     report: Dict[str, Any] = {
@@ -712,6 +974,80 @@ def _target_image(action: Dict[str, Any]) -> str:
     return str(action.get("image") or ("python:3.10-slim" if str(action.get("runtime")).lower() == "python" else f"{action.get('runtime')}:latest"))
 
 
+def stack_volume_name(org_id: str, stack: str, volume: str) -> str:
+    """Docker named volume for a manifest volume, scoped per org + stack. Never deleted implicitly."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{org_id}\0{stack}".encode("utf-8")).hexdigest()[:10]
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", stack).strip("-.")[:32] or "stack"
+    return f"fereld-mv-{digest}-{slug}-{volume}"
+
+
+def _expected_argv(config: Dict[str, Any]) -> Tuple[Optional[List[str]], Optional[List[str]]]:
+    """(Entrypoint, Cmd) Docker will record for `config`; None means "image default, not checked"."""
+    ep, cmd = config.get("entrypoint"), config.get("command")
+    if ep:
+        return [ep[0]], list(ep[1:]) + list(cmd or [])
+    return None, (list(cmd) if cmd else None)
+
+
+def resolve_secret_env(org_id: str, sname: str, config: Dict[str, Any]) -> Dict[str, str]:
+    """Resolves `secrets:` entries from the org-scoped secrets store. Values are never logged or recorded."""
+    from .database import Database
+
+    env: Dict[str, str] = {}
+    for sec in config.get("secrets") or []:
+        values = Database.get_secret(sec["name"], org_id=org_id)
+        if values is None:
+            raise RuntimeError(f"Service '{sname}': Fereld secret '{sec['name']}' does not exist in this organization")
+        keys = sec.get("keys") or sorted(values)
+        missing = [k for k in keys if k not in values]
+        if missing:
+            raise RuntimeError(f"Service '{sname}': Fereld secret '{sec['name']}' has no key(s) {missing}")
+        env.update({k: str(values[k]) for k in keys})
+    return env
+
+
+def build_run_options(org_id: str, stack: str, sname: str, config: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Normalized `docker run` options for HostingPlatform.deploy_app/rollback_app (secret values included in memory only)."""
+    if not config:
+        return None
+    env = dict(config.get("env") or {})
+    env.update(resolve_secret_env(org_id, sname, config))
+    opts: Dict[str, Any] = {
+        "env": env,
+        "labels": {"fereld.manifest": stack, "fereld.manifest.service": sname},
+        "volumes": [
+            {"source": stack_volume_name(org_id, stack, v["volume"]), "target": v["target"], "read_only": v["read_only"]}
+            for v in config.get("volumes") or []
+        ],
+    }
+    ep, cmd = _expected_argv(config)
+    if ep:
+        opts["entrypoint"] = ep[0]
+        opts["command"] = cmd or []
+    elif cmd:
+        opts["command"] = cmd
+    for key in ("working_dir", "user"):
+        if config.get(key):
+            opts[key] = config[key]
+    hc = config.get("healthcheck")
+    if hc:
+        if hc["test"] == ["NONE"]:
+            opts["healthcheck"] = {"disable": True}
+        else:
+            opts["healthcheck"] = {"cmd": hc["test"][1], **{k: hc[k] for k in ("interval", "timeout", "start_period", "retries") if k in hc}}
+            interval = duration_ns(hc.get("interval", "30s")) / 1e9
+            timeout = duration_ns(hc.get("timeout", "30s")) / 1e9
+            start = duration_ns(hc.get("start_period", "0s")) / 1e9
+            opts["health_timeout"] = min(300.0, max(15.0, start + (interval + timeout) * (int(hc.get("retries", 3)) + 1)))
+    if config.get("cpu") is not None:
+        opts["cpus"] = config["cpu"]
+    if config.get("memory") is not None:
+        opts["memory"] = config["memory"]
+    return opts
+
+
 def _reusable(prev: Optional[Dict[str, Any]], action: Dict[str, Any], forced: bool) -> bool:
     """True when the recorded component already satisfies `action` and needs no side effect."""
     if not prev or forced or prev.get("apply_state", "applied") not in ("applied", "retained"):
@@ -736,6 +1072,7 @@ def _reusable(prev: Optional[Dict[str, Any]], action: Dict[str, Any], forced: bo
         and bool(prev.get("app_id"))
         and prev.get("image") == _target_image(action)
         and int(prev.get("port") or 8080) == int(action.get("port") or 8080)
+        and prev.get("config") == action.get("config")
     )
 
 
@@ -840,6 +1177,7 @@ def _persist_status(org_id: str, name: str, status: str, fencing_token: int) -> 
 
 def _restore_services(
     org_id: str,
+    stack: str,
     current_services: Dict[str, Any],
     target_services: Dict[str, Any],
     fence: Callable[[], None],
@@ -851,7 +1189,8 @@ def _restore_services(
     for sname, prev_svc in target_services.items():
         fence()
         if prev_svc.get("kind") in ("app", "worker") and prev_svc.get("app_id") and prev_svc.get("deployment_id") and not prev_svc.get("retained"):
-            rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"], fence_check=fence)
+            rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"], fence_check=fence,
+                                              run_options=build_run_options(org_id, stack, sname, prev_svc.get("config")))
             restored[sname] = {
                 **prev_svc,
                 "status": "ACTIVE",
@@ -880,7 +1219,7 @@ def _restore_services(
     return restored, retained
 
 
-def _compensate_run(org_id: str, touched: List[Dict[str, Any]], fence: Callable[[], None]) -> Dict[str, Any]:
+def _compensate_run(org_id: str, stack: str, touched: List[Dict[str, Any]], fence: Callable[[], None]) -> Dict[str, Any]:
     """Undoes the side effects of one failed apply in reverse order. Data-bearing services are retained."""
     from .hosting import HostingPlatform
 
@@ -898,7 +1237,8 @@ def _compensate_run(org_id: str, touched: List[Dict[str, Any]], fence: Callable[
                     res = _cleanup_removed_service(org_id, rec)
                     compensated.append({"service": sname, "action": res.get("action") if isinstance(res, dict) else "removed"})
                 elif prev.get("deployment_id") and prev["deployment_id"] != rec.get("deployment_id"):
-                    rb = HostingPlatform.rollback_app(rec["app_id"], org_id, prev["deployment_id"], fence_check=fence)
+                    rb = HostingPlatform.rollback_app(rec["app_id"], org_id, prev["deployment_id"], fence_check=fence,
+                                                      run_options=build_run_options(org_id, stack, sname, prev.get("config")))
                     dep_id = rb.get("active_deployment_id") or rb.get("deployment_id") or prev["deployment_id"]
                     restored_deployments[sname] = dep_id
                     compensated.append({"service": sname, "action": "rolled_back", "deployment_id": dep_id})
@@ -958,7 +1298,9 @@ def reconcile_manifest(
     for action in plan["actions"]:
         if action["kind"] in ("app", "worker"):
             if action["kind"] == "app" and not action.get("image"):
-                raise NotImplementedError(f"App service '{action['service']}' requires an explicit 'image' for live manifest reconciliation")
+                hint = (" (`build:` is not executed by manifest deploys: build and push the image, then set 'image')"
+                        if action.get("build") else "")
+                raise NotImplementedError(f"App service '{action['service']}' requires an explicit 'image' for live manifest reconciliation{hint}")
             if os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() != "docker":
                 raise NotImplementedError(f"FERELD_HOSTING_RUNTIME=docker is required for live {action['kind']} manifest deployment")
 
@@ -1011,7 +1353,7 @@ def reconcile_manifest(
         manual_actions: List[Dict[str, Any]] = []
         if repair and prior_services:
             planned = {a["service"] for a in plan["actions"]}
-            for comp in _inspect_services(org_id, {k: v for k, v in prior_services.items() if k in planned}, plan["order"]):
+            for comp in _inspect_services(org_id, {k: v for k, v in prior_services.items() if k in planned}, plan["order"], name):
                 if comp["state"] not in ("missing", "unhealthy", "drifted"):
                     continue
                 if comp["repairable"]:
@@ -1032,7 +1374,7 @@ def reconcile_manifest(
 
         if same_spec and prior_complete and not force:
             reused = {k: v for k, v in prior_services.items()}
-            components = _inspect_services(org_id, reused, json.loads(existing_row.get("order_json") or "[]"))
+            components = _inspect_services(org_id, reused, json.loads(existing_row.get("order_json") or "[]"), name)
             extra = {"repair": {"repaired": [], "manual_actions": manual_actions}} if repair else None
             return _noop_response(components, extra)
 
@@ -1106,8 +1448,9 @@ def reconcile_manifest(
                         created = True
                     inflight["app_id"] = app_id
                     inflight["app_created"] = created
+                    run_options = build_run_options(org_id, name, sname, action.get("config"))
                     _fence()
-                    dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{name}", target_image, fence_check=_fence)
+                    dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{name}", target_image, fence_check=_fence, run_options=run_options)
                     if dep.get("status") != "ACTIVE":
                         raise RuntimeError(f"Manifest {action['kind']} '{sname}' deployment failed: {dep.get('error') or dep.get('build_logs') or dep.get('status')}")
                     rec = {
@@ -1121,6 +1464,8 @@ def reconcile_manifest(
                     if action["kind"] == "worker":
                         rec["runtime"] = action["runtime"]
                         rec["cpu"] = action.get("cpu", 1)
+                    if action.get("config"):
+                        rec["config"] = action["config"]  # names/keys only: secret values are never recorded
                     touched.append({"service": sname, "created": created, "prev": prev, "rec": rec})
                 rec["required"] = required
                 rec["apply_state"] = "applied"
@@ -1194,7 +1539,7 @@ def reconcile_manifest(
                 for old_name, old_svc in prior_services.items():
                     if old_name not in partial:
                         partial[old_name] = old_svc if old_svc.get("retained") else {**old_svc, "pending_removal": True}
-                if existing_row or new_services:
+                if existing_row or new_services or inflight.get("app_id"):  # anything with an id must be resumable
                     push = existing_row if (existing_row and prior_complete and prior_services and not same_spec) else None
                     _fence()
                     _commit_state(org_id, name, project_id, env_id, spec_hash, manifest["policies"], partial, plan["order"],
@@ -1222,7 +1567,7 @@ def reconcile_manifest(
 
         # 3. Status: components touched in this run were verified by the platform; re-check the reused ones live.
         touched_names = {t["service"] for t in touched}
-        components = _inspect_services(org_id, {k: v for k, v in new_services.items() if k not in touched_names}, plan["order"])
+        components = _inspect_services(org_id, {k: v for k, v in new_services.items() if k not in touched_names}, plan["order"], name)
         for t in touched:
             comp = _new_component(t["service"], new_services[t["service"]])
             comp["running"] = comp["healthy"] = True
@@ -1253,6 +1598,9 @@ def reconcile_manifest(
             "status": status,
             "drift_summary": _summarize(components),
         }
+        build_ignored = [a["service"] for a in plan["actions"] if a.get("build") and a.get("image")]
+        if build_ignored:
+            out["warnings"] = [f"service '{n}': `build:` was not executed; the declared image was deployed" for n in build_ignored]
         if repair:
             out["repair"] = {"repaired": sorted(force & touched_names), "manual_actions": manual_actions}
         return out
@@ -1276,7 +1624,7 @@ def _rollback_after_failure(
     """Compensates a failed run and returns the stack to its last healthy (fully applied) revision."""
     import json
 
-    comp = _compensate_run(org_id, touched, fence)
+    comp = _compensate_run(org_id, name, touched, fence)
     services = {k: dict(v) for k, v in prior_services.items()}
     for sname, dep_id in comp["restored_deployments"].items():
         if sname in services:
@@ -1298,7 +1646,7 @@ def _rollback_after_failure(
         return result
     rev = _latest_revision(org_id, name) if existing_row else {}
     if rev:
-        restored, _retained = _restore_services(org_id, services, json.loads(rev["services_json"] or "{}"), fence)
+        restored, _retained = _restore_services(org_id, name, services, json.loads(rev["services_json"] or "{}"), fence)
         fence()
         _commit_state(org_id, name, project_id, env_id, rev["spec_hash"], json.loads(existing_row["policies_json"]),
                       restored, json.loads(rev["order_json"]), "ROLLED_BACK", fencing_token, delete_revision_id=rev["revision_id"])
@@ -1345,7 +1693,7 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
 
         current_services = json.loads(existing_row.get("services_json") or "{}")
         target_services = json.loads(rev_row.get("services_json") or "{}")
-        restored_services, retained = _restore_services(org_id, current_services, target_services, fence)
+        restored_services, retained = _restore_services(org_id, name, current_services, target_services, fence)
 
         fence()
         _commit_state(

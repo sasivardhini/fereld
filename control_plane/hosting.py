@@ -176,6 +176,7 @@ class HostingPlatform:
         env_vars: Optional[Dict[str, str]] = None,
         volume_mount: Optional[str] = None,
         command_args: Optional[List[str]] = None,
+        run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         docker_bin = shutil.which("docker")
         if not docker_bin:
@@ -183,10 +184,15 @@ class HostingPlatform:
         cmd = [docker_bin, "run", "-d", "--name", container_name, "-p", f"127.0.0.1::{port}"]
         if volume_mount:
             cmd.extend(["-v", volume_mount])
-        for k, v in (env_vars or {}).items():
+        merged_env = dict(env_vars or {})
+        merged_env.update((run_options or {}).get("env") or {})
+        for k, v in merged_env.items():
             cmd.extend(["-e", f"{k}={v}"])
+        cmd.extend(HostingPlatform._run_option_args(run_options))
         cmd.append(image_ref)
-        if command_args:
+        if run_options and run_options.get("command") is not None:
+            cmd.extend(list(run_options["command"]))
+        elif command_args:
             cmd.extend(command_args)
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
         if proc.returncode != 0:
@@ -201,6 +207,75 @@ class HostingPlatform:
                 except ValueError:
                     host_port = None
         return {"ok": True, "host_port": host_port}
+
+    @staticmethod
+    def _run_option_args(run_options: Optional[Dict[str, Any]]) -> List[str]:
+        """Translates normalized manifest run options (see control_plane.manifest) into `docker run` flags."""
+        if not run_options:
+            return []
+        args: List[str] = []
+        for vol in run_options.get("volumes") or []:
+            spec = f"{vol['source']}:{vol['target']}"
+            args.extend(["-v", spec + (":ro" if vol.get("read_only") else "")])
+        if run_options.get("entrypoint") is not None:
+            args.extend(["--entrypoint", str(run_options["entrypoint"])])
+        if run_options.get("working_dir"):
+            args.extend(["-w", str(run_options["working_dir"])])
+        if run_options.get("user"):
+            args.extend(["-u", str(run_options["user"])])
+        hc = run_options.get("healthcheck") or {}
+        if hc.get("disable"):
+            args.append("--no-healthcheck")
+        elif hc.get("cmd"):
+            args.extend(["--health-cmd", str(hc["cmd"])])
+            for key, flag in (("interval", "--health-interval"), ("timeout", "--health-timeout"), ("start_period", "--health-start-period")):
+                if hc.get(key):
+                    args.extend([flag, str(hc[key])])
+            if hc.get("retries") is not None:
+                args.extend(["--health-retries", str(int(hc["retries"]))])
+        if run_options.get("cpus") is not None:
+            args.extend(["--cpus", str(run_options["cpus"])])
+        if run_options.get("memory") is not None:
+            args.extend(["--memory", str(run_options["memory"])])
+        for key, value in sorted((run_options.get("labels") or {}).items()):
+            args.extend(["--label", f"{key}={value}"])
+        return args
+
+    @staticmethod
+    def _wait_docker_health(container_name: str, timeout: float) -> bool:
+        """Waits for a container's own Docker HEALTHCHECK to report healthy."""
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return False
+        deadline = time.time() + max(5.0, float(timeout))
+        while time.time() < deadline:
+            res = subprocess.run(
+                [docker_bin, "inspect", "--format", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", container_name],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            out = (res.stdout or "").strip().split()
+            if res.returncode != 0 or not out or out[0] != "true":
+                return False
+            if len(out) > 1 and out[1] == "healthy":
+                return True
+            if len(out) > 1 and out[1] == "unhealthy":
+                return False
+            time.sleep(0.5)
+        return False
+
+    @classmethod
+    def _launch_and_check(cls, candidate_name: str, image_ref: str, app: Dict[str, Any], env_vars: Dict[str, str],
+                          run_options: Optional[Dict[str, Any]], healthcheck_fn: Optional[Callable[[], bool]]) -> Dict[str, Any]:
+        run_res = cls._run_docker_container(candidate_name, image_ref, int(app.get("port") or 8080), env_vars, run_options=run_options)
+        if not run_res.get("ok"):
+            return {**run_res, "healthy": False}
+        if healthcheck_fn is not None:
+            healthy = bool(healthcheck_fn())
+        elif run_options and (run_options.get("healthcheck") or {}).get("cmd"):
+            healthy = cls._wait_docker_health(candidate_name, float(run_options.get("health_timeout") or 60.0))
+        else:
+            healthy = cls._verify_container_health(run_res.get("host_port"), str(app.get("healthcheck_path") or "/health"))
+        return {**run_res, "healthy": healthy}
 
     @staticmethod
     def _verify_container_health(host_port: Optional[int], healthcheck_path: str = "/health", timeout: float = 10.0) -> bool:
@@ -461,6 +536,7 @@ class HostingPlatform:
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         fence_check: Optional[Callable[[], None]] = None,
         extra_fence_check: Optional[Callable[[], None]] = None,
+        run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from .ha_coordinator import HACoordinator
 
@@ -492,6 +568,7 @@ class HostingPlatform:
                         healthcheck_fn=healthcheck_fn,
                         deploy_runner=deploy_runner,
                         fence_check=_both,
+                        run_options=run_options,
                     )
 
                 return cls._execute_with_lease_renewal(
@@ -517,6 +594,7 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         fence_check: Optional[Callable[[], None]] = None,
+        run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Records an immutable image-digest deployment, launches the replacement container alongside
@@ -556,12 +634,10 @@ class HostingPlatform:
         elif runtime_mode == "docker":
             env_vars = cls.get_environment_variables(app["env_id"], org_id)
             image_ref = cls._immutable_image_ref(image_tag, digest)
-            run_res = cls._run_docker_container(candidate_name, image_ref, int(app.get("port") or 8080), env_vars)
+            run_res = cls._launch_and_check(candidate_name, image_ref, app, env_vars, run_options, healthcheck_fn)
             launched = bool(run_res.get("ok"))
             if launched:
-                healthy = bool(healthcheck_fn()) if healthcheck_fn is not None else cls._verify_container_health(
-                    run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
-                )
+                healthy = bool(run_res.get("healthy"))
                 if healthy:
                     try:
                         if fence_check:
@@ -626,6 +702,7 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         fence_check: Optional[Callable[[], None]] = None,
+        run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from .ha_coordinator import HACoordinator
 
@@ -649,6 +726,7 @@ class HostingPlatform:
                         healthcheck_fn=healthcheck_fn,
                         deploy_runner=deploy_runner,
                         fence_check=fc,
+                        run_options=run_options,
                     ),
                 )
             finally:
@@ -663,6 +741,7 @@ class HostingPlatform:
         healthcheck_fn: Optional[Callable[[], bool]] = None,
         deploy_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         fence_check: Optional[Callable[[], None]] = None,
+        run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Atomically rolls back a hosted app to a previously verified immutable OCI image digest and verifies health."""
         now = time.time()
@@ -698,11 +777,9 @@ class HostingPlatform:
         elif runtime_mode == "docker":
             env_vars = cls.get_environment_variables(app["env_id"], org_id)
             immutable_ref = cls._immutable_image_ref(target["image_tag"], target["image_digest"])
-            run_res = cls._run_docker_container(candidate_name, immutable_ref, int(app.get("port") or 8080), env_vars)
+            run_res = cls._launch_and_check(candidate_name, immutable_ref, app, env_vars, run_options, healthcheck_fn)
             if run_res.get("ok"):
-                redeployed = bool(healthcheck_fn()) if healthcheck_fn is not None else cls._verify_container_health(
-                    run_res.get("host_port"), str(app.get("healthcheck_path") or "/health")
-                )
+                redeployed = bool(run_res.get("healthy"))
                 if redeployed:
                     try:
                         if fence_check:
