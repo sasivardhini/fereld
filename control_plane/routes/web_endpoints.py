@@ -51,6 +51,24 @@ def _resolve_secret_env(secrets: List[Dict[str, Any]], org_id: str) -> Dict[str,
             env.update(s["env_vars"])
     return env
 
+async def _fail_unfinished_web_task(task_id: str, worker_id: str, error: str) -> bool:
+    """Marks a still-running web task FAILED, frees its worker slot and GPUs, and cancels it on
+    the worker. Returns False when the task already finished (its result wins)."""
+    async with state.lock:
+        task = state.tasks.get(task_id)
+        if not task or task.status != "RUNNING":
+            return False
+        task.status = "FAILED"
+        task.completed_at = time.time()
+        task.error = error
+        w = state.workers.get(worker_id)
+        if w:
+            w.active_tasks = max(0, w.active_tasks - 1)
+        Database.save_task(task.model_dump())
+    GPUInventoryManager.release_gpu(task_id)
+    await state.send_to_worker(worker_id, {"type": "CANCEL_TASK", "task_id": task_id})
+    return True
+
 @router.post("/v1/web/register")
 async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
     key = f"{req.app_name}/{req.function_name}"
@@ -245,6 +263,10 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             finally:
                 state.task_yield_queues.pop(task_id, None)
                 state.task_wait_events.pop(task_id, None)
+                # Timed out or the client went away: free the worker slot and GPU.
+                await _fail_unfinished_web_task(
+                    task_id, worker.worker_id, "Web stream ended (timeout or client disconnect) before the function finished."
+                )
 
         return StreamingResponse(sse_generator(), media_type="text/event-stream")
 
@@ -252,7 +274,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     try:
         await asyncio.wait_for(wait_event.wait(), timeout=endpoint.timeout)
     except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Web function execution timed out.")
+        if await _fail_unfinished_web_task(task_id, worker.worker_id, "Web function execution timed out."):
+            raise HTTPException(status_code=504, detail="Web function execution timed out.")
     finally:
         state.task_wait_events.pop(task_id, None)
 

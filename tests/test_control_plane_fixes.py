@@ -254,5 +254,82 @@ class WebEndpointSecretsTests(_WebEndpointTestBase):
                 del sys.modules[k]
             sys.modules.update(saved)
 
+class WebEndpointTimeoutTests(_WebEndpointTestBase):
+    def _gpu_owner(self):
+        return {d["device_uuid"]: d["allocated_task_id"] for d in GPUInventoryManager.list_devices("w-web")}["GPU-a100"]
+
+    def test_timed_out_request_frees_worker_slot_and_gpu(self):
+        from control_plane.database import Database
+
+        self._register(gpu="A100", timeout=1)  # the fake worker never answers
+        st, raw = self._request("POST", "/web/web-app/fn", {"x": 1}, headers={"Content-Type": "application/json"})
+        self.assertEqual(st, 504, raw)
+
+        task_id = self._run_tasks()[0]["task_id"]
+        self.assertEqual(self.worker.active_tasks, 0)
+        self.assertIsNone(self._gpu_owner())
+        self.assertEqual(self.state.tasks[task_id].status, "FAILED")
+        self.assertIn(task_id, {t["task_id"]: t for t in Database.get_all_tasks(limit=50) if t["status"] == "FAILED"})
+        self.assertIn({"type": "CANCEL_TASK", "task_id": task_id}, self.sent)
+
+        # A late completion from the worker must not double-free the slot.
+        asyncio.run(self.state.notify_task_complete(task_id, "", result_json="{}", worker_id="w-web"))
+        self.assertEqual(self.worker.active_tasks, 0)
+
+    def _stream_call(self):
+        """POSTs to the streaming endpoint with a client that stays connected; returns sent messages."""
+        sent = []
+
+        async def call():
+            got_body = False
+
+            async def receive():
+                nonlocal got_body
+                if not got_body:
+                    got_body = True
+                    return {"type": "http.request", "body": b"{}", "more_body": False}
+                await asyncio.Event().wait()
+
+            async def send(msg):
+                sent.append(msg)
+
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                "scheme": "http", "path": "/web/web-app/fn", "raw_path": b"/web/web-app/fn", "query_string": b"",
+                "headers": [(b"host", b"localhost"), (b"content-type", b"application/json")],
+                "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8080),
+            }
+            await asyncio.wait_for(self.app(scope, receive, send), timeout=5)
+
+        asyncio.run(call())
+        return sent
+
+    def test_timed_out_stream_frees_worker_slot_and_gpu(self):
+        self._register(gpu="A100", timeout=1, stream=True)
+        sent = self._stream_call()
+        self.assertEqual(sent[0]["status"], 200)
+        task_id = self._run_tasks()[0]["task_id"]
+        self.assertEqual(self.state.tasks[task_id].status, "FAILED")
+        self.assertEqual(self.worker.active_tasks, 0)
+        self.assertIsNone(self._gpu_owner())
+
+    def test_completed_stream_keeps_its_result(self):
+        async def stream_and_complete(msg):
+            async def later():
+                await asyncio.sleep(0.05)
+                await self.state.broadcast_yield(msg["task_id"], "", data_json=json.dumps({"tok": 1}))
+                await self.state.notify_task_complete(msg["task_id"], "", result_json="{}", worker_id="w-web")
+            asyncio.get_running_loop().create_task(later())
+
+        self.on_run = stream_and_complete
+        self._register(stream=True, timeout=3)
+        sent = self._stream_call()
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        self.assertIn(b'"tok": 1', body)
+        self.assertIn(b"[DONE]", body)
+        task_id = self._run_tasks()[0]["task_id"]
+        self.assertEqual(self.state.tasks[task_id].status, "COMPLETED")
+        self.assertEqual(self.worker.active_tasks, 0)
+
 if __name__ == "__main__":
     unittest.main()
