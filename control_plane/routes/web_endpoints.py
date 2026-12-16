@@ -1,3 +1,4 @@
+import logging
 import uuid
 import time
 import json
@@ -19,6 +20,8 @@ from ..auth import (
     websocket_credentials,
     enforce_org_ownership,
 )
+
+log = logging.getLogger("fereld.web_endpoints")
 
 router = APIRouter()
 
@@ -501,7 +504,7 @@ async def handle_asgi_websocket(
         try:
             await worker_ws.send_json({"type": "CANCEL_TASK", "task_id": task_id})
         except Exception:
-            pass
+            log.warning("Could not send CANCEL_TASK for task %s to worker %s", task_id[:8], worker.worker_id, exc_info=True)
         if task.status == "RUNNING":
             async with state.lock:
                 if task.status == "RUNNING":

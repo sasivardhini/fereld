@@ -1029,7 +1029,7 @@ class Database:
             ))
             conn.commit()
         except Exception:
-            pass
+            log.warning("Could not record compute telemetry for task %s", str(task.get("task_id"))[:8], exc_info=True)
         finally:
             conn.close()
 

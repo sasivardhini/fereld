@@ -374,5 +374,33 @@ class RestartRecoveryOfWebRequestsTests(IsolatedDatabaseTestCase):
         self.assertNotIn("web-requeued", owners.values())
 
 
+class SwallowedErrorsAreLoggedTests(IsolatedDatabaseTestCase):
+    def test_failed_dispatch_send_is_logged(self):
+        from control_plane.state import state
+
+        class _BrokenSocket:
+            async def send_json(self, msg):
+                raise ConnectionError("socket gone")
+
+        state.worker_sockets["w-broken"] = _BrokenSocket()
+        try:
+            with self.assertLogs("fereld.state", level="WARNING") as logs:
+                ok = asyncio.run(state.send_to_worker("w-broken", {"type": "CANCEL_TASK", "task_id": "t"}))
+        finally:
+            state.worker_sockets.pop("w-broken", None)
+        self.assertFalse(ok)
+        self.assertIn("CANCEL_TASK", logs.output[0])
+
+    def test_failed_telemetry_persistence_is_logged(self):
+        from unittest.mock import patch
+
+        from control_plane.database import Database
+
+        with patch("control_plane.database.get_db") as get_db:
+            get_db.return_value.cursor.return_value.execute.side_effect = RuntimeError("disk full")
+            with self.assertLogs("fereld.database", level="WARNING"):
+                Database.record_compute_telemetry({"task_id": "t-telemetry", "started_at": 1.0, "completed_at": 2.0})
+
+
 if __name__ == "__main__":
     unittest.main()

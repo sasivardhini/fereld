@@ -497,6 +497,7 @@ class SystemState:
                 await ws.send_json(payload)
                 return True
             except Exception:
+                log.warning("Could not send %s to worker %s", payload.get("type"), worker_id, exc_info=True)
                 return False
         owner_node = HACoordinator.get_worker_owner_node(worker_id)
         if owner_node and owner_node != HACoordinator.get_node_id():
