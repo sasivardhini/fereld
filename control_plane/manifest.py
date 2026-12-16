@@ -23,6 +23,8 @@ _DURATION_RE = re.compile(r"^(\d+(\.\d+)?(ns|us|ms|s|m|h))+$")
 _MEMORY_RE = re.compile(r"^\d+(\.\d+)?[bkmg]?$")
 _DURATION_NS = {"ns": 1, "us": 1_000, "ms": 1_000_000, "s": 1_000_000_000, "m": 60_000_000_000, "h": 3_600_000_000_000}
 _MEMORY_MULT = {"b": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
+# env value `${services.<name>.uri}`: the in-network connection URI of managed service <name> in the same stack.
+_SERVICE_URI_REF_RE = re.compile(r"^\$\{services\.(.+)\.uri\}$")
 
 
 def _duration(sname: str, field: str, value: Any) -> str:
@@ -88,13 +90,27 @@ def service_config(sname: str, service: Dict[str, Any]) -> Optional[Dict[str, An
         if not isinstance(env, dict):
             raise ValueError(f"Service '{sname}' env must be a mapping of NAME: value")
         out = {}
+        refs: Dict[str, str] = {}
         for k, v in env.items():
             if not isinstance(k, str) or not _ENV_KEY_RE.match(k):
                 raise ValueError(f"Service '{sname}' env key {k!r} is not a valid environment variable name")
             if v is None or isinstance(v, (dict, list)):
                 raise ValueError(f"Service '{sname}' env value for '{k}' must be a string, number or boolean")
+            if isinstance(v, str) and "${services." in v:
+                match = _SERVICE_URI_REF_RE.match(v.strip())
+                if not match:
+                    raise ValueError(
+                        f"Service '{sname}' env '{k}': a service reference must be the whole value, written ${{services.<name>.uri}}"
+                    )
+                refs[k] = match.group(1)
+                continue
             out[k] = ("true" if v else "false") if isinstance(v, bool) else str(v)
-        cfg["env"] = dict(sorted(out.items()))
+        if out:
+            cfg["env"] = dict(sorted(out.items()))
+        if refs:
+            # Resolved at deploy time from the managed service; the URI carries a password, so it is handled
+            # like a secret: never recorded, compared but never reported by drift.
+            cfg["service_uris"] = dict(sorted(refs.items()))
     if "secrets" in service:
         secrets = service["secrets"]
         if not isinstance(secrets, list):
@@ -240,6 +256,14 @@ def parse_manifest(raw_yaml: str) -> Dict[str, Any]:
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Service port must be an integer from 1 to 65535")
         service_config(name_in_manifest, service)
+    for name_in_manifest, service in services.items():
+        for key, ref in ((service_config(name_in_manifest, service) or {}).get("service_uris") or {}).items():
+            target = services.get(ref)
+            if not isinstance(target, dict) or not target.get("template"):
+                raise ValueError(
+                    f"Service '{name_in_manifest}' env '{key}' references ${{services.{ref}.uri}}, but '{ref}' is not a "
+                    "managed (template) service in this manifest"
+                )
     policies = data.get("policies", {})
     if not isinstance(policies, dict):
         raise ValueError("Manifest 'policies' must be a mapping")
@@ -269,7 +293,8 @@ def plan_manifest(manifest: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"Circular dependency detected at service '{svc_name}'")
         visiting.add(svc_name)
         svc = services[svc_name]
-        for dep in svc.get("depends_on") or []:
+        refs = list(((service_config(svc_name, svc) or {}).get("service_uris") or {}).values()) if not svc.get("template") else []
+        for dep in [*(svc.get("depends_on") or []), *refs]:
             if dep not in services:
                 raise ValueError(f"Service '{svc_name}' depends on unknown service '{dep}'")
             _visit(dep)
@@ -559,6 +584,17 @@ def _check_app_config(org_id: str, stack: Optional[str], name: str, rec: Dict[st
                 elif current is not None and key in current and current[key] != env[key]:
                     # Values are compared, never reported.
                     _add_diff(comp, f"secret.{sec['name']}.{key}", "<current secret value>", "<stale value>")
+    if config.get("service_uris"):
+        try:
+            current_uris = _resolve_service_uris(org_id, stack or "", name, config, None) if stack else {}
+        except RuntimeError as exc:
+            current_uris = {}
+            comp["warnings"].append(str(exc))
+        for key, ref in config["service_uris"].items():
+            if key not in env:
+                _add_diff(comp, f"service_uri.{ref}.{key}", "set", "unset")
+            elif key in current_uris and current_uris[key] != env[key]:
+                _add_diff(comp, f"service_uri.{ref}.{key}", "<current connection URI>", "<stale value>")  # never the URI
     mounts = {m.get("Destination"): m for m in ctr.get("Mounts") or []}
     for vol in config.get("volumes") or []:
         expected = stack_volume_name(org_id, stack, vol["volume"]) if stack else None
@@ -653,6 +689,7 @@ def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any], stack: 
     if f"{port}/tcp" not in bound:
         _add_diff(comp, "port", port, sorted(bound))
     _check_app_config(org_id, stack, comp["component"], rec, ctr, comp)
+    _network_diffs(org_id, stack, comp["component"], ctr, comp)
     health = state.get("Health") or {}
     if health.get("Status"):
         comp["healthy"] = health["Status"] == "healthy"
@@ -679,7 +716,7 @@ def _inspect_app(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any], stack: 
             )
 
 
-def _inspect_managed_service(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any]) -> None:
+def _inspect_managed_service(org_id: str, rec: Dict[str, Any], comp: Dict[str, Any], stack: Optional[str] = None) -> None:
     from .hosting import SERVICE_TEMPLATES
 
     sid = rec.get("service_id")
@@ -722,6 +759,7 @@ def _inspect_managed_service(org_id: str, rec: Dict[str, Any], comp: Dict[str, A
     actual_image = (ctr.get("Config") or {}).get("Image")
     if expected_image and actual_image != expected_image:
         _add_diff(comp, "image", expected_image, actual_image, repairable=not comp["data_bearing"])
+    _network_diffs(org_id, stack, comp["component"], ctr, comp)
     if not comp["running"]:
         comp["state"] = "unhealthy"
         comp["healthy"] = False
@@ -787,7 +825,7 @@ def inspect_component(org_id: str, name: str, rec: Dict[str, Any], stack: Option
         if kind in ("app", "worker"):
             _inspect_app(org_id, rec, comp, stack)
         elif kind == "managed_service":
-            _inspect_managed_service(org_id, rec, comp)
+            _inspect_managed_service(org_id, rec, comp, stack)
         elif kind == "inference":
             _inspect_inference(rec, comp)
         else:
@@ -983,6 +1021,125 @@ def stack_volume_name(org_id: str, stack: str, volume: str) -> str:
     return f"fereld-mv-{digest}-{slug}-{volume}"
 
 
+def stack_network_name(org_id: str, stack: str) -> str:
+    """User-defined Docker network shared by every container of one org's stack (aliases = service names)."""
+    import hashlib
+
+    digest = hashlib.sha256(f"{org_id}\0{stack}".encode("utf-8")).hexdigest()[:10]
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", stack).strip("-.")[:32] or "stack"
+    return f"fereld-net-{digest}-{slug}"
+
+
+def stack_network(org_id: str, stack: str, sname: str) -> Dict[str, Any]:
+    return {
+        "name": stack_network_name(org_id, stack),
+        "aliases": [sname],
+        "labels": {"fereld.org": org_id, "fereld.manifest": stack},
+    }
+
+
+def _component_container(rec: Dict[str, Any]) -> Optional[str]:
+    if rec.get("kind") == "managed_service" and rec.get("service_id"):
+        return f"fereld-svc-{rec['service_id']}"
+    if rec.get("kind") in ("app", "worker") and rec.get("app_id") and rec.get("deployment_id"):
+        return f"fereld-app-{rec['app_id']}-{rec['deployment_id']}"
+    return None
+
+
+def _network_diffs(org_id: str, stack: Optional[str], name: str, ctr: Dict[str, Any], comp: Dict[str, Any]) -> None:
+    """Every stack container must be on the stack network with its service name as an alias."""
+    networks = (ctr.get("NetworkSettings") or {}).get("Networks")
+    if not stack or not isinstance(networks, dict):
+        return  # the runtime does not report networks: nothing to compare
+    net = stack_network_name(org_id, stack)
+    attached = networks.get(net)
+    if attached is None:
+        _add_diff(comp, "network", f"{net} (alias {name})", sorted(networks))
+    elif name not in (attached.get("Aliases") or []) + (attached.get("DNSNames") or []):
+        _add_diff(comp, "network.alias", name, attached.get("Aliases"))
+
+
+def attach_stack_network(org_id: str, stack: str, services: Dict[str, Any]) -> List[str]:
+    """Attaches running stack containers that are not yet on the stack network (no restart). Returns their names."""
+    from .hosting import HostingPlatform
+
+    attached: List[str] = []
+    for sname, rec in services.items():
+        if rec.get("retained"):
+            continue
+        container = _component_container(rec)
+        if not container:
+            continue
+        reachable, ctr = _docker_inspect("container", container)
+        networks = ((ctr or {}).get("NetworkSettings") or {}).get("Networks")
+        if not reachable or not isinstance(networks, dict):
+            continue
+        net = stack_network(org_id, stack, sname)
+        if net["name"] in networks:
+            continue
+        HostingPlatform.ensure_network(net["name"], net["labels"])
+        HostingPlatform.connect_network(container, net["name"], net["aliases"])
+        attached.append(sname)
+    return attached
+
+
+def _recorded_services(org_id: str, stack: str) -> Dict[str, Any]:
+    import json
+
+    row = _load_deployment_row(org_id, stack)
+    return json.loads(row.get("services_json") or "{}") if row else {}
+
+
+def managed_service_connection(org_id: str, stack: str, sname: str, services: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Connection details of managed service `sname` in `stack`: the in-network URI (host = service alias on the
+    stack network) and the URI published on the control-plane host. Contains the password: never log it."""
+    from urllib.parse import urlsplit, urlunsplit
+    from .security import decrypt_secret_payload
+
+    recs = services if services is not None and sname in services else _recorded_services(org_id, stack)
+    rec = recs.get(sname)
+    if not rec or rec.get("kind") != "managed_service" or not rec.get("service_id"):
+        raise LookupError(f"'{sname}' is not a provisioned managed service of stack '{stack}'")
+    row = _query_one(
+        "SELECT service_id, template_type, port, status, connection_uri_enc FROM managed_services WHERE service_id = ? AND org_id = ?",
+        (rec["service_id"], org_id),
+    )
+    if not row or row.get("status") == "REMOVED":
+        raise LookupError(f"managed service '{sname}' of stack '{stack}' no longer exists")
+    stored = urlsplit(decrypt_secret_payload(row["connection_uri_enc"])["uri"])
+    port = int(row.get("port") or stored.port or 0)
+    creds = stored.netloc.rsplit("@", 1)[0]
+    uri = urlunsplit((stored.scheme, f"{creds}@{sname}:{port}", stored.path, stored.query, ""))
+    host_uri = None
+    proc = _docker_cmd(["port", f"fereld-svc-{rec['service_id']}", f"{port}/tcp"])
+    if proc is not None and proc.returncode == 0 and (proc.stdout or "").strip():
+        host_port = (proc.stdout or "").strip().splitlines()[0].rsplit(":", 1)[-1]
+        host_uri = urlunsplit((stored.scheme, f"{creds}@127.0.0.1:{host_port}", stored.path, stored.query, ""))
+    return {
+        "stack": stack,
+        "service": sname,
+        "service_id": rec["service_id"],
+        "template": row.get("template_type"),
+        "network": stack_network_name(org_id, stack),
+        "host": sname,
+        "port": port,
+        "username": stored.username,
+        "database": stored.path.lstrip("/") or None,
+        "uri": uri,
+        "host_uri": host_uri,
+    }
+
+
+def _resolve_service_uris(org_id: str, stack: str, sname: str, config: Dict[str, Any], services: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    env: Dict[str, str] = {}
+    for key, ref in (config.get("service_uris") or {}).items():
+        try:
+            env[key] = managed_service_connection(org_id, stack, ref, services)["uri"]
+        except LookupError as exc:
+            raise RuntimeError(f"Service '{sname}' env '{key}': {exc}") from exc
+    return env
+
+
 def _expected_argv(config: Dict[str, Any]) -> Tuple[Optional[List[str]], Optional[List[str]]]:
     """(Entrypoint, Cmd) Docker will record for `config`; None means "image default, not checked"."""
     ep, cmd = config.get("entrypoint"), config.get("command")
@@ -1008,14 +1165,20 @@ def resolve_secret_env(org_id: str, sname: str, config: Dict[str, Any]) -> Dict[
     return env
 
 
-def build_run_options(org_id: str, stack: str, sname: str, config: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Normalized `docker run` options for HostingPlatform.deploy_app/rollback_app (secret values included in memory only)."""
-    if not config:
-        return None
+def build_run_options(org_id: str, stack: str, sname: str, config: Optional[Dict[str, Any]],
+                      services: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Normalized `docker run` options for HostingPlatform.deploy_app/rollback_app (secret values included in memory only).
+
+    Every stack container joins the stack network with its service name as alias. `services` are the stack's
+    current component records, used to resolve `${services.<name>.uri}` (defaults to the recorded revision).
+    """
+    config = config or {}
     env = dict(config.get("env") or {})
     env.update(resolve_secret_env(org_id, sname, config))
+    env.update(_resolve_service_uris(org_id, stack, sname, config, services))
     opts: Dict[str, Any] = {
         "env": env,
+        "network": stack_network(org_id, stack, sname),
         "labels": {"fereld.manifest": stack, "fereld.manifest.service": sname},
         "volumes": [
             {"source": stack_volume_name(org_id, stack, v["volume"]), "target": v["target"], "read_only": v["read_only"]}
@@ -1190,7 +1353,7 @@ def _restore_services(
         fence()
         if prev_svc.get("kind") in ("app", "worker") and prev_svc.get("app_id") and prev_svc.get("deployment_id") and not prev_svc.get("retained"):
             rb = HostingPlatform.rollback_app(prev_svc["app_id"], org_id, prev_svc["deployment_id"], fence_check=fence,
-                                              run_options=build_run_options(org_id, stack, sname, prev_svc.get("config")))
+                                              run_options=build_run_options(org_id, stack, sname, prev_svc.get("config"), target_services))
             restored[sname] = {
                 **prev_svc,
                 "status": "ACTIVE",
@@ -1348,6 +1511,12 @@ def reconcile_manifest(
             out.update(extra or {})
             return out
 
+        # 0. Containers recorded before stack networks existed (or detached by hand) rejoin the stack network.
+        #    `docker network connect` does not restart anything, so this is safe for data-bearing services too.
+        if prior_services and os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() == "docker":
+            _fence()
+            attach_stack_network(org_id, name, prior_services)
+
         # 1. Repair planning: which recorded components are drifted, and may we touch them?
         force: set = set()
         manual_actions: List[Dict[str, Any]] = []
@@ -1398,11 +1567,13 @@ def reconcile_manifest(
                 if _reusable(prev, action, sname in force):
                     rec = {k: v for k, v in prev.items() if k not in ("retained", "pending_removal", "apply_error", "desired")}
                 elif action["kind"] == "managed_service":
-                    res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname)
+                    res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname,
+                                                                    network=stack_network(org_id, name, sname))
                     rec = {"kind": "managed_service", "service_id": res["service_id"], "template": action["template"], "status": res["status"]}
                     inflight["created"] = rec
                     if res.get("status") not in ("RUNNING", "ACTIVE"):
-                        raise RuntimeError(f"Manifest managed service '{sname}' provisioning failed with status: {res.get('status')}")
+                        raise RuntimeError(f"Manifest managed service '{sname}' provisioning failed with status: {res.get('status')}"
+                                           + (f": {res['error']}" if res.get("error") else ""))
                     touched.append({"service": sname, "created": True, "prev": prev, "rec": rec})
                     if prev and prev.get("service_id") and prev["service_id"] != rec["service_id"]:
                         replaced.append((sname, prev))
@@ -1448,7 +1619,7 @@ def reconcile_manifest(
                         created = True
                     inflight["app_id"] = app_id
                     inflight["app_created"] = created
-                    run_options = build_run_options(org_id, name, sname, action.get("config"))
+                    run_options = build_run_options(org_id, name, sname, action.get("config"), {**prior_services, **new_services})
                     _fence()
                     dep = HostingPlatform.deploy_app(app_id, org_id, f"manifest-{name}", target_image, fence_check=_fence, run_options=run_options)
                     if dep.get("status") != "ACTIVE":

@@ -28,6 +28,7 @@ APPLIED_KEYS = (
 
 SECRET_NAME_RE = re.compile(r"PASSWORD|PASSWD|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE", re.I)
 URL_CREDENTIALS_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^@\s]+@", re.I)
+URL_HOST_RE = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^@/\s]*@)?([^:/?#\s@]+)(?::\d+)?(?:[/?#]\S*)?$", re.I)
 
 # Official images that map onto Fereld managed templates (control_plane/hosting.py SERVICE_TEMPLATES).
 DATABASES: Dict[str, Dict[str, Any]] = {
@@ -421,6 +422,7 @@ def convert_compose(
     services_out: Dict[str, Dict[str, Any]] = {}
     secret_values: Dict[str, str] = {}  # value -> "SECRET_NAME/KEY" location
     db_hosts: Dict[str, str] = {}  # compose service name -> template for managed DBs
+    raw_envs: Dict[str, Dict[str, Optional[str]]] = {}  # app service -> merged Compose environment
 
     for sname, svc in data["services"].items():
         sname = str(sname)
@@ -489,6 +491,7 @@ def convert_compose(
             _convert_database(result, sname, svc, db, str(image), tag, merged, out)
             db_hosts[sname] = db["template"]
         else:
+            raw_envs[sname] = merged
             _convert_app(result, sname, svc, merged, out, stack_name, top_secrets, base_dir, secret_values, interp)
 
         deps = svc.get("depends_on")
@@ -524,18 +527,38 @@ def convert_compose(
             if dep not in services_out:
                 result.fatal.append(f"{sname}.depends_on: unknown service '{dep}'")
 
-    # Warn when other services reference a managed database by its Compose hostname.
+    # Connection URLs that point at a managed database become `${services.<db>.uri}`: deploy fills in the managed
+    # service's real URI (Fereld credentials, host = service alias on the stack network). Other references are noted.
     for sname, out in services_out.items():
+        if sname not in raw_envs:
+            continue
+        rewritten: Dict[str, str] = {}
+        for key, value in raw_envs[sname].items():
+            match = URL_HOST_RE.match(str(value or "").strip())
+            if match and match.group(1) in db_hosts and match.group(1) != sname:
+                rewritten[key] = match.group(1)
+        if rewritten:
+            env_out = out.get("env") or {}
+            out["env"] = {k: (f"${{services.{rewritten[k]}.uri}}" if k in rewritten else env_out[k])
+                          for k in raw_envs[sname] if k in rewritten or k in env_out}
+            for key, host in rewritten.items():
+                result.note(sname, f"env {key} (a URL to '{host}') became ${{services.{host}.uri}}: deploy sets it to the managed "
+                                   f"{db_hosts[host]} connection URI (Fereld's user, password and database, host '{host}' on the "
+                                   "stack network). Check that your app accepts that URI form")
+            _drop_secret_keys(result, out, set(rewritten))
         for key, value in (out.get("env") or {}).items():
+            if key in rewritten:
+                continue
             for host, template in db_hosts.items():
                 if host != sname and re.search(rf"(^|[/@:]){re.escape(host)}([:/]|$)", str(value)):
-                    result.note(sname, f"env {key} points at '{host}'; the managed {template} uses a Fereld-generated "
-                                       "connection URI and host, so update this value after deploy")
+                    result.note(sname, f"env {key} points at '{host}'. The host name resolves on the stack network, but the "
+                                       f"managed {template} uses Fereld-generated credentials: use ${{services.{host}.uri}} or "
+                                       f"`fereld service uri {stack_name} {host}`")
         for secret in out.get("secrets") or []:
             for key in secret.get("keys", []):
                 if db_hosts and re.search(r"URL|URI|DSN", key):
-                    result.note(sname, f"secret {secret['name']}/{key} may point at a Compose database host; "
-                                       "set it to the managed service connection URI")
+                    result.note(sname, f"secret {secret['name']}/{key} may point at a Compose database host; set it to the "
+                                       f"output of `fereld service uri {stack_name} <service>` after the database is deployed")
 
     # Final redaction pass: no secret value may appear anywhere in the output.
     all_secret_values = dict(secret_values)
@@ -555,6 +578,25 @@ def convert_compose(
         if kept:
             result.kept_not_applied.append(f"{sname}: {', '.join(kept)}")
     return result
+
+
+def _drop_secret_keys(result: ConversionResult, out: Dict[str, Any], keys: set) -> None:
+    """Removes env-derived secret keys that no longer need a Fereld secret, and fixes the printed command."""
+    kept: List[Dict[str, Any]] = []
+    for secret in out.get("secrets") or []:
+        old = list(secret["keys"])
+        secret["keys"] = [k for k in old if k not in keys]
+        prefix = f"fereld secret set {secret['name']} "
+        for i, cmd in enumerate(result.secret_commands):
+            if cmd == prefix + " ".join(f"{k}=<value>" for k in old):
+                result.secret_commands[i] = prefix + " ".join(f"{k}=<value>" for k in secret["keys"]) if secret["keys"] else ""
+        if secret["keys"]:
+            kept.append(secret)
+    result.secret_commands = [c for c in result.secret_commands if c]
+    if kept:
+        out["secrets"] = kept
+    else:
+        out.pop("secrets", None)
 
 
 def _db_blockers(svc: Dict[str, Any], db: Dict[str, Any], env: Dict[str, Optional[str]]) -> List[str]:

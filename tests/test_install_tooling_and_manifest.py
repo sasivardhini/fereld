@@ -257,6 +257,8 @@ services:
                 _cleanup_removed_service(org, rb["services"]["web"])
         finally:
             subprocess.run(["docker", "rmi", "-f", tag_v1, tag_v2], capture_output=True, check=False)
+            from control_plane.manifest import stack_network_name
+            subprocess.run(["docker", "network", "rm", stack_network_name(org, "live-m")], capture_output=True, check=False)
 
     def test_manifest_managed_service_failure_and_worker_inference_reconcile(self):
         import os
