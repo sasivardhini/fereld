@@ -8,6 +8,8 @@
 - Task id prefix lookups are limited to the caller's organization.
 - Control-plane output goes through `logging`; set `FERELD_LOG_FORMAT=json` for one JSON object per line and `FERELD_LOG_LEVEL` for the level.
 - The benchmark script writes to a temporary database instead of the default `fereld.db`.
+- `fereld teardown <stack>` / `DELETE /v1/hosting/manifests/{stack}` (admin): removes a stack's stateless services, keeps databases, storage, apps with volumes and every volume (unless `--delete-data` with the stack name as confirmation), removes the stack network once empty and marks the stack `TORN_DOWN`; a later deploy re-adopts the retained services.
+- Standalone managed services (`POST /v1/hosting/services`) join an org network (`fereld-net-<hash>-org`) with their name and `<name>.<org>.internal` as aliases; every hosted app of the org joins it. New `GET /v1/hosting/services/{id}/connection` and `fereld service uri --id <id>`.
 
 ## 1.7.0 (Python SDK) / 2.1.0 (TypeScript SDK)
 

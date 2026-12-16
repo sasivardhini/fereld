@@ -543,6 +543,7 @@ class LiveDockerManifestDriftTests(IsolatedDatabaseTestCase):
                 subprocess.run(["docker", "volume", "rm", "-f", f"fereld-svc-{cache_sid}-data"], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", tag, bad], capture_output=True)
             subprocess.run(["docker", "network", "rm", M.stack_network_name(org, "live-drift")], capture_output=True)
+            HostingPlatform.remove_network_if_empty(HostingPlatform.org_network_name(org))
 
 
 if __name__ == "__main__":
