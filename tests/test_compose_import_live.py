@@ -281,6 +281,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             from control_plane.hosting import HostingPlatform
 
             self.assertTrue(HostingPlatform.remove_network_if_empty(network))
+            self.assertTrue(HostingPlatform.remove_network_if_empty(HostingPlatform.org_network_name(org)))
 
     def test_every_mapped_database_template_starts_with_its_connection_uri(self):
         """Compose database images the importer maps to managed templates really start, and the
