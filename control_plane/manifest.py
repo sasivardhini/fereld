@@ -12,6 +12,7 @@ log = logging.getLogger("fereld.manifest")
 # Managed-service template categories whose containers own persistent data. The reconciler never
 # removes, replaces or "repairs" these implicitly: they are preserved and reported for manual action.
 DATA_BEARING_CATEGORIES = frozenset({"database", "vector-db", "storage"})
+TORN_DOWN = "TORN_DOWN"
 
 
 # Per-service runtime configuration applied to image-based app/worker services (e.g. from `fereld import compose`).
@@ -916,7 +917,8 @@ def manifest_drift(org_id: str, name: str, manifest: Optional[Dict[str, Any]] = 
     order = json.loads(row.get("order_json") or "[]")
     components = _inspect_services(org_id, services, order, name)
     complete = _apply_complete(services)
-    status = compute_stack_status(components, complete)
+    torn_down = row.get("status") == TORN_DOWN
+    status = TORN_DOWN if torn_down else compute_stack_status(components, complete)
     report: Dict[str, Any] = {
         "name": name,
         "project_id": row.get("project_id"),
@@ -934,6 +936,10 @@ def manifest_drift(org_id: str, name: str, manifest: Optional[Dict[str, Any]] = 
         ],
         "checked_at": time.time(),
     }
+    if torn_down:
+        report["torn_down"] = True
+        report["hint"] = ("Stack was torn down; the services listed as retained (and their volumes) were kept. "
+                          "`fereld deploy` re-creates the stack and re-adopts them.")
     if manifest is not None:
         local_hash = _manifest_spec_hash(plan_manifest(manifest), manifest["policies"])
         report["spec_changed"] = local_hash != row.get("spec_hash")
@@ -945,7 +951,8 @@ def manifest_drift(org_id: str, name: str, manifest: Optional[Dict[str, Any]] = 
 # Side-effecting helpers
 # ---------------------------------------------------------------------------
 
-def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_attempt: bool = False) -> Dict[str, Any]:
+def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_attempt: bool = False,
+                             force_data: bool = False) -> Dict[str, Any]:
     """Stops/removes a stateless component's runtime and marks its DB record.
 
     Data-bearing components (databases, vector stores, object storage, apps with volumes) are NEVER removed
@@ -957,7 +964,7 @@ def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_
     import subprocess
     from .db_backend import db_transaction
 
-    if svc_record.get("retained") or (not failed_attempt and _is_data_bearing(org_id, svc_record)):
+    if not force_data and (svc_record.get("retained") or (not failed_attempt and _is_data_bearing(org_id, svc_record))):
         return {"action": "retained", "reason": "data-bearing service preserved; remove it manually if intended"}
 
     kind = svc_record.get("kind")
@@ -1481,7 +1488,8 @@ def reconcile_manifest(
         existing_row = _load_deployment_row(org_id, name)
         prior_services: Dict[str, Any] = json.loads(existing_row.get("services_json") or "{}") if existing_row else {}
         prior_complete = _apply_complete(prior_services)
-        same_spec = bool(existing_row) and existing_row.get("spec_hash") == spec_hash
+        torn_down = existing_row.get("status") == TORN_DOWN if existing_row else False
+        same_spec = bool(existing_row) and existing_row.get("spec_hash") == spec_hash and not torn_down
 
         def _public(services: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
             return ({k: v for k, v in services.items() if not v.get("retained")}, {k: v for k, v in services.items() if v.get("retained")})
@@ -1553,6 +1561,7 @@ def reconcile_manifest(
             project_id, env_id = _find_or_create_project(org_id, name)
 
         new_services: Dict[str, Any] = {}
+        readopted: List[str] = []  # retained data services (e.g. kept by a teardown) taken back into the stack
         touched: List[Dict[str, Any]] = []
         replaced: List[Tuple[str, Dict[str, Any]]] = []
         current: Optional[str] = None
@@ -1566,6 +1575,8 @@ def reconcile_manifest(
                 _fence()
                 if _reusable(prev, action, sname in force):
                     rec = {k: v for k, v in prev.items() if k not in ("retained", "pending_removal", "apply_error", "desired")}
+                    if prev.get("retained"):
+                        readopted.append(sname)
                 elif action["kind"] == "managed_service":
                     res = HostingPlatform.provision_managed_service(org_id, project_id, env_id, action["template"], sname,
                                                                     network=stack_network(org_id, name, sname))
@@ -1711,7 +1722,7 @@ def reconcile_manifest(
                     if old_name not in partial:
                         partial[old_name] = old_svc if old_svc.get("retained") else {**old_svc, "pending_removal": True}
                 if existing_row or new_services or inflight.get("app_id"):  # anything with an id must be resumable
-                    push = existing_row if (existing_row and prior_complete and prior_services and not same_spec) else None
+                    push = existing_row if (existing_row and prior_complete and prior_services and not same_spec and not torn_down) else None
                     _fence()
                     _commit_state(org_id, name, project_id, env_id, spec_hash, manifest["policies"], partial, plan["order"],
                                   "FAILED", fencing_token, push_revision=push)
@@ -1747,7 +1758,7 @@ def reconcile_manifest(
         status = compute_stack_status(components, True)
 
         final_services = {**new_services, **retained}
-        push = existing_row if (existing_row and prior_complete and prior_services and not same_spec) else None
+        push = existing_row if (existing_row and prior_complete and prior_services and not same_spec and not torn_down) else None
         _fence()
         _commit_state(org_id, name, project_id, env_id, spec_hash, manifest["policies"], final_services, plan["order"],
                       status, fencing_token, push_revision=push)
@@ -1763,6 +1774,8 @@ def reconcile_manifest(
             "removed_services": removed,
             "applied": [t["service"] for t in touched],
             "resumed": bool(existing_row) and not prior_complete,
+            "readopted": readopted,
+            "redeployed_after_teardown": torn_down,
             "order": plan["order"],
             "spec_hash": spec_hash,
             "fencing_token": fencing_token,
@@ -1810,10 +1823,12 @@ def _rollback_after_failure(
         "retained_services": [k for k, v in services.items() if v.get("retained")],
     }
     if existing_row and prior_complete:
+        # A failed redeploy of a torn-down stack returns it to TORN_DOWN (not a no-op-able ROLLED_BACK).
+        back_to = TORN_DOWN if existing_row.get("status") == TORN_DOWN else "ROLLED_BACK"
         fence()
         _commit_state(org_id, name, project_id, env_id, existing_row["spec_hash"], json.loads(existing_row["policies_json"]),
-                      services, json.loads(existing_row["order_json"]), "ROLLED_BACK", fencing_token)
-        result.update({"status": "ROLLED_BACK", "restored_spec_hash": existing_row["spec_hash"]})
+                      services, json.loads(existing_row["order_json"]), back_to, fencing_token)
+        result.update({"status": back_to, "restored_spec_hash": existing_row["spec_hash"]})
         return result
     rev = _latest_revision(org_id, name) if existing_row else {}
     if rev:
@@ -1858,6 +1873,8 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
         existing_row = _load_deployment_row(org_id, name)
         if not existing_row:
             return None
+        if existing_row.get("status") == TORN_DOWN:
+            raise ValueError(f"Stack '{name}' was torn down; deploy it again (`fereld deploy`) instead of rolling back")
         rev_row = _latest_revision(org_id, name)
         if not rev_row:
             raise ValueError("No previous manifest revision available for rollback")
@@ -1885,6 +1902,190 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
         }
     finally:
         HACoordinator.release_lease(lease_name, holder_id=holder)
+
+
+def _component_volumes(org_id: str, stack: str, rec: Dict[str, Any]) -> List[str]:
+    """Docker named volumes owned by one stack component."""
+    if rec.get("kind") == "managed_service" and rec.get("service_id"):
+        return [f"fereld-svc-{rec['service_id']}-data"]
+    if rec.get("kind") in ("app", "worker"):
+        return [stack_volume_name(org_id, stack, v["volume"]) for v in (rec.get("config") or {}).get("volumes") or []]
+    return []
+
+
+def _remove_volume(volume: str) -> Tuple[bool, Optional[str]]:
+    """(gone, error). A volume that does not exist counts as gone."""
+    proc = _docker_cmd(["volume", "rm", volume], timeout=30.0)
+    if proc is None:
+        return False, "Docker runtime unavailable"
+    if proc.returncode == 0 or "no such volume" in (proc.stderr or "").lower():
+        return True, None
+    return False, (proc.stderr or "").strip() or "docker volume rm failed"
+
+
+def teardown_manifest(org_id: str, name: str, *, delete_data: bool = False, confirm: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Tears a deployed stack down under the stack's fenced reconciliation lease.
+
+    Default: stateless apps/workers, inference processes and stateless managed services are removed; data-bearing
+    services (databases, vector DBs, object storage, apps with volumes) keep running and every volume is kept. They
+    stay recorded as retained, so a later deploy of the same stack re-adopts them with their data.
+    ``delete_data`` (requires ``confirm == name``) also removes the data-bearing services and every stack volume.
+    The stack network is removed once nothing is attached to it. The stack record is marked TORN_DOWN (revisions are
+    kept). Re-running is idempotent. Returns None when the stack was never deployed.
+    """
+    import json
+    import uuid
+    from .ha_coordinator import HACoordinator
+    from .hosting import HostingPlatform
+
+    if delete_data and confirm != name:
+        raise ValueError(f"delete_data removes databases and volumes permanently: pass confirm='{name}' (the stack name) to proceed")
+
+    lease_name = f"manifest:{org_id}:{name}"
+    holder = f"manifest-td:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
+    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+    if not lease.get("is_leader"):
+        raise RuntimeError(f"Manifest '{name}' is currently being reconciled by another worker")
+    fencing_token = int(lease["fencing_token"])
+    fence = _make_fence(lease_name, holder, fencing_token)
+    try:
+        row = _load_deployment_row(org_id, name)
+        if not row:
+            return None
+        was_torn_down = row.get("status") == TORN_DOWN
+        services: Dict[str, Any] = json.loads(row.get("services_json") or "{}")
+        order = json.loads(row.get("order_json") or "[]")
+        removed: List[str] = []
+        deleted_data: List[str] = []
+        kept: Dict[str, Any] = {}
+        retained_volumes: List[str] = []
+        deleted_volumes: List[str] = []
+        errors: List[Dict[str, Any]] = []
+
+        # Dependents first: apps go before the databases they use.
+        for sname in reversed(_ordered_names(services, order)):
+            rec = services[sname]
+            volumes = _component_volumes(org_id, name, rec)
+            data = bool(rec.get("retained")) or _is_data_bearing(org_id, rec)
+            never_provisioned = not (rec.get("service_id") or rec.get("app_id") or rec.get("process_id"))
+            fence()
+            if never_provisioned:
+                removed.append(sname)  # a pending/failed record with nothing behind it
+                continue
+            if data and not delete_data:
+                kept[sname] = {**{k: v for k, v in rec.items() if k not in ("pending_removal", "desired", "apply_error")},
+                               "retained": True, "apply_state": "retained"}
+                retained_volumes.extend(volumes)
+                continue
+            try:
+                _cleanup_removed_service(org_id, rec, force_data=data)
+            except ManifestFenceLost:
+                raise
+            except Exception as exc:
+                log.warning("Teardown of manifest component %s failed", sname, exc_info=True)
+                errors.append({"service": sname, "error": str(exc)})
+                kept[sname] = rec
+                continue
+            (deleted_data if data else removed).append(sname)
+            for vol in volumes:
+                if not delete_data:
+                    retained_volumes.append(vol)
+                    continue
+                fence()
+                gone, err = _remove_volume(vol)
+                if gone:
+                    deleted_volumes.append(vol)
+                else:
+                    errors.append({"volume": vol, "error": err})
+
+        network = stack_network_name(org_id, name)
+        fence()
+        network_removed = HostingPlatform.remove_network_if_empty(network)
+        fence()
+        _commit_state(org_id, name, row["project_id"], row["env_id"], row.get("spec_hash") or "",
+                      json.loads(row.get("policies_json") or "{}"), kept, order, TORN_DOWN, fencing_token)
+        retained = sorted(k for k, v in kept.items() if v.get("retained"))
+        out: Dict[str, Any] = {
+            "name": name,
+            "status": TORN_DOWN,
+            "delete_data": bool(delete_data),
+            "already_torn_down": was_torn_down and not removed and not deleted_data,
+            "removed_services": sorted(removed),
+            "deleted_data_services": sorted(deleted_data),
+            "retained_services": retained,
+            "retained_volumes": sorted(set(retained_volumes)),
+            "deleted_volumes": sorted(deleted_volumes),
+            "network": network,
+            "network_removed": network_removed,
+            "errors": errors,
+            "fencing_token": fencing_token,
+        }
+        if retained:
+            out["hint"] = (f"Data-bearing services {retained} and their volumes were kept; `fereld deploy` re-adopts them. "
+                           f"To delete them permanently: `fereld teardown {name} --delete-data`.")
+        if not network_removed:
+            out["network_note"] = "network kept: containers are still attached to it" if retained or errors else "network could not be removed"
+        return out
+    finally:
+        HACoordinator.release_lease(lease_name, holder_id=holder)
+
+
+def standalone_service_connection(org_id: str, service_id: str) -> Dict[str, Any]:
+    """Connection details of a managed service by id. A manifest stack's service is answered like
+    managed_service_connection; a standalone one gets `uri` with host = its name, an alias on the org network
+    (`<name>.<org>.internal` is one too). A standalone container that predates the org network is attached to it
+    (`docker network connect`, no restart). Contains the password: never log it."""
+    from urllib.parse import urlsplit, urlunsplit
+    from .hosting import HostingPlatform
+    from .security import decrypt_secret_payload
+
+    row = _query_one(
+        "SELECT service_id, name, template_type, port, status, internal_host, connection_uri_enc FROM managed_services "
+        "WHERE service_id = ? AND org_id = ?",
+        (service_id, org_id),
+    )
+    if not row or row.get("status") == "REMOVED":
+        raise LookupError(f"managed service '{service_id}' not found in this organization")
+    owner = HostingPlatform.manifest_service_ids(org_id).get(service_id)
+    if owner:
+        res = managed_service_connection(org_id, owner[0], owner[1])
+        return {**res, "scope": "stack", "name": row["name"]}
+
+    stored = urlsplit(decrypt_secret_payload(row["connection_uri_enc"])["uri"])
+    port = int(row.get("port") or stored.port or 0)
+    creds = stored.netloc.rsplit("@", 1)[0]
+    name = row["name"]
+    container = f"fereld-svc-{service_id}"
+    net = HostingPlatform.org_network(org_id, [name, row["internal_host"]])
+    reachable, ctr = _docker_inspect("container", container)
+    networks = ((ctr or {}).get("NetworkSettings") or {}).get("Networks")
+    if reachable and isinstance(networks, dict) and net["name"] not in networks:
+        try:
+            HostingPlatform.ensure_network(net["name"], net["labels"])
+            HostingPlatform.connect_network(container, net["name"], net["aliases"])
+        except RuntimeError:
+            log.warning("Could not attach %s to the org network", container, exc_info=True)
+    host_uri = None
+    proc = _docker_cmd(["port", container, f"{port}/tcp"])
+    if proc is not None and proc.returncode == 0 and (proc.stdout or "").strip():
+        host_port = (proc.stdout or "").strip().splitlines()[0].rsplit(":", 1)[-1]
+        host_uri = urlunsplit((stored.scheme, f"{creds}@127.0.0.1:{host_port}", stored.path, stored.query, ""))
+    return {
+        "scope": "org",
+        "service_id": service_id,
+        "name": name,
+        "template": row.get("template_type"),
+        "status": row.get("status"),
+        "network": net["name"],
+        "host": name,
+        "internal_host": row["internal_host"],
+        "port": port,
+        "username": stored.username,
+        "database": stored.path.lstrip("/") or None,
+        "uri": urlunsplit((stored.scheme, f"{creds}@{name}:{port}", stored.path, stored.query, "")),
+        "internal_uri": urlunsplit((stored.scheme, f"{creds}@{row['internal_host']}:{port}", stored.path, stored.query, "")),
+        "host_uri": host_uri,
+    }
 
 
 STACK_TEMPLATES: Dict[str, Dict[str, Any]] = {

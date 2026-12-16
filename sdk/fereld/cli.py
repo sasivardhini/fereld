@@ -59,7 +59,7 @@ def format_drift_report(report: dict) -> str:
     """Human-readable rendering of a manifest drift report (one line per component, diffs indented)."""
     colors = {"in_sync": "32", "drifted": "33", "unhealthy": "33", "missing": "31", "pending": "31", "failed": "31", "unknown": "90"}
     status = report.get("status", "UNKNOWN")
-    status_color = "32" if status == "ACTIVE" else ("33" if status in ("DEGRADED", "UNKNOWN") else "31")
+    status_color = "32" if status == "ACTIVE" else ("33" if status in ("DEGRADED", "UNKNOWN") else ("90" if status == "TORN_DOWN" else "31"))
     lines = [f"\033[1mStack {report.get('name')}\033[0m: \033[{status_color}m{status}\033[0m (recorded: {report.get('recorded_status')})"]
     if report.get("spec_changed"):
         lines.append("  ! local fereld.yaml differs from the last applied revision (run `fereld deploy` to apply it)")
@@ -69,7 +69,7 @@ def format_drift_report(report: dict) -> str:
         state = comp.get("state", "unknown")
         tags = []
         if comp.get("retained"):
-            tags.append("retained, not in manifest")
+            tags.append("retained after teardown" if report.get("torn_down") else "retained, not in manifest")
         if comp.get("data_bearing"):
             tags.append("data-bearing")
         if not comp.get("required", True):
@@ -85,7 +85,74 @@ def format_drift_report(report: dict) -> str:
             lines.append(f"      · {note}")
     if report.get("manual_action_required"):
         lines.append(f"  Manual action required: {', '.join(report['manual_action_required'])}")
+    if report.get("torn_down"):
+        lines.append(f"  {report.get('hint') or 'Stack was torn down.'}")
     return "\n".join(lines)
+
+
+def _stack_name(target: str) -> str:
+    """A stack name, or the `name:` of a fereld.yaml path."""
+    if str(target).endswith((".yaml", ".yml")) and os.path.isfile(target):
+        with open(target, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        try:
+            import yaml
+
+            doc = yaml.safe_load(text) or {}
+            name = doc.get("name") if isinstance(doc, dict) else None
+        except ImportError:  # pyyaml is optional in the SDK: the top-level `name:` line is enough
+            import re
+
+            match = re.search(r"^name:\s*['\"]?([^'\"#\s]+)", text, re.M)
+            name = match.group(1) if match else None
+        if not name:
+            print(f"error: {target} has no top-level `name:`", file=sys.stderr)
+            sys.exit(2)
+        return str(name)
+    return str(target)
+
+
+def format_teardown_report(res: dict) -> str:
+    lines = [f"\033[1mStack {res.get('name')}\033[0m: {res.get('status')}"
+             + (" (already torn down; nothing left to remove)" if res.get("already_torn_down") else "")]
+    if res.get("removed_services"):
+        lines.append(f"  removed:            {', '.join(res['removed_services'])}")
+    if res.get("deleted_data_services"):
+        lines.append(f"  deleted with data:  {', '.join(res['deleted_data_services'])}")
+    if res.get("deleted_volumes"):
+        lines.append(f"  deleted volumes:    {', '.join(res['deleted_volumes'])}")
+    if res.get("retained_services"):
+        lines.append(f"  \033[33mretained (data):\033[0m    {', '.join(res['retained_services'])}")
+    if res.get("retained_volumes"):
+        lines.append(f"  \033[33mretained volumes:\033[0m   {', '.join(res['retained_volumes'])}")
+    lines.append(f"  network {res.get('network')}: " + ("removed" if res.get("network_removed") else (res.get("network_note") or "kept")))
+    for err in res.get("errors") or []:
+        lines.append(f"  \033[31merror\033[0m {err.get('service') or err.get('volume')}: {err.get('error')}")
+    if res.get("hint"):
+        lines.append(f"  {res['hint']}")
+    return "\n".join(lines)
+
+
+def teardown_command(target: str, delete_data: bool = False, yes: bool = False, as_json: bool = False) -> int:
+    name = _stack_name(target)
+    if not yes:
+        if not sys.stdin.isatty():
+            print("error: refusing to tear down without confirmation; pass --yes", file=sys.stderr)
+            return 2
+        if delete_data:
+            print(f"This PERMANENTLY deletes every service of stack '{name}', including databases, and all of its volumes.")
+            if input(f"Type the stack name ({name}) to confirm: ").strip() != name:
+                print("Aborted.")
+                return 1
+        else:
+            print(f"Stateless services of stack '{name}' will be removed; databases, storage and volumes are kept.")
+            if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Aborted.")
+                return 1
+    query = urllib.parse.urlencode({"delete_data": "true", "confirm": name}) if delete_data else ""
+    res = api_request(f"/v1/hosting/manifests/{urllib.parse.quote(name, safe='')}" + (f"?{query}" if query else ""), method="DELETE")
+    print(json.dumps(res, indent=2) if as_json else format_teardown_report(res))
+    return 1 if res.get("errors") else 0
 
 
 def manifest_drift_command(target: str, as_json: bool = False) -> int:
@@ -920,6 +987,13 @@ def main():
     drift_parser.add_argument("target", help="Path to fereld.yaml or a deployed stack name")
     drift_parser.add_argument("--json", action="store_true", help="Print the raw drift report as JSON")
 
+    teardown_parser = subparsers.add_parser("teardown", help="Tear down a deployed fereld.yaml stack (keeps databases and volumes)")
+    teardown_parser.add_argument("target", help="Deployed stack name or path to its fereld.yaml")
+    teardown_parser.add_argument("--delete-data", action="store_true",
+                                 help="Also delete data-bearing services (databases, vector DBs, storage, apps with volumes) and all volumes")
+    teardown_parser.add_argument("--yes", action="store_true", help="Do not prompt for confirmation")
+    teardown_parser.add_argument("--json", action="store_true", help="Print the raw teardown report as JSON")
+
     # fereld app
     app_parser = subparsers.add_parser("app", help="Manage deployed Fereld apps")
     app_sub = app_parser.add_subparsers(dest="app_cmd")
@@ -996,11 +1070,12 @@ def main():
     del_parser.add_argument("name", help="Secret name to delete")
 
     # fereld service
-    service_parser = subparsers.add_parser("service", help="Managed services of a deployed fereld.yaml stack")
+    service_parser = subparsers.add_parser("service", help="Managed services (of a fereld.yaml stack, or standalone)")
     service_sub = service_parser.add_subparsers(dest="service_cmd")
     uri_parser = service_sub.add_parser("uri", help="Print a managed service's connection URI (contains its password)")
-    uri_parser.add_argument("stack", help="Manifest (stack) name")
-    uri_parser.add_argument("service", help="Service name in fereld.yaml, e.g. db")
+    uri_parser.add_argument("stack", nargs="?", help="Manifest (stack) name")
+    uri_parser.add_argument("service", nargs="?", help="Service name in fereld.yaml, e.g. db")
+    uri_parser.add_argument("--id", dest="service_id", help="Service id (svc_...) of a standalone service from `POST /v1/hosting/services`")
     uri_parser.add_argument("--host", action="store_true",
                             help="Print the URI published on the control-plane host instead of the in-network one")
     uri_parser.add_argument("--json", action="store_true", help="Print every connection field as JSON")
@@ -1279,6 +1354,9 @@ def main():
     elif args.command == "drift":
         sys.exit(manifest_drift_command(args.target, as_json=bool(args.json)))
 
+    elif args.command == "teardown":
+        sys.exit(teardown_command(args.target, delete_data=bool(args.delete_data), yes=bool(args.yes), as_json=bool(args.json)))
+
     elif args.command == "app":
         if args.app_cmd == "list":
             app_list()
@@ -1321,12 +1399,17 @@ def main():
         run_tunnel(args.port, image=args.image, gpu=args.gpu)
 
     elif args.command == "service":
-        if args.service_cmd != "uri":
-            print("usage: fereld service uri <stack> <service> [--host] [--json]")
+        usage = "usage: fereld service uri (<stack> <service> | --id <service_id>) [--host] [--json]"
+        if args.service_cmd != "uri" or (bool(args.service_id) == bool(args.stack or args.service)) \
+                or (not args.service_id and not (args.stack and args.service)):
+            print(usage)
             sys.exit(2)
         from urllib.parse import quote
 
-        res = api_request(f"/v1/hosting/manifests/{quote(args.stack, safe='')}/services/{quote(args.service, safe='')}/connection")
+        if args.service_id:
+            res = api_request(f"/v1/hosting/services/{quote(args.service_id, safe='')}/connection")
+        else:
+            res = api_request(f"/v1/hosting/manifests/{quote(args.stack, safe='')}/services/{quote(args.service, safe='')}/connection")
         if args.json:
             print(json.dumps(res, indent=2))
         elif args.host:

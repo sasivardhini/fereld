@@ -281,6 +281,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             from control_plane.hosting import HostingPlatform
 
             self.assertTrue(HostingPlatform.remove_network_if_empty(network))
+            self.assertTrue(HostingPlatform.remove_network_if_empty(HostingPlatform.org_network_name(org)))
 
     def test_every_mapped_database_template_starts_with_its_connection_uri(self):
         """Compose database images the importer maps to managed templates really start, and the
@@ -295,6 +296,8 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             "mariadb": ("mariadb:11.4", lambda u, db: ["mariadb", "-h127.0.0.1", f"-u{u.username}", f"-p{u.password}", db, "-N", "-e", "select 1"]),
             "redis": ("redis:7-alpine", lambda u, db: ["redis-cli", "--no-auth-warning", "-u", f"redis://{u.username}:{u.password}@127.0.0.1:6379/{db}", "ping"]),
             "valkey": ("valkey/valkey:8.0-alpine", lambda u, db: ["valkey-cli", "--no-auth-warning", "-u", f"redis://{u.username}:{u.password}@127.0.0.1:6379/{db}", "ping"]),
+            "mongodb": ("mongo:8.0", lambda u, db: ["mongosh", "--quiet", f"mongodb://{u.username}:{u.password}@127.0.0.1:27017/{db}?{u.query}",
+                                                    "--eval", "db.runCommand({ping:1}).ok"]),
         }
         cached = {t: c for t, c in clients.items() if _docker("image", "inspect", c[0], timeout=15).returncode == 0}
         run = uuid.uuid4().hex[:8]

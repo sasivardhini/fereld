@@ -185,6 +185,8 @@ async def list_app_deployments(app_id: str, auth: dict = Depends(require_role("r
 
 @router.post("/services")
 async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(require_role("member"))):
+    """Standalone managed service: joins the org network (alias = its name and `<name>.<org>.internal`), which every
+    hosted app of the org joins too. Read its connection URI with GET /services/{service_id}/connection."""
     try:
         return HostingPlatform.provision_managed_service(
             org_id=auth.get("org_id", "default-org"),
@@ -192,9 +194,41 @@ async def provision_service(req: ServiceProvisionReq, auth: dict = Depends(requi
             env_id=req.env_id,
             template_type=req.template_type,
             name=req.name,
+            standalone=True,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+def _actor(auth: dict) -> Dict[str, str]:
+    return {"org_id": auth.get("org_id", "default-org"), "actor_id": auth.get("key_id") or auth.get("user_id") or "api",
+            "actor_role": auth.get("role", "member")}
+
+
+@router.get("/services/{service_id}/connection")
+async def service_connection_route(service_id: str, auth: dict = Depends(require_role("member"))):
+    """Connection URI of a managed service by id. Standalone services: `uri` host = the service name, an alias on
+    the org network every hosted app of the org joins; `host_uri` is published on the control-plane host. Stack
+    services are answered as by /manifests/{stack}/services/{svc}/connection. Every read is audit-logged (no password)."""
+    from starlette.concurrency import run_in_threadpool
+    from ..manifest import standalone_service_connection
+    from ..security import AuditLog
+
+    if auth.get("is_agent"):
+        raise HTTPException(status_code=403, detail="Agent credentials cannot read managed service credentials")
+    org_id = auth.get("org_id", "default-org")
+    audit = {**_actor(auth), "action": "MANAGED_SERVICE_CONNECTION_READ", "resource_type": "managed_service",
+             "resource_id": service_id}
+    try:
+        res = await run_in_threadpool(standalone_service_connection, org_id, service_id)
+    except LookupError as exc:
+        await run_in_threadpool(lambda: AuditLog.record(**audit, status="NOT_FOUND", details={"service_id": service_id}))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await run_in_threadpool(lambda: AuditLog.record(**audit, status="ALLOWED",
+                                                    details={"service_id": service_id, "scope": res.get("scope"), "name": res.get("name")}))
+    return res
 
 
 @router.get("/discovery/{service_name}")
@@ -375,6 +409,42 @@ async def rollback_manifest_route(name: str, confirm: bool = False, auth: dict =
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not res:
         raise HTTPException(status_code=404, detail="Manifest deployment not found")
+    return res
+
+
+class ManifestTeardownReq(BaseModel):
+    delete_data: bool = False
+    confirm: Optional[str] = None
+
+
+@router.delete("/manifests/{name}")
+async def teardown_manifest_route(name: str, delete_data: bool = False, confirm: Optional[str] = None,
+                                  req: Optional[ManifestTeardownReq] = None, auth: dict = Depends(require_role("admin"))):
+    """Tears a stack down (admin). Stateless components are removed; data-bearing services and every volume are kept
+    and reported unless `delete_data=true` with `confirm=<stack name>` (query or JSON body). Idempotent; audit-logged."""
+    from starlette.concurrency import run_in_threadpool
+    from ..manifest import ManifestFenceLost, teardown_manifest
+    from ..security import AuditLog
+
+    if auth.get("is_agent"):
+        raise HTTPException(status_code=403, detail="Agent credentials cannot tear down manifest stacks")
+    if req is not None:
+        delete_data = bool(delete_data or req.delete_data)
+        confirm = confirm if confirm is not None else req.confirm
+    org_id = auth.get("org_id", "default-org")
+    audit = {**_actor(auth), "action": "MANIFEST_TEARDOWN", "resource_type": "manifest", "resource_id": name}
+    try:
+        res = await run_in_threadpool(lambda: teardown_manifest(org_id, name, delete_data=delete_data, confirm=confirm))
+    except ValueError as exc:
+        await run_in_threadpool(lambda: AuditLog.record(**audit, status="REJECTED", details={"delete_data": delete_data, "reason": "confirmation"}))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (RuntimeError, ManifestFenceLost) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not res:
+        raise HTTPException(status_code=404, detail="Manifest deployment not found")
+    details = {k: res[k] for k in ("delete_data", "removed_services", "deleted_data_services", "retained_services",
+                                    "retained_volumes", "deleted_volumes", "network_removed", "already_torn_down")}
+    await run_in_threadpool(lambda: AuditLog.record(**audit, status="ALLOWED" if not res["errors"] else "PARTIAL", details=details))
     return res
 
 

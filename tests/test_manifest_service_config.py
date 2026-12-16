@@ -251,6 +251,7 @@ services:
       interval: 1s
       timeout: 2s
       retries: 5
+      start_period: 30s
     cpu: 0.5
     memory: 128m
 """
@@ -304,6 +305,7 @@ services:
                     subprocess.run(["docker", "rm", "-f", n], capture_output=True)
             subprocess.run(["docker", "volume", "rm", "-f", vol], capture_output=True)
             subprocess.run(["docker", "network", "rm", M.stack_network_name(org, "live-cfg")], capture_output=True)
+            subprocess.run(["docker", "network", "rm", HostingPlatform.org_network_name(org)], capture_output=True)
 
 
 if __name__ == "__main__":

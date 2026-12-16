@@ -90,6 +90,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
                 ],
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
+            patch("control_plane.hosting.HostingPlatform.ensure_network"),  # the org network
             patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}),
         ):
             rb_res = asyncio.run(
@@ -152,6 +153,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
             ),
             patch("control_plane.hosting.HostingPlatform._verify_container_health", return_value=True),
             patch("control_plane.hosting.HostingPlatform._managed_service_ready", return_value=True),
+            patch("control_plane.hosting.HostingPlatform.ensure_network"),  # the org network
             patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker", "FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path)}),
         ):
             docker_dep = HostingPlatform.deploy_app(app["app_id"], "org-audit", "c2", "api:v2")
@@ -496,6 +498,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
                 if cname.strip().startswith(f"fereld-app-{app['app_id']}-"):
                     subprocess.run(["docker", "rm", "-f", cname.strip()], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", tag_v1, tag_v2], capture_output=True)
+            HostingPlatform.remove_network_if_empty(HostingPlatform.org_network_name("org-live-dkr"))
 
     def test_live_docker_managed_redis_connectivity(self):
         import shutil
