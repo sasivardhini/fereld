@@ -110,7 +110,7 @@ class ComposeImportFixtureTests(unittest.TestCase):
         self.assertEqual(api["command"], ["gunicorn", "app:create_app()", "-b", "0.0.0.0:8080"])
         self.assertEqual(api["entrypoint"], "/docker-entrypoint.sh")
         self.assertEqual(api["port"], 8080)
-        self.assertEqual((api["cpu"], api["memory"]), (1.5, "512M"))
+        self.assertEqual((api["cpu"], api["memory"]), (1.5, "512m"))
         self.assertEqual((parsed["services"]["worker"]["cpu"], parsed["services"]["worker"]["memory"]), (2, "1g"))
         self.assertEqual(api["secrets"], [{"name": "build-app-api", "keys": ["SECRET_KEY"]},
                                           {"name": "jwt-signing", "keys": ["JWT_KEY"]}])
@@ -278,6 +278,16 @@ class ComposeConversionUnitTests(unittest.TestCase):
         res = self.convert("services:\n  a:\n    image: x\n    environment:\n      DB: mysql://u:p4ssw0rd@db/x\n")
         self.assertEqual(res.manifest["services"]["a"]["secrets"][0]["keys"], ["DB"])
         self.assertNotIn("env", res.manifest["services"]["a"])
+
+    def test_compose_byte_units_become_manifest_memory(self):
+        for given, want in (("128mb", "128m"), ("1GB", "1g"), ("512M", "512m"), ("8192KB", "8192k"), ("1.5g", "1.5g"),
+                            (268435456, "268435456")):
+            res = self.convert(f"services:\n  a:\n    image: x\n    mem_limit: {given}\n")
+            self.assertEqual(res.manifest["services"]["a"]["memory"], want)
+            parse_manifest(yaml.safe_dump(res.manifest))
+        res = self.convert("services:\n  a:\n    image: x\n    mem_limit: lots\n")
+        self.assertNotIn("memory", res.manifest["services"]["a"])
+        self.assertTrue(any("a.memory" in u for u in res.unsupported))
 
     def test_third_party_registry_postgres_is_not_a_template(self):
         res = self.convert("services:\n  db:\n    image: quay.io/someone/postgres:16\n")

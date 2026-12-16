@@ -39,18 +39,18 @@ DATABASES: Dict[str, Dict[str, Any]] = {
                           "credentials": "user 'fereld', database named after the service, generated password"},
     "mysql": {"template": "mysql", "managed_image": "mysql:8.4", "data_dirs": ["/var/lib/mysql"],
               "env": {"MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD"},
-              "credentials": "root user, database named after the service, generated root password"},
+              "credentials": "user 'fereld', database named after the service, generated password"},
     "mariadb": {"template": "mariadb", "managed_image": "mariadb:11.4", "data_dirs": ["/var/lib/mysql"],
                 "env": {"MYSQL_ROOT_PASSWORD", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD",
                         "MARIADB_ROOT_PASSWORD", "MARIADB_DATABASE", "MARIADB_USER", "MARIADB_PASSWORD"},
-                "credentials": "Fereld-generated credentials"},
+                "credentials": "user 'fereld', database named after the service, generated password"},
     "mongo": {"template": "mongodb", "managed_image": "mongo:8.0", "data_dirs": ["/data/db"],
               "env": {"MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD", "MONGO_INITDB_DATABASE"},
               "credentials": "root user 'fereld', generated password"},
     "redis": {"template": "redis", "managed_image": "redis:7-alpine", "data_dirs": ["/data"], "env": set(),
-              "credentials": "generated password (redis-server --requirepass)"},
+              "credentials": "generated password for the 'default' user (--requirepass)"},
     "valkey/valkey": {"template": "valkey", "managed_image": "valkey/valkey:8.0-alpine", "data_dirs": ["/data"], "env": set(),
-                      "credentials": "Fereld-generated credentials"},
+                      "credentials": "generated password for the 'default' user (--requirepass)"},
 }
 
 # Constructs that cannot be represented and whose loss would change behaviour or lose data.
@@ -326,6 +326,18 @@ def _parse_volume(entry: Any) -> Dict[str, Any]:
     mode = parts[2] if len(parts) > 2 else ""
     vtype = "bind" if source.startswith((".", "/", "~")) else "volume"
     return {"type": vtype, "source": source, "target": target, "read_only": "ro" in mode.split(",")}
+
+
+def _memory(value: Any) -> Optional[str]:
+    """Compose byte value (``128M``, ``512mb``, ``1GB``, ``268435456``) -> manifest size (``128m``); None if invalid."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value > 0 else None
+    match = re.match(r"^(\d+(?:\.\d+)?)\s*([bkmg]?)b?$", str(value).strip().lower())
+    if not match:
+        return None
+    return match.group(1) + match.group(2)
 
 
 def _cpus(value: Any) -> Optional[float]:
@@ -755,7 +767,10 @@ def _convert_app(result: ConversionResult, sname: str, svc: Dict[str, Any], env:
     if cpus is not None and _cpus(cpus) is not None:
         out["cpu"] = _cpus(cpus)
     if memory is not None:
-        out["memory"] = str(memory)
+        if _memory(memory) is not None:
+            out["memory"] = _memory(memory)
+        else:
+            result.unsupported.append(f"{sname}.memory: '{memory}' is not a byte value such as '512m'; not written")
     deploy = svc.get("deploy") or {}
     for key in deploy:
         if key != "resources":
