@@ -123,6 +123,17 @@ a service with neither `image` nor `build`, `depends_on` on an unknown service, 
 required `env_file`, a service `secrets` entry not defined at top level, and failed `${VAR:?}`
 checks. Resolve `extends`/`include` first with `docker compose config`.
 
+## Known limitations (checked against live Docker)
+
+- **App containers cannot reach managed databases yet.** Every container runs on Docker's default
+  bridge network, so neither the Compose host name (`db`) nor the managed service's
+  `<name>.<org>.internal` host resolves inside an app container. Fereld also has no API or CLI
+  command that returns a managed service's connection URI. Until both exist, an imported app that
+  talks to an imported Postgres/Redis deploys and runs, but its database connections fail.
+- Managed-service provisioning checks readiness with a TCP connect to the published port, which
+  Docker's port proxy can accept before the database is ready (or after it has exited). `fereld drift`
+  reports a database container that exited.
+
 ## Tested by
 
 `tests/test_compose_import.py` covers fixtures under `tests/fixtures/compose/`: web + Postgres + Redis,
@@ -130,4 +141,14 @@ a build-based app, environment list/map forms with `env_file` and `--env-file`, 
 with MySQL/MariaDB/Mongo, healthchecks with `depends_on` conditions, and fatal/ignored fields.
 Each converted manifest is checked with the real `control_plane.manifest.parse_manifest` and
 `plan_manifest`. The tests also check that none of the planted secret values appear in the
-manifest or the preview. Nothing in this page was checked against a live deploy.
+manifest or the preview.
+
+`tests/test_compose_import_live.py` (runs when Docker is reachable; `FERELD_REQUIRE_LIVE_DOCKER=1`
+makes it mandatory) imports `tests/fixtures/compose/live_stack` (a locally built HTTP app with env,
+secret-looking variables, a named volume, a healthcheck and CPU/memory limits, plus Postgres and
+Redis), creates the secrets the preview asks for through the secrets API, deploys the manifest with
+the real reconciler on Docker, and checks the container's env, secrets, limits, volume and
+healthcheck with `docker inspect`, the app over HTTP, `fereld drift` = ACTIVE, and that managed
+Postgres and Redis answer with their generated credentials. A second test starts every mapped
+database template whose image is cached locally (Postgres, pgvector, MySQL, MariaDB, Redis, Valkey)
+and logs in with the stored connection URI. MongoDB is not covered live.
