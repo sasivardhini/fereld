@@ -1238,11 +1238,21 @@ def run_migrations(target_version: Optional[int] = None) -> dict:
 
 
 def rollback_migration(version: int) -> bool:
+    """Roll back one migration. Only the newest applied migration may be rolled back;
+    rolling back an older one would leave later migrations on top of a missing schema."""
     mig = next((m for m in MIGRATIONS if m.version == version), None)
     if not mig or not mig.down:
         return False
     with schema_transaction() as (conn, cur):
         _ensure_migrations_table(conn, cur)
+        cur.execute("SELECT MAX(version) AS v FROM schema_migrations")
+        row = cur.fetchone()
+        newest = int(row["v"]) if row and row["v"] is not None else 0
+        if version != newest:
+            raise ValueError(
+                f"Refusing to roll back migration v{version}: only the newest applied migration "
+                f"(v{newest}) can be rolled back"
+            )
         mig.down(conn, cur)
         cur.execute("DELETE FROM schema_migrations WHERE version = ?", (version,))
     return True

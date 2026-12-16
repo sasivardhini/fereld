@@ -65,5 +65,22 @@ class AsgiSetupFailureSurfacesTests(unittest.TestCase):
         self.assertEqual(out["body"], b"ok")
 
 
+class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
+    def test_only_newest_applied_migration_can_be_rolled_back(self):
+        from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
+
+        latest = get_schema_status()["latest_version"]
+        with self.assertRaisesRegex(ValueError, "newest"):
+            rollback_migration(latest - 1)
+        self.assertEqual(get_schema_status()["current_version"], latest)
+        self.assertEqual(get_schema_status()["pending"], [])
+
+        self.assertTrue(rollback_migration(latest))
+        self.assertEqual(get_schema_status()["current_version"], latest - 1)
+        self.assertTrue(rollback_migration(latest - 1))
+        self.assertEqual(len(run_migrations()["applied"]), 2)
+        self.assertEqual(get_schema_status()["current_version"], latest)
+
+
 if __name__ == "__main__":
     unittest.main()
