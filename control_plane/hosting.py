@@ -229,6 +229,33 @@ class HostingPlatform:
             return False
         return subprocess.run([docker_bin, "network", "rm", name], capture_output=True, check=False, timeout=20).returncode == 0
 
+    @staticmethod
+    def org_network_name(org_id: str) -> str:
+        """Org-scoped Docker network for standalone managed services (POST /v1/hosting/services).
+
+        Every hosted app container of the org joins it, so standalone services are reachable by name.
+        The digest input differs from a stack network's, so no stack name can collide with it."""
+        digest = hashlib.sha256(f"{org_id}\0\0org-services".encode("utf-8")).hexdigest()[:10]
+        return f"fereld-net-{digest}-org"
+
+    @classmethod
+    def org_network(cls, org_id: str, aliases: Optional[List[str]] = None) -> Dict[str, Any]:
+        return {"name": cls.org_network_name(org_id), "aliases": list(aliases or []),
+                "labels": {"fereld.org": org_id, "fereld.scope": "org"}}
+
+    @classmethod
+    def _with_org_network(cls, org_id: str, run_options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """App containers join the org network: as their only network, or next to their stack network."""
+        opts = dict(run_options or {})
+        org_net = cls.org_network(org_id)
+        primary = opts.get("network")
+        if not primary:
+            opts["network"] = org_net
+        elif primary.get("name") != org_net["name"]:
+            extras = [n for n in opts.get("extra_networks") or [] if n.get("name") != org_net["name"]]
+            opts["extra_networks"] = [*extras, org_net]
+        return opts
+
     # In-container readiness probes: a real login with the container's own credentials (never on the host argv).
     _READY_PROBES: Dict[str, Tuple[str, str]] = {
         "postgres": ('PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"', "1"),
@@ -294,7 +321,12 @@ class HostingPlatform:
         network = (run_options or {}).get("network")
         if network:
             HostingPlatform.ensure_network(network["name"], network.get("labels"))
-        cmd = [docker_bin, "run", "-d", "--name", container_name, "-p", f"127.0.0.1::{port}"]
+        extra_networks = list((run_options or {}).get("extra_networks") or [])
+        for extra in extra_networks:
+            HostingPlatform.ensure_network(extra["name"], extra.get("labels"))
+        # With extra networks: create, attach, then start, so the process never runs without them.
+        verb = ["create"] if extra_networks else ["run", "-d"]
+        cmd = [docker_bin, *verb, "--name", container_name, "-p", f"127.0.0.1::{port}"]
         if volume_mount:
             cmd.extend(["-v", volume_mount])
         merged_env = dict(env_vars or {})
@@ -310,6 +342,16 @@ class HostingPlatform:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
         if proc.returncode != 0:
             return {"ok": False, "host_port": None}
+        if extra_networks:
+            try:
+                for extra in extra_networks:
+                    HostingPlatform.connect_network(container_name, extra["name"], list(extra.get("aliases") or []))
+                started = subprocess.run([docker_bin, "start", container_name], capture_output=True, text=True, check=False, timeout=30)
+                if started.returncode != 0:
+                    raise RuntimeError((started.stderr or "").strip() or "docker start failed")
+            except Exception:
+                subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, check=False, timeout=15)
+                return {"ok": False, "host_port": None}
         port_proc = subprocess.run([docker_bin, "port", container_name, str(port)], capture_output=True, text=True, check=False, timeout=10)
         host_port: Optional[int] = None
         if port_proc.returncode == 0:
@@ -384,6 +426,7 @@ class HostingPlatform:
     @classmethod
     def _launch_and_check(cls, candidate_name: str, image_ref: str, app: Dict[str, Any], env_vars: Dict[str, str],
                           run_options: Optional[Dict[str, Any]], healthcheck_fn: Optional[Callable[[], bool]]) -> Dict[str, Any]:
+        run_options = cls._with_org_network(str(app.get("org_id") or "default-org"), run_options)
         run_res = cls._run_docker_container(candidate_name, image_ref, int(app.get("port") or 8080), env_vars, run_options=run_options)
         if not run_res.get("ok"):
             return {**run_res, "healthy": False}
@@ -1038,6 +1081,42 @@ class HostingPlatform:
             triggered.append({"task_id": tid, "app_id": app["app_id"], "org_id": app["org_id"], "branch": branch})
         return triggered
 
+    @staticmethod
+    def manifest_service_ids(org_id: str) -> Dict[str, Tuple[str, str]]:
+        """service_id -> (stack, service name) for every managed service recorded by a manifest stack of the org."""
+        conn = get_db()
+        try:
+            rows = conn.execute("SELECT name, services_json FROM manifest_deployments WHERE org_id = ?", (org_id,)).fetchall()
+        finally:
+            conn.close()
+        out: Dict[str, Tuple[str, str]] = {}
+        for row in rows:
+            try:
+                services = json.loads(dict(row).get("services_json") or "{}")
+            except ValueError:
+                continue
+            for sname, rec in services.items():
+                if isinstance(rec, dict) and rec.get("service_id"):
+                    out[str(rec["service_id"])] = (dict(row)["name"], sname)
+        return out
+
+    @classmethod
+    def find_standalone_service(cls, org_id: str, name: str) -> Optional[Dict[str, Any]]:
+        """The org's live standalone (non-manifest) managed service called `name`, if any."""
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT service_id, status FROM managed_services WHERE org_id = ? AND name = ? AND status NOT IN ('REMOVED', 'FAILED')",
+                (org_id, name),
+            ).fetchall()
+        finally:
+            conn.close()
+        stack_ids = cls.manifest_service_ids(org_id) if rows else {}
+        for row in rows:
+            if dict(row)["service_id"] not in stack_ids:
+                return dict(row)
+        return None
+
     @classmethod
     def provision_managed_service(
         cls,
@@ -1048,14 +1127,23 @@ class HostingPlatform:
         name: str,
         launch_runner: Optional[Callable[[Dict[str, Any]], bool]] = None,
         network: Optional[Dict[str, Any]] = None,
+        standalone: bool = False,
     ) -> Dict[str, Any]:
-        """Provisions a template service. `network` ({name, aliases}) attaches it to a user-defined Docker network."""
+        """Provisions a template service. `network` ({name, aliases}) attaches it to a user-defined Docker network
+        (a manifest stack's). A `standalone` service (POST /v1/hosting/services) joins the org network instead, with
+        its name and `<name>.<org>.internal` as aliases; its name must be unique among the org's standalone services."""
         tpl = SERVICE_TEMPLATES.get(template_type.lower())
         if not tpl:
             raise ValueError(f"Unsupported service template '{template_type}'; supported: {list(SERVICE_TEMPLATES.keys())}")
         sid = f"svc_{uuid.uuid4().hex[:10]}"
         pwd = secrets.token_urlsafe(16)
         internal_host = f"{name}.{org_id}.internal"
+        if standalone:
+            clash = cls.find_standalone_service(org_id, name)
+            if clash:
+                raise ValueError(f"A standalone managed service named '{name}' already exists in this organization "
+                                 f"({clash['service_id']}); service names are their hostnames on the org network")
+            network = cls.org_network(org_id, [name, internal_host])
         svc_type = template_type.lower()
         if tpl["scheme"] == "redis":
             # requirepass sets the password of Redis/Valkey's `default` user; the path is a DB index.
