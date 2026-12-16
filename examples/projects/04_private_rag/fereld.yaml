@@ -1,17 +1,11 @@
 version: "1"
 name: private-rag
 services:
-  database:
-    template: postgres
-  vectors:
-    template: qdrant
+  # Starts (or reuses, if FERELD_OLLAMA_URL points at a healthy server) an Ollama
+  # server on the control-plane host at 127.0.0.1:11434. rag.py calls it over HTTP
+  # for embeddings (/api/embed) and generation (/api/generate).
+  # Fereld does not pull models: run `ollama pull` for both models (see README).
   inference:
     engine: ollama
     model: qwen2.5:0.5b
-  api:
-    template: fastapi
-    depends_on: [database, vectors, inference]
-policies:
-  network: private
-  auto_recovery: true
-  cloud_spending: disabled
+    port: 11434
