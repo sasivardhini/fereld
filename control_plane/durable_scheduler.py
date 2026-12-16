@@ -48,7 +48,17 @@ def parse_memory_gb(mem: Optional[str]) -> float:
 
 
 def _parse_gpu_requirement(require_gpu: Union[bool, int, str, None]) -> tuple:
-    """Returns (count, model_substring_or_none) for bool, int, 'A100:2', '2xA100', or 'T4'."""
+    """Returns (count, model_substring_or_none) for bool, int, 'A100:2', '2xA100', or 'T4'.
+
+    The model name "any" (case-insensitive, e.g. 'any', 'ANY:2') matches every GPU model.
+    """
+    count, model = _parse_gpu_requirement_raw(require_gpu)
+    if model is not None and model.strip().lower() == "any":
+        model = None
+    return count, model
+
+
+def _parse_gpu_requirement_raw(require_gpu: Union[bool, int, str, None]) -> tuple:
     if not require_gpu or str(require_gpu).strip().lower() in ("0", "false", "none", ""):
         return 0, None
     if isinstance(require_gpu, bool):
