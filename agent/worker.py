@@ -84,10 +84,11 @@ def _resolve_asgi_app(asgi_app):
     if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
         try:
             sig = inspect.signature(asgi_app)
-            if len(sig.parameters) == 0:
-                app_callable = asgi_app()
-        except Exception:
-            pass
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None and len(sig.parameters) == 0:
+            # A setup/factory failure must fail the task with its own traceback.
+            app_callable = asgi_app()
     return app_callable
 
 

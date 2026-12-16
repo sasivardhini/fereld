@@ -373,7 +373,7 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
                     try:
                         await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
                     except Exception:
-                        pass
+                        log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], task.worker_id, exc_info=True)
             Database.save_task(task.dict())
 
     # Trigger wait event if any

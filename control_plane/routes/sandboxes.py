@@ -1,3 +1,4 @@
+import logging
 import uuid
 import time
 from fastapi import APIRouter, HTTPException, Depends
@@ -6,6 +7,8 @@ from typing import Literal, Optional, List, Union
 from ..database import Database
 from ..state import state
 from ..auth import verify_api_key, require_role, enforce_org_ownership
+
+log = logging.getLogger("fereld.sandboxes")
 
 router = APIRouter(prefix="/v1/sandboxes", tags=["sandboxes"])
 
@@ -92,7 +95,7 @@ async def _expire_sandbox_if_needed(sb: dict) -> dict:
                     "sandbox_id": sb["sandbox_id"],
                 })
             except Exception:
-                pass
+                log.warning("Could not send TERMINATE_SANDBOX for sandbox %s to worker %s", sb["sandbox_id"][:8], worker_id, exc_info=True)
         Database.update_sandbox_status(sb["sandbox_id"], "TERMINATED", terminated=True)
         sb = Database.get_sandbox(sb["sandbox_id"]) or sb
     return sb
@@ -168,7 +171,7 @@ async def terminate_sandbox(sandbox_id: str, auth=Depends(verify_api_key)):
             })
             await state.await_sandbox_response(req_id, timeout=5.0)
         except Exception:
-            pass
+            log.warning("Could not terminate sandbox %s on worker %s", sandbox_id[:8], worker_id, exc_info=True)
 
     Database.update_sandbox_status(sandbox_id, "TERMINATED", terminated=True)
     return {"status": "TERMINATED", "sandbox_id": sandbox_id}

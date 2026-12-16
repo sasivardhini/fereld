@@ -2,6 +2,7 @@ import hashlib
 import hmac
 from contextlib import closing
 import json
+import logging
 import time
 from typing import Any, Dict, List, Optional
 
@@ -9,6 +10,11 @@ from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
 from .security import decrypt_secret_payload, encrypt_secret_payload
+
+log = logging.getLogger("fereld.database")
+
+# Invocation modes of synchronous web requests: their caller cannot outlive a control-plane restart.
+WEB_REQUEST_INVOCATION_MODES = ("web", "asgi_http", "asgi_ws")
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -367,6 +373,20 @@ class Database:
                     skipped_active_leases += 1
                     continue
 
+            if (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES:
+                # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
+                cursor.execute(
+                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                    "completed_at = ?, error = ? WHERE task_id = ?",
+                    (now, "Control plane restarted while this web request was in flight", t["task_id"]),
+                )
+                cursor.execute(
+                    "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
+                    (now, t["task_id"]),
+                )
+                failed += 1
+                continue
+
             has_payload = bool(t.get("payload_b64"))
             if not has_payload:
                 cursor.execute(
@@ -444,8 +464,8 @@ class Database:
         cursor.execute("""
         INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            volumes, gpu, gpu_spec, timeout, keep_warm, auth, is_asgi, invocation_meta_json, secrets_json, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (endpoint_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -455,11 +475,13 @@ class Database:
             image_recipe = EXCLUDED.image_recipe,
             volumes = EXCLUDED.volumes,
             gpu = EXCLUDED.gpu,
+            gpu_spec = EXCLUDED.gpu_spec,
             timeout = EXCLUDED.timeout,
             keep_warm = EXCLUDED.keep_warm,
             auth = EXCLUDED.auth,
             is_asgi = EXCLUDED.is_asgi,
             invocation_meta_json = EXCLUDED.invocation_meta_json,
+            secrets_json = EXCLUDED.secrets_json,
             payload_b64 = EXCLUDED.payload_b64,
             registered_at = EXCLUDED.registered_at,
             total_invocations = EXCLUDED.total_invocations
@@ -468,9 +490,11 @@ class Database:
             org,
             ep["app_name"], ep["function_name"],
             ep["method"], ep["image"], json.dumps(ep.get("image_recipe")),
-            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0, ep.get("timeout", 300),
+            json.dumps(ep.get("volumes")), 1 if ep.get("gpu") else 0,
+            ep.get("gpu") if isinstance(ep.get("gpu"), str) else None, ep.get("timeout", 300),
             ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
             json.dumps(ep.get("invocation_meta") or {}),
+            encrypt_secret_payload({"secrets": ep.get("secrets") or []}),
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
         ))
         conn.commit()
@@ -493,6 +517,12 @@ class Database:
                 meta_val = json.loads(meta_raw) if meta_raw else {}
             except Exception:
                 meta_val = {}
+            secrets_val = []
+            if "secrets_json" in keys and r["secrets_json"]:
+                try:
+                    secrets_val = list(decrypt_secret_payload(r["secrets_json"]).get("secrets") or [])
+                except Exception:
+                    log.warning("Could not decrypt secrets of web endpoint %s/%s", r["app_name"], r["function_name"], exc_info=True)
             eps.append({
                 "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
                 "app_name": r["app_name"],
@@ -501,12 +531,13 @@ class Database:
                 "image": r["image"],
                 "image_recipe": json.loads(r["image_recipe"]) if r["image_recipe"] else None,
                 "volumes": json.loads(r["volumes"]) if r["volumes"] else {},
-                "gpu": bool(r["gpu"]),
+                "gpu": (r["gpu_spec"] if "gpu_spec" in keys and r["gpu_spec"] else bool(r["gpu"])),
                 "timeout": r["timeout"],
                 "keep_warm": r["keep_warm"] if "keep_warm" in keys else 0,
                 "auth": bool(r["auth"]) if "auth" in keys else False,
                 "is_asgi": bool(r["is_asgi"]) if "is_asgi" in keys else False,
                 "invocation_meta": meta_val,
+                "secrets": secrets_val,
                 "payload_b64": r["payload_b64"],
                 "registered_at": r["registered_at"],
                 "total_invocations": r["total_invocations"]
@@ -998,7 +1029,7 @@ class Database:
             ))
             conn.commit()
         except Exception:
-            pass
+            log.warning("Could not record compute telemetry for task %s", str(task.get("task_id"))[:8], exc_info=True)
         finally:
             conn.close()
 

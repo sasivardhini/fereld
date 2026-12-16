@@ -179,11 +179,13 @@ class WorkflowAndSchedulerTests(IsolatedDatabaseTestCase):
         with self.assertRaises(FileNotFoundError):
             DurableScheduler.restore_database(str(Path(self._tmp.name) / "no_such.db"))
 
-        # Migration status & rollback round-trip for v9
+        # Migration status: an older migration cannot be rolled back under newer ones
         status = get_schema_status()
         self.assertTrue(status["compatible"])
-        self.assertTrue(rollback_migration(9))
-        self.assertEqual(run_migrations()["applied"], ["0009_workflow_dag_state"])
+        with self.assertRaises(ValueError):
+            rollback_migration(9)
+        self.assertEqual(run_migrations()["applied"], [])
+        self.assertEqual(get_schema_status()["current_version"], status["latest_version"])
 
     def test_real_scheduler_loop_iteration_no_unboundlocal_and_nonblocking(self):
         import asyncio
