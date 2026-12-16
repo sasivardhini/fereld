@@ -191,5 +191,68 @@ class WebEndpointGpuTypeTests(_WebEndpointTestBase):
         self.assertIs(saved[0]["gpu"], True)
 
 
+class WebEndpointSecretsTests(_WebEndpointTestBase):
+    def test_named_and_inline_secrets_reach_the_execution(self):
+        from control_plane.database import Database
+        from control_plane.db_backend import get_db
+
+        Database.save_secret("hf-token", {"HF_TOKEN": "hf-123"}, org_id="default-org")
+
+        async def complete(msg):
+            await self.state.notify_task_complete(msg["task_id"], "", result_json=json.dumps({"value": {"ok": True}}))
+
+        self.on_run = complete
+        self._register(secrets=[{"name": "hf-token", "env_vars": {}}, {"name": None, "env_vars": {"MODE": "prod"}}])
+
+        st, raw = self._request("POST", "/web/web-app/fn", {"x": 1}, headers={"Content-Type": "application/json"})
+        self.assertEqual(st, 200, raw)
+        run = self._run_tasks()[0]
+        self.assertEqual(run["env"].get("HF_TOKEN"), "hf-123")
+        self.assertEqual(run["env"].get("MODE"), "prod")
+
+        # Persisted (encrypted at rest) and restored after a reload.
+        conn = get_db()
+        try:
+            raw_col = conn.execute("SELECT secrets_json FROM web_endpoints").fetchone()["secrets_json"]
+        finally:
+            conn.close()
+        self.assertTrue(raw_col.startswith("enc_v1:"))
+        self.assertNotIn("prod", raw_col)
+        saved = [ep for ep in Database.load_endpoints() if ep["function_name"] == "fn"]
+        self.assertEqual(saved[0]["secrets"][0]["name"], "hf-token")
+
+        # Listing endpoints does not echo inline secret values.
+        st, raw = self._request("GET", "/v1/web/list")
+        self.assertEqual(st, 200)
+        self.assertNotIn("prod", raw.decode("utf-8"))
+
+    def test_sdk_registration_sends_function_secrets(self):
+        import importlib
+        import sys
+        from pathlib import Path
+        from unittest.mock import patch
+
+        # Import this checkout's SDK even if another checkout is installed in the venv.
+        saved = {k: v for k, v in sys.modules.items() if k == "fereld" or k.startswith("fereld.")}
+        for k in saved:
+            del sys.modules[k]
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk"))
+        try:
+            fereld = importlib.import_module("fereld")
+            from fereld.secret import Secret
+
+            app = fereld.App("sdk-web-secrets")
+            with patch("urllib.request.urlopen", side_effect=OSError("not sending")):
+                @app.web_endpoint(method="POST", secrets=[Secret.from_name("hf-token")])
+                def handler(x: int = 0):
+                    return x
+
+            self.assertEqual(app.registered_endpoints["handler"]["secrets"], [{"name": "hf-token", "env_vars": {}}])
+        finally:
+            sys.path.pop(0)
+            for k in [k for k in sys.modules if k == "fereld" or k.startswith("fereld.")]:
+                del sys.modules[k]
+            sys.modules.update(saved)
+
 if __name__ == "__main__":
     unittest.main()

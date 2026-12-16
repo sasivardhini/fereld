@@ -448,6 +448,7 @@ class App:
             "auth": auth,
             "is_asgi": is_asgi,
             "stream": stream,
+            "secrets": [s.to_dict() for s in (remote_fn.secrets or [])],
             "payload_b64": payload_b64
         }
         self.registered_endpoints[remote_fn.name] = body

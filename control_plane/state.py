@@ -42,6 +42,7 @@ class WebEndpointRecord(BaseModel):
     auth: bool = False
     is_asgi: bool = False
     stream: bool = False
+    secrets: List[Dict[str, Any]] = Field(default_factory=list)
     invocation_meta: Dict[str, Any] = Field(default_factory=dict)
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)

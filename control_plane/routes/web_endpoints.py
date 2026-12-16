@@ -6,7 +6,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from typing import Optional, Dict, Any, Union
+from typing import Optional, Dict, Any, List, Union
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database
 from ..gpu_manager import GPUInventoryManager
@@ -35,7 +35,21 @@ class WebEndpointRegisterRequest(BaseModel):
     auth: bool = False
     is_asgi: bool = False
     stream: bool = False
+    secrets: List[Dict[str, Any]] = Field(default_factory=list)
     payload_b64: str
+
+
+def _resolve_secret_env(secrets: List[Dict[str, Any]], org_id: str) -> Dict[str, str]:
+    """Resolve named (org-scoped) and inline secrets into container env, as the task path does."""
+    env: Dict[str, str] = {}
+    for s in secrets or []:
+        if not isinstance(s, dict):
+            continue
+        if s.get("name"):
+            env.update(Database.get_secret(s["name"], org_id=org_id) or {})
+        if isinstance(s.get("env_vars"), dict):
+            env.update(s["env_vars"])
+    return env
 
 @router.post("/v1/web/register")
 async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
@@ -59,6 +73,7 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = De
         auth=req.auth,
         is_asgi=req.is_asgi,
         stream=req.stream,
+        secrets=req.secrets,
         invocation_meta={"mode": "asgi" if req.is_asgi else "web", "method": req.method.upper()},
         payload_b64=req.payload_b64
     )
@@ -77,7 +92,7 @@ async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
     org_id = auth.get("org_id", "default-org")
     return {
         "endpoints": [
-            ep.dict() for ep in state.web_endpoints.values()
+            ep.dict(exclude={"secrets"}) for ep in state.web_endpoints.values()
             if (ep.org_id or "default-org") == org_id
         ]
     }
@@ -140,6 +155,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "kwargs": kwargs,
         }
 
+    secret_env = _resolve_secret_env(endpoint.secrets, endpoint.org_id)
+
     # 2. Find available worker node
     task_id = str(uuid.uuid4())
     worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
@@ -157,6 +174,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
         keep_warm=endpoint.keep_warm,
+        env=secret_env,
+        secrets=endpoint.secrets,
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
@@ -194,6 +213,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "allocated_gpu_uuids": gpu_uuids,
             "timeout": endpoint.timeout,
             "keep_warm": endpoint.keep_warm,
+            "env": secret_env,
             "payload_b64": endpoint.payload_b64,
             "invocation": invocation,
         })
@@ -303,6 +323,7 @@ async def handle_asgi_websocket(
         await websocket.close(code=4003, reason="Volume access denied")
         return
 
+    secret_env = _resolve_secret_env(endpoint.secrets, endpoint.org_id)
     task_id = str(uuid.uuid4())
     worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
     worker_ws = state.worker_sockets.get(worker.worker_id) if worker else None
@@ -343,6 +364,8 @@ async def handle_asgi_websocket(
         gpu=endpoint.gpu,
         timeout=endpoint.timeout,
         keep_warm=endpoint.keep_warm,
+        env=secret_env,
+        secrets=endpoint.secrets,
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
@@ -367,6 +390,7 @@ async def handle_asgi_websocket(
             "allocated_gpu_uuids": gpu_uuids,
             "timeout": endpoint.timeout,
             "keep_warm": endpoint.keep_warm,
+            "env": secret_env,
             "payload_b64": endpoint.payload_b64,
             "invocation": invocation,
         })

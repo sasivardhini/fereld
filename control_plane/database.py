@@ -2,6 +2,7 @@ import hashlib
 import hmac
 from contextlib import closing
 import json
+import logging
 import time
 from typing import Any, Dict, List, Optional
 
@@ -9,6 +10,8 @@ from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
 from .security import decrypt_secret_payload, encrypt_secret_payload
+
+log = logging.getLogger("fereld.database")
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -444,8 +447,8 @@ class Database:
         cursor.execute("""
         INSERT INTO web_endpoints (
             endpoint_key, org_id, app_name, function_name, method, image, image_recipe,
-            volumes, gpu, gpu_spec, timeout, keep_warm, auth, is_asgi, invocation_meta_json, payload_b64, registered_at, total_invocations
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            volumes, gpu, gpu_spec, timeout, keep_warm, auth, is_asgi, invocation_meta_json, secrets_json, payload_b64, registered_at, total_invocations
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (endpoint_key) DO UPDATE SET
             org_id = EXCLUDED.org_id,
             app_name = EXCLUDED.app_name,
@@ -461,6 +464,7 @@ class Database:
             auth = EXCLUDED.auth,
             is_asgi = EXCLUDED.is_asgi,
             invocation_meta_json = EXCLUDED.invocation_meta_json,
+            secrets_json = EXCLUDED.secrets_json,
             payload_b64 = EXCLUDED.payload_b64,
             registered_at = EXCLUDED.registered_at,
             total_invocations = EXCLUDED.total_invocations
@@ -473,6 +477,7 @@ class Database:
             ep.get("gpu") if isinstance(ep.get("gpu"), str) else None, ep.get("timeout", 300),
             ep.get("keep_warm", 0), 1 if ep.get("auth") else 0, 1 if ep.get("is_asgi") else 0,
             json.dumps(ep.get("invocation_meta") or {}),
+            encrypt_secret_payload({"secrets": ep.get("secrets") or []}),
             ep["payload_b64"], ep.get("registered_at", time.time()), ep.get("total_invocations", 0)
         ))
         conn.commit()
@@ -495,6 +500,12 @@ class Database:
                 meta_val = json.loads(meta_raw) if meta_raw else {}
             except Exception:
                 meta_val = {}
+            secrets_val = []
+            if "secrets_json" in keys and r["secrets_json"]:
+                try:
+                    secrets_val = list(decrypt_secret_payload(r["secrets_json"]).get("secrets") or [])
+                except Exception:
+                    log.warning("Could not decrypt secrets of web endpoint %s/%s", r["app_name"], r["function_name"], exc_info=True)
             eps.append({
                 "org_id": (r["org_id"] if "org_id" in keys and r["org_id"] else "default-org"),
                 "app_name": r["app_name"],
@@ -509,6 +520,7 @@ class Database:
                 "auth": bool(r["auth"]) if "auth" in keys else False,
                 "is_asgi": bool(r["is_asgi"]) if "is_asgi" in keys else False,
                 "invocation_meta": meta_val,
+                "secrets": secrets_val,
                 "payload_b64": r["payload_b64"],
                 "registered_at": r["registered_at"],
                 "total_invocations": r["total_invocations"]
