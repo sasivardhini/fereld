@@ -1,23 +1,25 @@
 import json
 import uuid
+from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state
-from ..auth import verify_ws_token
+from ..auth import verify_ws_token, websocket_credentials
 
 router = APIRouter()
 
 @router.websocket("/ws/shell")
 async def shell_websocket(
     websocket: WebSocket,
-    token: str = Query(...),
+    token: Optional[str] = Query(None),
     image: str = Query("python:3.10-slim"),
     gpu: str = Query("false")
 ):
+    token, accept_proto = websocket_credentials(websocket, token)
     if not verify_ws_token(token, required_role="member"):
         await websocket.close(code=4001, reason="Unauthorized")
         return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=accept_proto)
 
     use_gpu = gpu.lower() in ("true", "1", "yes", "apple", "4090", "a100")
     req_gpu = gpu if gpu not in ("true", "1", "false", "0") else (True if use_gpu else False)

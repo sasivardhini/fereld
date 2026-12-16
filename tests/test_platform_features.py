@@ -416,7 +416,8 @@ class TestPlatformFeatures(unittest.TestCase):
         status, html_raw = asyncio.run(_asgi_request(app, "GET", "/dashboard"))
         self.assertEqual(status, 200)
         html = html_raw.decode("utf-8")
-        self.assertIn("/ws/shell?token=", html)
+        self.assertIn("/ws/shell", html)
+        self.assertIn("'fereld.auth.' + token", html)
         self.assertNotIn("Simulate interactive shell output", html)
         import control_plane.config as cp_config
         if cp_config.ADMIN_API_KEY:

@@ -537,7 +537,19 @@ class FereldWorker:
             base = "ws://" + self.server_url[len("http://"):]
         else:
             base = f"ws://{self.server_url}"
-        return f"{base}/ws/worker?token={self.token}"
+        return f"{base}/ws/worker"
+
+    def _connect_control_plane(self):
+        """Connects with the cluster token in an Authorization header so it never appears in URLs or access logs."""
+        headers = {"Authorization": f"Bearer {self.token}"}
+        try:
+            major = int(str(websockets.__version__).split(".")[0])
+        except (AttributeError, ValueError):
+            major = 0
+        kwargs = {"ping_interval": 20, "ping_timeout": 20}
+        if major >= 14:
+            return websockets.connect(self.ws_url, additional_headers=headers, **kwargs)
+        return websockets.connect(self.ws_url, extra_headers=headers, **kwargs)
 
     async def run(self):
         print(f"\033[36m[Fereld Worker Agent]\033[0m ID: \033[1m{self.worker_id}\033[0m")
@@ -556,7 +568,7 @@ class FereldWorker:
         retry_delay = 2
         while True:
             try:
-                async with websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20) as ws:
+                async with self._connect_control_plane() as ws:
                     print("\033[32mConnected to Control Plane!\033[0m Registered as available worker.")
                     retry_delay = 2
 

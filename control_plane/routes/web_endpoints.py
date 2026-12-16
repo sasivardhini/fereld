@@ -16,7 +16,7 @@ from ..auth import (
     verify_api_key,
     require_role,
     verify_ws_token,
-    extract_bearer_token,
+    websocket_credentials,
     enforce_org_ownership,
 )
 
@@ -286,10 +286,7 @@ async def handle_asgi_websocket(
         return
 
     if endpoint.auth:
-        ws_token = (
-            extract_bearer_token(websocket.headers.get("authorization"))
-            or websocket.query_params.get("token")
-        )
+        ws_token, _ = websocket_credentials(websocket, websocket.query_params.get("token"))
         auth = verify_ws_token(ws_token, required_role="member")
         if auth is None:
             await websocket.close(code=4001, reason="Unauthorized")

@@ -13,6 +13,7 @@ import urllib.error
 from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generator, TYPE_CHECKING
 from .config import config
 from .image import Image
+from ._ws import connect_authenticated
 from .volume import Volume
 
 if TYPE_CHECKING:
@@ -72,7 +73,7 @@ class FunctionCall:
         import websockets
         if timeout is None:
             timeout = float(os.environ.get("FERELD_TASK_TIMEOUT", "300"))
-        ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream?token={config.api_key}"
+        ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream"
         result_payload = None
         error_msg = None
         debug_context = None
@@ -94,7 +95,7 @@ class FunctionCall:
                 if deadline is not None and time.time() >= deadline:
                     raise asyncio.TimeoutError()
                 try:
-                    async with websockets.connect(ws_url) as ws:
+                    async with connect_authenticated(ws_url, config.api_key) as ws:
                         while True:
                             msg_raw = await ws.recv()
                             msg = json.loads(msg_raw)
@@ -539,9 +540,9 @@ class RemoteFunction:
     async def _execute_remote_gen_async(self, q: queue.Queue, *args, **kwargs):
         task_id = self._submit_task(*args, **kwargs)
         import websockets
-        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream?token={config.api_key}"
+        ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream"
 
-        async with websockets.connect(ws_url) as ws:
+        async with connect_authenticated(ws_url, config.api_key) as ws:
             while True:
                 msg_raw = await ws.recv()
                 msg = json.loads(msg_raw)

@@ -1,9 +1,10 @@
 import logging
 import json
 import time
+from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
-from ..auth import verify_cluster_token
+from ..auth import verify_cluster_token, websocket_credentials
 from ..durable_scheduler import DurableScheduler
 from ..security import AuditLog, WorkerIdentityManager
 
@@ -12,13 +13,14 @@ log = logging.getLogger("fereld.workers")
 router = APIRouter()
 
 @router.websocket("/ws/worker")
-async def worker_websocket(websocket: WebSocket, token: str = Query(...)):
+async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(None)):
+    token, accept_proto = websocket_credentials(websocket, token)
     enrolled_identity = WorkerIdentityManager.verify_worker_credential(None, token)
     if not verify_cluster_token(token) and not enrolled_identity:
         await websocket.close(code=4001, reason="Unauthorized cluster token")
         return
 
-    await websocket.accept()
+    await websocket.accept(subprotocol=accept_proto)
     worker_id = None
 
     try:

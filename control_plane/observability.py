@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 from typing import Any, Dict, Optional
@@ -66,6 +67,38 @@ class JsonLogFormatter(logging.Formatter):
         return json_log_record(record.levelname, record.getMessage(), logger=record.name, **fields)
 
 
+_URL_SECRET_RE = re.compile(
+    r"(?i)([?&](?:token|api_key|apikey|access_token|key|auth|password|secret|credential)=)[^&\s\"']+"
+)
+
+
+def redact_url_secrets(text: str) -> str:
+    """Replaces credential values in URL query strings with [REDACTED]."""
+    return _URL_SECRET_RE.sub(r"\1[REDACTED]", text)
+
+
+class UrlSecretRedactionFilter(logging.Filter):
+    """Redacts ?token=... style credentials from uvicorn access and handshake log lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            if isinstance(record.args, tuple):
+                record.args = tuple(redact_url_secrets(a) if isinstance(a, str) else a for a in record.args)
+            elif isinstance(record.args, dict):
+                record.args = {k: redact_url_secrets(v) if isinstance(v, str) else v for k, v in record.args.items()}
+        if isinstance(record.msg, str):
+            record.msg = redact_url_secrets(record.msg)
+        return True
+
+
+def install_access_log_redaction() -> None:
+    redactor = UrlSecretRedactionFilter()
+    for name in ("uvicorn.access", "uvicorn.error", "uvicorn"):
+        lg = logging.getLogger(name)
+        if not any(isinstance(f, UrlSecretRedactionFilter) for f in lg.filters):
+            lg.addFilter(redactor)
+
+
 def configure_logging() -> None:
     """Configures the `fereld` loggers. FERELD_LOG_LEVEL sets the level, FERELD_LOG_FORMAT=json switches to JSON lines."""
     handler = logging.StreamHandler()
@@ -77,6 +110,7 @@ def configure_logging() -> None:
     root.handlers = [handler]
     root.setLevel(os.getenv("FERELD_LOG_LEVEL", "INFO").strip().upper() or "INFO")
     root.propagate = False
+    install_access_log_redaction()
 
 
 def export_diagnostic_bundle() -> Dict[str, Any]:
