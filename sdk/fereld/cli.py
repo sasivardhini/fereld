@@ -16,7 +16,7 @@ from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
 from .compose_import import add_import_parser, run_import
 
-def api_request(path: str, method: str = "GET", data: dict = None):
+def api_request(path: str, method: str = "GET", data: dict = None, timeout: float = None):
     if not config.api_key:
         print(
             "\033[31m[Auth Error]\033[0m Missing Fereld API key. "
@@ -33,7 +33,10 @@ def api_request(path: str, method: str = "GET", data: dict = None):
     body = json.dumps(data).encode("utf-8") if data else None
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
+        # Deploys wait for builds and health checks server-side; FERELD_CLI_TIMEOUT overrides.
+        if timeout is None:
+            timeout = float(os.getenv("FERELD_CLI_TIMEOUT", "600" if method != "GET" else "30"))
+        with urllib.request.urlopen(req, timeout=timeout) as res:
             return json.loads(res.read().decode())
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
