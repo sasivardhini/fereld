@@ -7,6 +7,8 @@ Run from repository root: python -m unittest discover -s tests -p test_ha_real.p
 """
 import asyncio
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,6 +26,7 @@ from control_plane.routes import cluster_ha
 
 LEASE = "scheduler_leader"
 ROOT = {"role": "admin", "is_root_admin": True}
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _pg_dsn_available() -> str:
@@ -228,6 +231,22 @@ class _LeadershipMixin:
         self.assertEqual(nodes["node-y"]["role"], "LEADER")
         self.assertEqual(nodes["node-x"]["role"], "FOLLOWER")
 
+    def test_membership_registers_advertised_address_and_deactivates(self):
+        async def _run():
+            with patch.dict(os.environ, {"FERELD_ADVERTISE_URL": "https://cp-1.internal.example:9443"}), \
+                 patch.object(cluster_ha.HACoordinator, "get_node_id", return_value="cp-membership"):
+                info = cluster_ha.start_membership(interval=0.05)
+                await asyncio.sleep(0.15)
+                node = Database.get_ha_node("cp-membership")
+                await cluster_ha.stop_membership()
+                return info, node, Database.get_ha_node("cp-membership")
+
+        info, node, after = asyncio.run(_run())
+        self.assertEqual(info, {"node_id": "cp-membership", "host": "cp-1.internal.example", "port": 9443})
+        self.assertEqual((node["host"], node["port"], node["is_active"]), ("cp-1.internal.example", 9443, 1))
+        self.assertEqual(after["is_active"], 0)
+
+
 class TestSQLiteHAReal(_LeadershipMixin, unittest.TestCase):
     def setUp(self):
         self._orig_db_url = config.DATABASE_URL
@@ -264,6 +283,24 @@ class TestPostgresHAReal(_LeadershipMixin, unittest.TestCase):
     def tearDown(self):
         close_all_pools()
         config.DATABASE_URL = self._orig_db_url
+
+
+class TestNoImportTimeRegistration(unittest.TestCase):
+    def test_importing_routes_registers_no_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "import.db"
+            code = (
+                "from control_plane.database import init_db; init_db()\n"
+                "import control_plane.routes.cluster_ha\n"
+                "import control_plane.main\n"
+                "from control_plane.db_backend import get_db\n"
+                "c = get_db(); print(c.execute('SELECT COUNT(*) AS n FROM ha_cluster_nodes').fetchone()['n'])\n"
+            )
+            env = {**os.environ, "FERELD_DB_PATH": str(db_path), "FERELD_DATABASE_URL": "",
+                   "PYTHONPATH": f"{REPO_ROOT}{os.pathsep}{REPO_ROOT / 'sdk'}"}
+            out = subprocess.run([sys.executable, "-c", code], cwd=tmp, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.strip().splitlines()[-1], "0")
 
 
 if __name__ == "__main__":

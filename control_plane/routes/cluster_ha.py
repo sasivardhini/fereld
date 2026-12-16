@@ -3,16 +3,21 @@ Control-plane HA API.
 
 Leadership is the `scheduler_leader` lease (HACoordinator): the scheduler loop of every control-plane
 process tries to acquire or renew it every ~2s with a 15s TTL, and only the holder runs global
-scheduling and cron. `ha_cluster_nodes` is a membership registry only; it never decides leadership.
+scheduling and cron. `ha_cluster_nodes` is a membership registry that each process keeps fresh with a
+heartbeat started from the FastAPI lifespan (`start_membership`); it never decides leadership.
 """
 import asyncio
 import logging
+import os
+import socket
 import time
-from typing import Optional
+from typing import Optional, Tuple
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 
+from .. import config
 from ..database import Database
 from ..config import database_backend
 from ..auth import require_role
@@ -24,13 +29,79 @@ router = APIRouter(prefix="/v1/cluster/ha", tags=["cluster-ha"])
 
 LEASE_NAME = "scheduler_leader"
 LEASE_TTL_SECONDS = 15.0  # must match the TTL the scheduler loop renews with
+MEMBERSHIP_HEARTBEAT_SECONDS = 5.0
 TRANSFER_POLL_SECONDS = 0.25
 
-# Auto-register this control plane instance in the membership registry
-try:
-    Database.register_ha_node(HACoordinator.get_node_id(), "127.0.0.1", 8080)
-except Exception:
-    log.warning("Could not register control-plane node %s for HA", HACoordinator.get_node_id(), exc_info=True)
+_membership_task: Optional[asyncio.Task] = None
+
+
+def advertised_address() -> Tuple[str, int]:
+    """Address other replicas/operators can reach this node at.
+
+    FERELD_ADVERTISE_URL (e.g. http://10.0.0.5:8080) wins; otherwise FERELD_HOST/FERELD_PORT, with a
+    wildcard bind address replaced by this machine's hostname.
+    """
+    adv = os.getenv("FERELD_ADVERTISE_URL", "").strip()
+    if adv:
+        parsed = urlparse(adv if "://" in adv else f"http://{adv}")
+        if parsed.hostname:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            return parsed.hostname, port
+        log.warning("Ignoring unparseable FERELD_ADVERTISE_URL=%r", adv)
+    host = (config.HOST or "").strip()
+    if host in ("", "0.0.0.0", "::", "[::]"):
+        host = socket.gethostname()
+    return host, int(config.PORT)
+
+
+def _local_role() -> str:
+    lease = HACoordinator.get_lease_status(LEASE_NAME)
+    return "LEADER" if lease and lease.get("is_active") and lease.get("holder_id") == HACoordinator.get_node_id() else "FOLLOWER"
+
+
+def register_this_node() -> dict:
+    node_id = HACoordinator.get_node_id()
+    host, port = advertised_address()
+    Database.register_ha_node(node_id, host, port, role=_local_role())
+    return {"node_id": node_id, "host": host, "port": port}
+
+
+async def _membership_loop(interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(register_this_node)
+        except Exception:
+            log.warning("HA membership heartbeat failed", exc_info=True)
+
+
+def start_membership(interval: float = MEMBERSHIP_HEARTBEAT_SECONDS) -> Optional[dict]:
+    """Registers this process in `ha_cluster_nodes` and keeps its heartbeat fresh. Call from app startup."""
+    global _membership_task
+    info = None
+    try:
+        info = register_this_node()
+        log.info("Registered HA node %s at %s:%s", info["node_id"], info["host"], info["port"])
+    except Exception:
+        log.warning("Could not register control-plane node %s for HA", HACoordinator.get_node_id(), exc_info=True)
+    if _membership_task is None or _membership_task.done():
+        _membership_task = asyncio.create_task(_membership_loop(interval))
+    return info
+
+
+async def stop_membership() -> None:
+    global _membership_task
+    task, _membership_task = _membership_task, None
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+    try:
+        await asyncio.to_thread(Database.deactivate_ha_node, HACoordinator.get_node_id())
+    except Exception:
+        log.warning("Could not mark HA node inactive on shutdown", exc_info=True)
 
 
 class NodeHeartbeatRequest(BaseModel):
