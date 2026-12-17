@@ -4,7 +4,7 @@ Fereld is a self-hosted platform for deploying applications and running Python w
 
 You run a control plane on one machine and connect workers from your servers or workstations. Fereld schedules tasks onto those workers, runs them in Docker containers, and manages application deployments behind a Caddy reverse proxy.
 
-Status: developer preview. Run only code you trust. The support status of each feature is in [Capabilities](docs/CAPABILITIES.md); see also [Limitations](docs/LIMITATIONS.md).
+Status: [developer preview](docs/DEPLOYMENT_PROFILES.md). Run only code you trust. See [Limitations](docs/LIMITATIONS.md).
 
 License: Apache 2.0.
 

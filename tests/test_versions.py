@@ -22,9 +22,10 @@ class VersionConsistencyTest(unittest.TestCase):
         self.assertIn(f'__version__ = "{self.version}"', text)
 
     def test_control_plane_matches_sdk(self):
-        text = (ROOT / "control_plane" / "main.py").read_text()
-        self.assertIn(f'FERELD_VERSION = "{self.version}"', text)
-        self.assertNotRegex(text, r'version="\d+\.\d+\.\d+"')
+        text = (ROOT / "control_plane" / "__init__.py").read_text()
+        self.assertIn(f'__version__ = "{self.version}"', text)
+        main = (ROOT / "control_plane" / "main.py").read_text()
+        self.assertNotRegex(main, r'version="\d+\.\d+\.\d+"')
 
     def test_helm_chart_matches_sdk(self):
         chart = (ROOT / "deploy" / "k8s" / "helm" / "Chart.yaml").read_text()
@@ -41,11 +42,11 @@ class VersionConsistencyTest(unittest.TestCase):
                     stale.append(f"{path.name}: {match.group(0)}")
         self.assertEqual(stale, [], "docs name a release other than the current one")
 
-    def test_capability_registry_uses_known_statuses(self):
+    def test_support_table_uses_known_statuses(self):
         allowed = {"Stable", "Beta", "Experimental", "Planned", "Unsupported"}
-        text = (ROOT / "docs" / "CAPABILITIES.md").read_text()
-        rows = [line for line in text.splitlines() if line.startswith("| ") and not line.startswith("| ---")]
-        # Capability rows have three columns: capability, status, evidence. The legend has two.
+        text = (ROOT / "docs" / "DEPLOYMENT_PROFILES.md").read_text()
+        rows = [line for line in text.splitlines() if line.startswith("|") and not line.startswith("|---") and not line.startswith("| ---")]
+        # Rows have three columns: capability, status, scope and evidence.
         cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows]
         statuses = [c[1] for c in cells if len(c) == 3 and c[0] != "Capability"]
         self.assertTrue(statuses)

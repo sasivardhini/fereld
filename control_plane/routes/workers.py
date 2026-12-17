@@ -36,10 +36,6 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
         if enrolled_identity and enrolled_identity["worker_id"] != worker_id:
             await websocket.close(code=4003, reason="Worker credential mismatch")
             return
-        if worker_id and WorkerIdentityManager.is_worker_revoked(worker_id):
-            AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
-            await websocket.close(code=4003, reason="Worker identity revoked")
-            return
         worker_info = WorkerInfo(
             worker_id=worker_id,
             hostname=handshake.get("hostname", "unknown"),
@@ -50,7 +46,10 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             region=handshake.get("region", "local"),
             sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
-        await state.register_worker(worker_info, websocket)
+        if not await state.register_worker(worker_info, websocket):
+            AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
+            await websocket.close(code=4003, reason="Worker identity revoked")
+            return
 
         # Confirm registration to the agent
         await websocket.send_json({

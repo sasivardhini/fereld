@@ -66,6 +66,7 @@ jobs:
         run: |
           twine check sdk/dist/*
           pip install --force-reinstall sdk/dist/*.whl
+          python -c 'import control_plane, fereld, importlib.metadata as m; assert control_plane.__version__ == fereld.__version__ == m.version("fereld")'
           cd "$RUNNER_TEMP"
           fereld --help
           python -I -c 'from fereld import recovery, dbrecovery, handover'
@@ -79,12 +80,10 @@ jobs:
 
       - name: Run Trivy filesystem vulnerability & secret scan
         run: |
-          TRIVY_VERSION=0.77.0
-          TRIVY_SHA256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-          curl -fsSL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  /tmp/trivy.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy
-          trivy fs --scanners vuln,secret,misconfig --severity CRITICAL --ignore-unfixed --exit-code 1 .
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o "$RUNNER_TEMP/trivy.tar.gz"
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" fs --scanners vuln,secret,misconfig --severity CRITICAL --ignore-unfixed --exit-code 1 .
 
       - name: Generate CycloneDX SBOM
         run: |

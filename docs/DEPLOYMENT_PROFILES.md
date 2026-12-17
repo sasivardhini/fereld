@@ -1,17 +1,26 @@
-# Deployment profiles
+# Deployment profiles and support boundaries
 
-Support status follows [CAPABILITIES.md](CAPABILITIES.md).
+Fereld is a developer preview for trusted operators. This is the support reference for the [architecture](ARCHITECTURE.md), [operations guide](production-operations.md) and [qualification record](RELEASE_QUALIFICATION.md). No profile currently carries a production availability guarantee.
 
-1. **Single node (Beta)**
-   - SQLite WAL and Docker Engine (`./install.sh && ./fereld_up.sh`).
-   - The recommended setup for a trusted individual or small team.
+| Capability | Status | Scope and evidence required for wider support |
+|---|---|---|
+| Local compute | Beta | One control plane, SQLite WAL and trusted Docker workers. Use the [quickstart](../README.md#quickstart). Run the Linux install and worker CI gates for every release. |
+| PostgreSQL persistence | Beta | PostgreSQL 17 and one control plane. CI covers database migration, task recovery and a Docker workload. Back up the database independently of worker storage. |
+| Scheduler leadership transfer | Experimental | A standby can acquire a fenced lease while the shared PostgreSQL server survives. Qualify loss of the database, worker routing and gateway before relying on service continuity. |
+| Git-backed Compose recovery | Beta | [Supported profile](hosting.md#application-backup-and-verified-restore) with one official PostgreSQL service, pinned images and local named volumes. Require a [rehearsal](REHEARSAL.md) on the actual workload. |
+| Local inference | Experimental | Ollama forwarding has been exercised. Independently qualify the model, weights, runtime, permissions and recovery for each deployment. |
+| NVIDIA workers | Experimental | A standalone CUDA check does not qualify a Fereld worker. Require a real scheduled task on each declared hardware profile. See the [hardware matrix](HARDWARE_COMPATIBILITY.md). |
+| Hostile public workloads | Unsupported | Docker and trusted internal execution do not provide a public tenant isolation guarantee. See the [threat model](THREAT_MODEL.md). |
 
-2. **Single control plane on PostgreSQL (Beta)**
-   - PostgreSQL 17 with `psycopg_pool` and `FOR UPDATE SKIP LOCKED` task claims (`deploy/docker-compose.postgres.yml`).
-   - Recommended once several people or workers share one cluster.
+Beta means exercised under the listed conditions. Experimental means a partial implementation or a limited demonstration. Stable requires repeated independent real-infrastructure qualification and a documented upgrade and recovery process. No capability has been promoted to stable.
 
-3. **Multiple control-plane replicas (Experimental)**
-   - PostgreSQL 17, several control-plane replicas sharing `scheduler_leases`, a Caddy or Traefik gateway, and gVisor (`runsc`) or Kata workers (`deploy/docker-compose.postgres.yml` or the Helm chart in `deploy/k8s/helm/`).
-   - Leader failover has been measured only with two processes on one host. Replicas on separate machines, replicated PostgreSQL, gateway failover and network partitions have not been tested.
-   - Do not rely on this profile for availability until you have run those tests yourself.
-   - The Helm chart refers to `fereld/control-plane` and `fereld/worker-agent` images that are not published to any registry yet. Build and push your own and set `image.repository`.
+## PostgreSQL example
+
+The [Compose deployment](../deploy/docker-compose.postgres.yml) starts one PostgreSQL instance and one control plane. It does not provide a replicated database, a gateway or workers. Set FERELD_PG_PASSWORD to a high-entropy URL-safe secret and supply FERELD_API_KEY, FERELD_CLUSTER_TOKEN and FERELD_MASTER_KEY through a private environment. Run from the repository root.
+
+```sh
+docker compose -f deploy/docker-compose.postgres.yml config --quiet
+docker compose -f deploy/docker-compose.postgres.yml up --build --detach --wait
+```
+
+Keep the service private and enroll trusted workers separately. Validate restore and upgrade on disposable infrastructure first. Do not switch an existing SQLite installation by changing the database URL alone.
