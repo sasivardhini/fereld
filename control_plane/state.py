@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Any, Union
 from fastapi import HTTPException, WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
+from .security import WorkerIdentityManager
 from .volume_access import authorize_volume_mounts
 from .durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS, _gpu_matches, _parse_gpu_requirement
 from .gpu_manager import GPUInventoryManager
@@ -181,8 +182,11 @@ class SystemState:
         except Exception as e:
             log.warning("Could not load state from the database: %s", e)
 
-    async def register_worker(self, info: WorkerInfo, ws: WebSocket):
+    async def register_worker(self, info: WorkerInfo, ws: WebSocket) -> bool:
         async with self.lock:
+            # A revocation can commit while the handshake is waiting for this lock.
+            if WorkerIdentityManager.is_worker_revoked(info.worker_id):
+                return False
             self.workers[info.worker_id] = info
             self.worker_sockets[info.worker_id] = ws
             DurableScheduler.upsert_worker_state(
@@ -200,6 +204,8 @@ class SystemState:
             log.info("Worker %s registered (%s), GPUs: [%s]", info.worker_id, info.hostname, gpu_desc)
         if self.pending_queue:
             asyncio.create_task(self.dispatch_next_pending())
+
+        return True
 
     def _recover_or_fail_worker_tasks_locked(self, worker_id: str, reason: str) -> tuple[bool, list[dict]]:
         """

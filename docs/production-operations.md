@@ -79,3 +79,36 @@ Verify credentials, queue state, artifacts and application endpoints in an isola
 ### Python serialization compatibility
 
 Serialized Python functions require a compatible Python interpreter in the client and task container. In particular, Python 3.11 function code cannot generally be deserialized by Python 3.10. Select an image with the same Python minor version as the submitting SDK, such as python:3.11-slim for a Python 3.11 client. This limitation does not apply to ordinary shell commands executed in a sandbox. The runtime smoke test selects its Python image to match the client and is not a claim of cross-version serialization compatibility.
+
+## Join and revoke a trusted worker
+
+Use a private network with HTTPS or an authenticated tunnel. Keep the operator API key on the control plane. Send only the short-lived enrollment token through a protected channel to the intended host. These commands use curl and jq. Disable shell tracing and use a private session.
+
+On the control plane, set FERELD_CONTROL_PLANE_URL and the platform operator FERELD_API_KEY. Mint a five-minute token for one enrollment.
+
+```sh
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $FERELD_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"ttl_seconds":300,"max_uses":1}' \
+  "$FERELD_CONTROL_PLANE_URL/v1/security/workers/enroll-token" | jq -er .enrollment_token
+```
+
+On the second machine, use the same checkout with the agent dependencies and Docker installed. Set FERELD_CONTROL_PLANE_URL to the reachable private endpoint. In Bash, enter the token when prompted and use a unique worker ID. The per-worker credential is passed through the agent's token environment variable. Protect it as a secret and store it in the service manager for subsequent restarts.
+
+```bash
+set -eo pipefail
+read -rsp 'Enrollment token ' join_token
+worker_id=render-node-01
+credential=$(printf '%s' "$join_token" | jq -Rs --arg id "$worker_id" '{worker_id:$id,enrollment_token:.}' |
+  curl --fail --silent --show-error -H 'Content-Type: application/json' --data-binary @- \
+    "$FERELD_CONTROL_PLANE_URL/v1/security/workers/enroll" | jq -er .worker_credential)
+unset join_token
+FERELD_CLUSTER_TOKEN="$credential" python agent/worker.py --id "$worker_id" --server "$FERELD_CONTROL_PLANE_URL"
+```
+
+To revoke the identity on the control plane, run the following command. This disconnects the worker attached to that process and rejects reconnects. It cannot terminate code already executing on a remote host. Stop the agent there too. Cross-replica session invalidation is not qualified.
+
+```sh
+curl --fail --silent --show-error -X POST -H "Authorization: Bearer $FERELD_API_KEY" \
+  "$FERELD_CONTROL_PLANE_URL/v1/security/workers/render-node-01/revoke"
+```

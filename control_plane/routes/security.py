@@ -1,7 +1,9 @@
+from contextlib import suppress
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from ..state import state
 from ..auth import require_platform_operator, require_role
 from ..security import AuditLog, WorkerIdentityManager
 
@@ -87,4 +89,9 @@ async def revoke_worker(worker_id: str, auth: dict = Depends(require_role("admin
         resource_id=worker_id,
         status="ALLOWED",
     )
+    socket = state.worker_sockets.get(worker_id)
+    if socket is not None:
+        await state.unregister_worker(worker_id, reason="Worker identity revoked")
+        with suppress(RuntimeError, OSError):
+            await socket.close(code=4003, reason="Worker identity revoked")
     return {"status": "REVOKED", "worker_id": worker_id}
