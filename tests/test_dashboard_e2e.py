@@ -157,6 +157,10 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.goto(f"http://127.0.0.1:{ui_port}/", wait_until="networkidle", timeout=15000)
 
                         self.assertIn("Fereld Control Plane", page.text_content("h1"))
+                        self.assertIn("Enter an API key to view data.", page.text_content("main"))
+                        self.assertNotIn("Connected Workers: 0", page.text_content("main"))
+                        page.fill('input[aria-label="API Key"]', "invalid-key")
+                        page.wait_for_function("document.body.innerText.includes('Cluster unavailable: HTTP')", timeout=10000)
                         page.fill('input[aria-label="API Key"]', api_key)
                         page.wait_for_function("document.body.innerText.includes('Connected Workers: 0')", timeout=10000)
 
@@ -175,6 +179,9 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.click("button:has-text('PLAYGROUND')")
                         page.click("button:has-text('Send GET')")
                         page.wait_for_function("document.body.innerText.includes('node_id')", timeout=10000)
+                        page.fill('input[aria-label="Endpoint path"]', "https://example.invalid/v1/test")
+                        page.click("button:has-text('Send GET')")
+                        page.wait_for_function("document.body.innerText.includes('Enter a local /api/ or /v1/ endpoint.')", timeout=10000)
                         self.assertEqual(page_errors, [])
                     finally:
                         browser.close()

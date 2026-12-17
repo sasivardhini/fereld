@@ -96,7 +96,7 @@ Every push to `main` runs [CI](.github/workflows/ci.yml) on GitHub-hosted Ubuntu
 | TypeScript SDK and dashboard | Build, plus a Playwright test of the dashboard against a live backend |
 | Docker images | Control plane and worker images build |
 
-Tested by hand, not in CI: Ollama inference forwarding on a Mac, and CUDA on one NVIDIA Tesla T4 (Google Colab). See [benchmark results](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
+Manual checks include Ollama forwarding, worker enrollment and revocation between two Ubuntu VMs, scheduler leadership transfer between VMs, and an encrypted application restore after the source VM stopped. A standalone CUDA test on a Tesla T4 did not execute through a Fereld worker. See [test evidence](docs/RELEASE_QUALIFICATION.md), [benchmarks](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
 
 Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, Firecracker and Kata, SkyPilot cloud provisioning, Temporal beyond timer workflows, public ACME certificates, clusters with more than a few workers, and long-running soak tests.
 
