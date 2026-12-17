@@ -110,6 +110,7 @@ async def dashboard_ui():
     <title>Fereld dashboard</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
+      window.tailwind = window.tailwind || {};
       tailwind.config = {
         darkMode: 'class',
         theme: {
@@ -128,11 +129,14 @@ async def dashboard_ui():
     <style>
             body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #fafaf9; }
       pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      [hidden] { display: none !important; }
+      :focus-visible { outline: 2px solid #0f4c81; outline-offset: 3px; }
+      section[id] { scroll-margin-top: 7rem; }
     </style>
 </head>
 <body class="text-stone-900 min-h-screen">
     <!-- Header -->
-    <header class="border-b border-stone-200 bg-white sticky top-0 z-50 px-6 py-4 flex items-center justify-between">
+    <header class="border-b border-stone-200 bg-white sticky top-0 z-50 px-4 md:px-6 py-4 flex flex-wrap gap-3 items-center justify-between">
         <div class="flex items-center space-x-3">
             <div class="w-8 h-8 rounded-lg bg-stone-900 flex items-center justify-center font-bold text-white">
                 F
@@ -149,11 +153,22 @@ async def dashboard_ui():
                 <span id="auth-indicator" role="status" class="text-amber-700">Locked</span>
                 <input id="api-key-input" aria-label="API key" type="password" placeholder="API Key..." class="bg-white border border-stone-200 rounded px-2 py-1 text-xs text-stone-900 font-mono w-32 focus:outline-none focus:border-stone-500">
                 <button onclick="saveApiKey()" class="px-2 py-1 bg-stone-900 hover:bg-stone-700 text-white rounded text-xs font-semibold">Unlock</button>
+                <button onclick="lockDashboard()" class="px-2 py-1 border border-stone-300 rounded text-xs">Lock</button>
             </div>
         </div>
     </header>
 
-    <main class="max-w-7xl mx-auto p-6 space-y-6">
+    <main class="max-w-7xl mx-auto p-4 md:p-6 space-y-6">
+        <p id="dashboard-message" role="status" class="text-sm text-stone-700">Enter an API key to view cluster data. The key stays in this page until you lock or reload it.</p>
+        <div id="dashboard-data" hidden class="space-y-6">
+        <nav aria-label="Dashboard sections" class="flex flex-wrap gap-4 text-sm text-stone-700 border-b border-stone-200 pb-3">
+            <a class="underline" href="#compute">Compute</a>
+            <a class="underline" href="#applications">Applications</a>
+            <a class="underline" href="#resources">Resources</a>
+            <a class="underline" href="#access">Access</a>
+        </nav>
+        <section id="compute" aria-labelledby="compute-heading" class="space-y-4">
+          <h2 id="compute-heading" class="text-lg font-semibold">Compute</h2>
         <!-- Quick connect banner -->
         <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
@@ -164,7 +179,7 @@ async def dashboard_ui():
             </div>
             <div class="bg-stone-50 border border-stone-200 rounded-lg px-4 py-2 text-xs font-mono text-stone-900 flex items-center gap-3">
                 <code>fereld worker invite</code>
-                <button onclick="navigator.clipboard.writeText('fereld worker invite'); alert('Copied!');" class="text-stone-600 hover:text-stone-900">Copy</button>
+                <button onclick="copyInvite(this)" class="text-stone-600 hover:text-stone-900">Copy</button>
             </div>
         </div>
 
@@ -176,14 +191,14 @@ async def dashboard_ui():
                 <div class="text-xs text-stone-500 mt-1">Active nodes</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
-                <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Deployed Apps</div>
+                <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">SDK apps</div>
                 <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-apps">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">Apps deployed with fereld deploy</div>
+                <div class="text-xs text-stone-500 mt-1">Apps with registered endpoints or jobs</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Webhooks & ASGI</div>
                 <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-endpoints">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">Scale-to-zero</div>
+                <div class="text-xs text-stone-500 mt-1">Registered endpoints</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Crons</div>
@@ -193,15 +208,79 @@ async def dashboard_ui():
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Volumes</div>
                 <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-volumes">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">S3 / local disks</div>
+                <div class="text-xs text-stone-500 mt-1">Local volumes discovered</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
-                <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Total Tasks</div>
+                <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Tracked tasks</div>
                 <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-total">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">Tasks in this organization</div>
+                <div class="text-xs text-stone-500 mt-1">Tasks tracked by this control plane</div>
             </div>
         </div>
 
+        <!-- Active Worker Nodes Table -->
+        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
+            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
+                    Workers
+                </h2>
+                <span id="worker-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Worker ID</th>
+                            <th class="px-5 py-3 font-medium">Hostname</th>
+                            <th class="px-5 py-3 font-medium">Hardware (CPUs / RAM)</th>
+                            <th class="px-5 py-3 font-medium">GPUs</th>
+                            <th class="px-5 py-3 font-medium">Region</th>
+                            <th class="px-5 py-3 font-medium">Active Tasks</th>
+                            <th class="px-5 py-3 font-medium">Completed tasks</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="workers-tbody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="8" class="px-5 py-6 text-center text-stone-500">
+                                No worker nodes connected. Start a worker with fereld worker join.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Recent Task Executions Table -->
+        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
+            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
+                    Recent tasks (up to 50)
+                </h2>
+                <span id="task-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Task ID</th>
+                            <th class="px-5 py-3 font-medium">App / Function</th>
+                            <th class="px-5 py-3 font-medium">Container Image</th>
+                            <th class="px-5 py-3 font-medium">GPU Req</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                            <th class="px-5 py-3 font-medium">Worker</th>
+                            <th class="px-5 py-3 font-medium">Duration</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tasks-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="7" class="px-5 py-6 text-center text-stone-500 font-sans">
+                                No functions executed yet. Run one of the scripts in examples/.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
         <!-- Compute Telemetry -->
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
@@ -215,22 +294,50 @@ async def dashboard_ui():
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="text-xs uppercase font-medium text-stone-600">CPU Compute Consumed</div>
                 <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-cpu-time">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">Cumulative CPU core-seconds tracked</div>
+                <div class="text-xs text-stone-500 mt-1">Cumulative CPU seconds recorded</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="text-xs uppercase font-medium text-stone-600">GPU Hardware Runtime</div>
                 <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-gpu-time">&mdash;</div>
-                <div class="text-xs text-stone-500 mt-1">Total GPU time</div>
+                <div class="text-xs text-stone-500 mt-1">Cumulative GPU seconds recorded</div>
             </div>
         </div>
 
+        <!-- In-Browser Interactive Web Shell -->
+        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
+            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
+                    Worker shell (preview)
+                </h2>
+                <div class="flex items-center gap-2">
+                    <span id="shell-status-badge" role="status" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 font-mono">Disconnected</span>
+                    <button onclick="connectShellSocket(true)" class="text-[11px] px-2.5 py-0.5 rounded bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200">Connect</button>
+                </div>
+            </div>
+            <div class="p-5 space-y-3 bg-stone-50">
+                <div id="shell-output" class="w-full h-40 bg-white text-stone-700 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-stone-200">
+                    <span class="text-emerald-700 font-bold">Fereld Shell Developer preview</span><br>
+                    Connect to an available trusted worker before entering commands.
+                </div>
+                <div class="flex gap-2">
+                    <input id="shell-input" aria-label="Shell command" type="text" placeholder="Enter a command"
+                           class="flex-1 bg-white border border-stone-200 text-xs text-stone-900 font-mono rounded-lg px-4 py-2 focus:outline-none focus:border-stone-500"
+                           onkeydown="if(event.key === 'Enter') runShellCommand();">
+                    <button onclick="runShellCommand()" class="px-4 py-2 bg-stone-900 hover:bg-stone-700 text-white text-xs font-semibold rounded-lg">Execute</button>
+                </div>
+            </div>
+        </div>
+
+        </section>
+        <section id="applications" aria-labelledby="applications-heading" class="space-y-4">
+          <h2 id="applications-heading" class="text-lg font-semibold">Applications</h2>
         <!-- Deployed Applications Table with Stop Button -->
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Deployed Applications (`fereld deploy`)
+                    SDK applications
                 </h2>
-                <span id="apps-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 apps</span>
+                <span id="apps-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -246,7 +353,7 @@ async def dashboard_ui():
                     <tbody id="apps-tbody" class="divide-y divide-slate-800/40">
                         <tr>
                             <td colspan="5" class="px-5 py-6 text-center text-stone-500 font-sans">
-                                No apps deployed yet. Run <code>fereld deploy script.py</code>
+                                No SDK apps with registered endpoints or scheduled jobs.
                             </td>
                         </tr>
                     </tbody>
@@ -258,9 +365,9 @@ async def dashboard_ui():
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Scale-to-Zero Webhooks & ASGI Apps (@app.web_endpoint / @fereld.asgi_app)
+                    Web endpoints
                 </h2>
-                <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 live</span>
+                <span id="endpoint-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -289,9 +396,9 @@ async def dashboard_ui():
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Automated Scheduled & Cron Jobs (@app.function(schedule=...))
+                    Scheduled jobs
                 </h2>
-                <span id="cron-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 jobs</span>
+                <span id="cron-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -317,13 +424,73 @@ async def dashboard_ui():
             </div>
         </div>
 
+        <!-- DAG Workflows Section -->
+        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
+            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
+                    Recent workflows
+                </h2>
+                <span id="workflows-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Workflow ID</th>
+                            <th class="px-5 py-3 font-medium">Name</th>
+                            <th class="px-5 py-3 font-medium">Steps</th>
+                            <th class="px-5 py-3 font-medium">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="workflows-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="4" class="px-5 py-6 text-center text-stone-500 font-sans">
+                                No workflows executed yet. Use <code>@app.workflow()</code>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Custom Vanity Domains & TLS Table -->
+        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
+            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
+                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
+                    Domain mappings
+                </h2>
+                <span id="domains-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
+            </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
+                        <tr>
+                            <th class="px-5 py-3 font-medium">Custom Domain</th>
+                            <th class="px-5 py-3 font-medium">Mapped Endpoint</th>
+                            <th class="px-5 py-3 font-medium">Recorded certificate status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="domains-tbody" class="divide-y divide-slate-800/40 font-mono">
+                        <tr>
+                            <td colspan="3" class="px-5 py-6 text-center text-stone-500 font-sans">
+                                No custom domains configured yet. Add one with <code>fereld domain add</code>.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        </section>
+        <section id="resources" aria-labelledby="resources-heading" class="space-y-4">
+          <h2 id="resources-heading" class="text-lg font-semibold">Resources</h2>
         <!-- Persistent Volumes Browser Table -->
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Persistent Volumes & S3 Storage (`fereld.Volume`)
+                    Local volumes
                 </h2>
-                <span id="volumes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 volumes</span>
+                <span id="volumes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -346,101 +513,13 @@ async def dashboard_ui():
             </div>
         </div>
 
-        <!-- Active Worker Nodes Table -->
-        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
-            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Connected Worker Nodes
-                </h2>
-                <span id="worker-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 nodes</span>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
-                        <tr>
-                            <th class="px-5 py-3 font-medium">Worker ID</th>
-                            <th class="px-5 py-3 font-medium">Hostname</th>
-                            <th class="px-5 py-3 font-medium">Hardware (CPUs / RAM)</th>
-                            <th class="px-5 py-3 font-medium">GPUs</th>
-                            <th class="px-5 py-3 font-medium">Region & Latency</th>
-                            <th class="px-5 py-3 font-medium">Active Tasks</th>
-                            <th class="px-5 py-3 font-medium">Total Completed</th>
-                            <th class="px-5 py-3 font-medium">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="workers-tbody" class="divide-y divide-slate-800/40">
-                        <tr>
-                            <td colspan="8" class="px-5 py-6 text-center text-stone-500">
-                                No worker nodes connected. Start a worker with fereld worker join.
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Organizations & API Keys RBAC Section -->
-        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
-            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Organizations & RBAC API Keys
-                </h2>
-                <span id="keys-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 keys</span>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
-                        <tr>
-                            <th class="px-5 py-3 font-medium">Key Name</th>
-                            <th class="px-5 py-3 font-medium">Organization</th>
-                            <th class="px-5 py-3 font-medium">Role</th>
-                            <th class="px-5 py-3 font-medium">Token</th>
-                            <th class="px-5 py-3 font-medium text-right">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="keys-tbody" class="divide-y divide-slate-800/40">
-                        <tr><td colspan="5" class="px-5 py-6 text-center text-stone-500 font-sans">No keys found.</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- DAG Workflows Section -->
-        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
-            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    DAG Workflows & Orchestration (@app.workflow)
-                </h2>
-                <span id="workflows-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 workflows</span>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
-                        <tr>
-                            <th class="px-5 py-3 font-medium">Workflow ID</th>
-                            <th class="px-5 py-3 font-medium">Name</th>
-                            <th class="px-5 py-3 font-medium">Steps Execution Graph</th>
-                            <th class="px-5 py-3 font-medium">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="workflows-tbody" class="divide-y divide-slate-800/40 font-mono">
-                        <tr>
-                            <td colspan="4" class="px-5 py-6 text-center text-stone-500 font-sans">
-                                No workflows executed yet. Use <code>@app.workflow()</code>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
         <!-- Content-Addressable Model Artifacts Registry -->
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Content-Addressable Model Artifact Registry (fereld.Artifact)
+                    Model artifacts
                 </h2>
-                <span id="artifacts-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 artifacts</span>
+                <span id="artifacts-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -468,9 +547,9 @@ async def dashboard_ui():
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Programmatic Agentic Sandboxes (fereld.Sandbox)
+                    Sandboxes
                 </h2>
-                <span id="sandboxes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 sandboxes</span>
+                <span id="sandboxes-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -486,35 +565,7 @@ async def dashboard_ui():
                     <tbody id="sandboxes-tbody" class="divide-y divide-slate-800/40 font-mono">
                         <tr>
                             <td colspan="5" class="px-5 py-6 text-center text-stone-500 font-sans">
-                                No active sandboxes. Create one with <code>fereld.Sandbox.create()</code>.
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- Custom Vanity Domains & TLS Table -->
-        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
-            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Custom Vanity Domains & Automated TLS (fereld domain)
-                </h2>
-                <span id="domains-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 domains</span>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
-                        <tr>
-                            <th class="px-5 py-3 font-medium">Custom Domain</th>
-                            <th class="px-5 py-3 font-medium">Mapped Endpoint</th>
-                            <th class="px-5 py-3 font-medium">SSL / TLS Status</th>
-                        </tr>
-                    </thead>
-                    <tbody id="domains-tbody" class="divide-y divide-slate-800/40 font-mono">
-                        <tr>
-                            <td colspan="3" class="px-5 py-6 text-center text-stone-500 font-sans">
-                                No custom domains configured yet. Add one with <code>fereld domain add</code>.
+                                No sandbox records. Create one with <code>fereld.Sandbox.create()</code>.
                             </td>
                         </tr>
                     </tbody>
@@ -526,9 +577,9 @@ async def dashboard_ui():
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Multi-Tenant Dynamic LoRA Adapters (@app.lora)
+                    LoRA adapters
                 </h2>
-                <span id="lora-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 adapters</span>
+                <span id="lora-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
@@ -551,74 +602,88 @@ async def dashboard_ui():
             </div>
         </div>
 
-        <!-- In-Browser Interactive Web Shell -->
+        </section>
+        <section id="access" aria-labelledby="access-heading" class="space-y-4">
+          <h2 id="access-heading" class="text-lg font-semibold">Access</h2>
+        <!-- Organizations & API Keys RBAC Section -->
         <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
             <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
                 <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    In-Browser Interactive Remote Shell (fereld shell)
+                    API keys
                 </h2>
-                <div class="flex items-center gap-2">
-                    <span id="shell-status-badge" class="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono">Online</span>
-                    <button onclick="connectShellSocket(true)" class="text-[11px] px-2.5 py-0.5 rounded bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-200">Reconnect</button>
-                </div>
-            </div>
-            <div class="p-5 space-y-3 bg-stone-50">
-                <div id="shell-output" class="w-full h-40 bg-white text-stone-700 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-stone-200">
-                    <span class="text-emerald-700 font-bold">Fereld Shell Developer preview</span><br>
-                    Connecting interactive container PTY via WebSocket (/ws/shell)... Enter a command below.
-                </div>
-                <div class="flex gap-2">
-                    <input id="shell-input" type="text" placeholder="e.g. echo 'Hello from Fereld Shell!' or uname -a"
-                           class="flex-1 bg-white border border-stone-200 text-xs text-stone-900 font-mono rounded-lg px-4 py-2 focus:outline-none focus:border-stone-500"
-                           onkeydown="if(event.key === 'Enter') runShellCommand();">
-                    <button onclick="runShellCommand()" class="px-4 py-2 bg-stone-900 hover:bg-stone-700 text-white text-xs font-semibold rounded-lg">Execute</button>
-                </div>
-            </div>
-        </div>
-
-        <!-- Recent Task Executions Table -->
-        <div class="bg-white border border-stone-200 rounded-xl overflow-hidden shadow-none">
-            <div class="px-5 py-4 border-b border-stone-200 flex items-center justify-between">
-                <h2 class="font-semibold text-sm text-stone-900 flex items-center gap-2">
-                    Function Invocations (SQLite Persisted)
-                </h2>
-                <span id="task-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">0 tasks</span>
+                <span id="keys-count-badge" class="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">&mdash;</span>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs">
                     <thead class="bg-stone-50 text-stone-600 uppercase text-[10px] tracking-wider border-b border-stone-200">
                         <tr>
-                            <th class="px-5 py-3 font-medium">Task ID</th>
-                            <th class="px-5 py-3 font-medium">App / Function</th>
-                            <th class="px-5 py-3 font-medium">Container Image</th>
-                            <th class="px-5 py-3 font-medium">GPU Req</th>
-                            <th class="px-5 py-3 font-medium">Status</th>
-                            <th class="px-5 py-3 font-medium">Worker</th>
-                            <th class="px-5 py-3 font-medium">Duration</th>
+                            <th class="px-5 py-3 font-medium">Key Name</th>
+                            <th class="px-5 py-3 font-medium">Organization</th>
+                            <th class="px-5 py-3 font-medium">Role</th>
+                            <th class="px-5 py-3 font-medium">Token</th>
+                            <th class="px-5 py-3 font-medium text-right">Actions</th>
                         </tr>
                     </thead>
-                    <tbody id="tasks-tbody" class="divide-y divide-slate-800/40 font-mono">
-                        <tr>
-                            <td colspan="7" class="px-5 py-6 text-center text-stone-500 font-sans">
-                                No functions executed yet. Run one of the scripts in examples/.
-                            </td>
-                        </tr>
+                    <tbody id="keys-tbody" class="divide-y divide-slate-800/40">
+                        <tr><td colspan="5" class="px-5 py-6 text-center text-stone-500 font-sans">No keys found.</td></tr>
                     </tbody>
                 </table>
             </div>
         </div>
+
+        </section>
+        </div>
     </main>
 
     <script>
-      function getApiKey() {
-        return localStorage.getItem('fereld_api_key') || '';
+      let dashboardKey = '';
+      let refreshGeneration = 0;
+      let refreshPending = false;
+
+      function getApiKey() { return dashboardKey; }
+
+      function showUnavailable(message) {
+        document.getElementById('dashboard-data').hidden = true;
+        document.getElementById('dashboard-message').hidden = false;
+        document.getElementById('dashboard-message').textContent = message;
+      }
+
+      function disconnectShell() {
+        const ws = shellSocket;
+        shellSocket = null;
+        if (ws) ws.close();
+        document.getElementById('shell-output').textContent = 'Connect to an available trusted worker before entering commands.';
+        document.getElementById('shell-input').value = '';
+        setShellStatus('Disconnected', false);
+      }
+
+      function lockDashboard() {
+        dashboardKey = '';
+        refreshGeneration++;
+        refreshPending = false;
+        disconnectShell();
+        document.getElementById('auth-indicator').textContent = 'Locked';
+        document.getElementById('auth-indicator').className = 'text-amber-700';
+        document.getElementById('api-key-input').value = '';
+        showUnavailable('Enter an API key to view cluster data.');
+      }
+
+      async function copyInvite(button) {
+        try {
+          await navigator.clipboard.writeText('fereld worker invite');
+          button.textContent = 'Copied';
+        } catch (error) {
+          button.textContent = 'Copy failed';
+        }
       }
 
       function saveApiKey() {
         const val = document.getElementById('api-key-input').value.trim();
         if (val) {
-          localStorage.setItem('fereld_api_key', val);
-          document.getElementById('api-key-input').value = '';
+          lockDashboard();
+          dashboardKey = val;
+          document.getElementById('auth-indicator').textContent = 'Checking key';
+          showUnavailable('Loading cluster data…');
           refresh();
         }
       }
@@ -631,7 +696,7 @@ async def dashboard_ui():
       async function stopApp(appName) {
         if (!confirm(`Are you sure you want to stop and undeploy '${appName}'?`)) return;
         try {
-          const res = await fetch(`/v1/apps/${appName}`, {
+          const res = await fetch(`/v1/apps/${encodeURIComponent(appName)}`, {
             method: 'DELETE',
             headers: authHeaders()
           });
@@ -650,7 +715,7 @@ async def dashboard_ui():
       async function revokeKey(keyId) {
         if (!confirm(`Revoke API key '${keyId}'?`)) return;
         try {
-          const res = await fetch(`/v1/keys/${keyId}`, {
+          const res = await fetch(`/v1/keys/${encodeURIComponent(keyId)}`, {
             method: 'DELETE',
             headers: authHeaders()
           });
@@ -667,17 +732,26 @@ async def dashboard_ui():
       }
 
       async function refresh() {
+        if (!getApiKey() || refreshPending) return;
+        const generation = refreshGeneration;
+        refreshPending = true;
         const authInd = document.getElementById('auth-indicator');
         try {
-          const res = await fetch('/api/status', { headers: authHeaders() });
+          const res = await fetch('/api/status', { headers: authHeaders(), cache: 'no-store' });
+          if (generation !== refreshGeneration) return;
           if (!res.ok) {
-            if (authInd) {
+            if (res.status === 401 || res.status === 403) {
+              lockDashboard();
+              showUnavailable('Access denied. Check your API key and permissions.');
+            } else {
               authInd.className = 'text-amber-700';
-              authInd.innerText = res.status === 401 || res.status === 403 ? 'Access denied or locked; data not current' : `Status unavailable (HTTP ${res.status}); data not current`;
+              authInd.innerText = 'Unavailable';
+              showUnavailable(`Status unavailable (HTTP ${res.status}). Retrying…`);
             }
             return;
           }
           const data = await res.json();
+          if (generation !== refreshGeneration) return;
 
           // Stats
           document.getElementById('stat-workers').innerText = data.workers.length;
@@ -690,7 +764,7 @@ async def dashboard_ui():
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
           document.getElementById('apps-count-badge').innerText = `${(data.apps || []).length} apps`;
           document.getElementById('task-count-badge').innerText = `${data.tasks.length} tasks`;
-          document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} live`;
+          document.getElementById('endpoint-count-badge').innerText = `${(data.endpoints || []).length} registered`;
           document.getElementById('cron-count-badge').innerText = `${(data.cron_jobs || []).length} jobs`;
           document.getElementById('volumes-count-badge').innerText = `${(data.volumes || []).length} volumes`;
 
@@ -709,17 +783,17 @@ async def dashboard_ui():
             keysBody.innerHTML = '<tr><td colspan="5" class="px-5 py-6 text-center text-stone-500 font-sans">No API keys registered.</td></tr>';
           } else {
             keysBody.innerHTML = data.api_keys.map(k => {
-              let roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-stone-100 text-stone-700">member</span>';
+              let roleBadge = `<span class="px-2 py-0.5 rounded text-[10px] bg-stone-100 text-stone-700">${escapeHtml(k.role || 'Unknown')}</span>`;
               if (k.role === 'admin') roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-50 text-emerald-700 border border-emerald-200">admin</span>';
               if (k.role === 'read_only') roleBadge = '<span class="px-2 py-0.5 rounded text-[10px] bg-amber-50 text-amber-700 border border-amber-200">read_only</span>';
               return `
                 <tr class="hover:bg-stone-50">
-                  <td class="px-5 py-3 font-semibold text-stone-900 font-sans">${k.name}</td>
-                  <td class="px-5 py-3 font-mono text-stone-900">${k.org_id}</td>
+                  <td class="px-5 py-3 font-semibold text-stone-900 font-sans">${escapeHtml(k.name)}</td>
+                  <td class="px-5 py-3 font-mono text-stone-900">${escapeHtml(k.org_id)}</td>
                   <td class="px-5 py-3 font-sans">${roleBadge}</td>
-                  <td class="px-5 py-3 font-mono text-stone-600">${k.token_masked}</td>
+                  <td class="px-5 py-3 font-mono text-stone-600">${escapeHtml(k.token_masked)}</td>
                   <td class="px-5 py-3 text-right">
-                    ${k.key_id === 'key-root' ? '<span class="text-stone-400 text-[11px]">Protected</span>' : `<button onclick="revokeKey('${k.key_id}')" class="px-2 py-0.5 text-[11px] rounded bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100">Revoke</button>`}
+                    ${k.key_id === 'key-root' ? '<span class="text-stone-400 text-[11px]">Protected</span>' : `<button data-revoke-key="${escapeHtml(k.key_id)}" class="px-2 py-0.5 text-[11px] rounded bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100">Revoke</button>`}
                   </td>
                 </tr>
               `;
@@ -734,14 +808,13 @@ async def dashboard_ui():
             appsBody.innerHTML = data.apps.map(a => `
               <tr class="hover:bg-stone-50">
                 <td class="px-5 py-3 font-bold text-stone-900 font-sans flex items-center gap-2">
-                  <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
-                  ${a.app_name}
+                  ${escapeHtml(a.app_name)}
                 </td>
-                <td class="px-5 py-3 font-mono text-[11px] text-stone-900">${(a.endpoints || []).join(', ') || 'None'}</td>
-                <td class="px-5 py-3 font-sans text-stone-900">${(a.crons || []).join(', ') || 'None'}</td>
-                <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${a.total_invocations}</td>
+                <td class="px-5 py-3 font-mono text-[11px] text-stone-900">${escapeHtml((a.endpoints || []).join(', ') || 'None')}</td>
+                <td class="px-5 py-3 font-sans text-stone-900">${escapeHtml((a.crons || []).join(', ') || 'None')}</td>
+                <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${escapeHtml(a.total_invocations)}</td>
                 <td class="px-5 py-3 text-right">
-                  <button onclick="stopApp('${a.app_name}')" class="px-2.5 py-1 text-[11px] font-sans font-medium rounded-md bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors">
+                  <button data-stop-app="${escapeHtml(a.app_name)}" class="px-2.5 py-1 text-[11px] font-sans font-medium rounded-md bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 transition-colors">
                     Stop App
                   </button>
                 </td>
@@ -756,11 +829,11 @@ async def dashboard_ui():
           } else {
             volBody.innerHTML = data.volumes.map(v => `
               <tr class="hover:bg-stone-50">
-                <td class="px-5 py-3 font-semibold font-sans text-stone-900">${v.name}</td>
-                <td class="px-5 py-3 font-mono text-stone-700">${v.file_count} file(s)</td>
-                <td class="px-5 py-3 font-mono text-stone-600 text-[11px]">${v.path}</td>
+                <td class="px-5 py-3 font-semibold font-sans text-stone-900">${escapeHtml(v.name)}</td>
+                <td class="px-5 py-3 font-mono text-stone-700">${escapeHtml(v.file_count)} file(s)</td>
+                <td class="px-5 py-3 font-mono text-stone-600 text-[11px]">${escapeHtml(v.path)}</td>
                 <td class="px-5 py-3 text-right font-mono text-[11px] text-stone-600">
-                  <code>fereld volume ls ${v.name}</code>
+                  <code>fereld volume ls ${escapeHtml(v.name)}</code>
                 </td>
               </tr>
             `).join('');
@@ -778,14 +851,14 @@ async def dashboard_ui():
               const sched = j.schedule_type === 'PERIOD' ? `Every ${j.schedule_expr}s` : `Cron (${j.schedule_expr})`;
               return `
                 <tr class="hover:bg-stone-50">
-                  <td class="px-5 py-3 font-semibold text-stone-900 font-sans">${j.job_key}</td>
-                  <td class="px-5 py-3 text-stone-900 font-mono">${sched}</td>
-                  <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${j.image}</td>
-                  <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${j.total_runs}</td>
-                  <td class="px-5 py-3 text-stone-700 font-sans">${lastRun}</td>
-                  <td class="px-5 py-3 text-stone-900 font-mono">${remaining}s</td>
+                  <td class="px-5 py-3 font-semibold text-stone-900 font-sans">${escapeHtml(j.job_key)}</td>
+                  <td class="px-5 py-3 text-stone-900 font-mono">${escapeHtml(sched)}</td>
+                  <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${escapeHtml(j.image)}</td>
+                  <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${escapeHtml(j.total_runs)}</td>
+                  <td class="px-5 py-3 text-stone-700 font-sans">${escapeHtml(lastRun)}</td>
+                  <td class="px-5 py-3 text-stone-900 font-mono">${escapeHtml(remaining)}s</td>
                   <td class="px-5 py-3 font-sans">
-                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">Active</span>
+                    <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">Registered</span>
                   </td>
                 </tr>
               `;
@@ -800,15 +873,15 @@ async def dashboard_ui():
             epBody.innerHTML = data.endpoints.map(ep => `
               <tr class="hover:bg-stone-50">
                 <td class="px-5 py-3 font-semibold font-mono text-stone-900">
-                  ${ep.is_asgi ? '<span class="px-1.5 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 text-[10px] mr-1.5 font-sans font-normal">ASGI</span>' : ''}${ep.method}${ep.auth ? '<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] ml-1.5 font-sans font-normal">Auth</span>' : ''}
+                  ${ep.is_asgi ? '<span class="px-1.5 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 text-[10px] mr-1.5 font-sans font-normal">ASGI</span>' : ''}${escapeHtml(ep.method)}${ep.auth ? '<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] ml-1.5 font-sans font-normal">Auth</span>' : ''}
                 </td>
                 <td class="px-5 py-3 font-mono text-stone-900 hover:underline">
-                  <a href="/web/${ep.app_name}/${ep.function_name}" target="_blank">/web/${ep.app_name}/${ep.function_name}</a>
+                  <a href="/web/${encodeURIComponent(ep.app_name)}/${encodeURIComponent(ep.function_name)}" target="_blank" rel="noopener noreferrer">/web/${escapeHtml(ep.app_name)}/${escapeHtml(ep.function_name)}</a>
                 </td>
-                <td class="px-5 py-3 font-medium text-stone-900">${ep.app_name} / ${ep.function_name}()</td>
-                <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${ep.image}</td>
+                <td class="px-5 py-3 font-medium text-stone-900">${escapeHtml(ep.app_name)} / ${escapeHtml(ep.function_name)}()</td>
+                <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${escapeHtml(ep.image)}</td>
                 <td class="px-5 py-3 text-xs">${ep.gpu ? 'Yes' : 'No'}</td>
-                <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${ep.total_invocations}</td>
+                <td class="px-5 py-3 text-stone-900 font-semibold font-mono">${escapeHtml(ep.total_invocations)}</td>
               </tr>
             `).join('');
           }
@@ -820,21 +893,21 @@ async def dashboard_ui():
           } else {
             wBody.innerHTML = data.workers.map(w => `
               <tr class="hover:bg-stone-50">
-                <td class="px-5 py-3 font-mono text-stone-900 font-semibold">${w.worker_id.substring(0, 8)}</td>
-                <td class="px-5 py-3 text-stone-700 font-medium font-sans">${w.hostname}</td>
-                <td class="px-5 py-3 text-stone-600 font-sans">${w.cpu_count} vCPUs • ${w.ram_gb.toFixed(1)} GB RAM</td>
+                <td class="px-5 py-3 font-mono text-stone-900 font-semibold">${escapeHtml(w.worker_id.substring(0, 8))}</td>
+                <td class="px-5 py-3 text-stone-700 font-medium font-sans">${escapeHtml(w.hostname)}</td>
+                <td class="px-5 py-3 text-stone-600 font-sans">${escapeHtml(w.cpu_count)} vCPUs • ${escapeHtml(w.ram_gb.toFixed(1))} GB RAM</td>
                 <td class="px-5 py-3 text-stone-700 font-sans">
                   ${w.gpus && w.gpus.length > 0
-                    ? `<span class="px-2 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 font-medium">${w.gpus.length}x ${w.gpus[0].name || 'GPU'}</span>`
+                    ? `<span class="px-2 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 font-medium">${escapeHtml(w.gpus.length)}x ${escapeHtml(w.gpus[0].name || 'GPU')}</span>`
                     : '<span class="text-stone-500">None (CPU only)</span>'}
                 </td>
                 <td class="px-5 py-3 font-sans">
                   <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 text-[11px] font-mono">
-                    ${w.region || 'local'} <span class="text-stone-600 text-[10px]">(${w.ping_ms ? w.ping_ms.toFixed(1) : '1.0'}ms)</span>
+                    ${escapeHtml(w.region || 'Unknown')}
                   </span>
                 </td>
-                <td class="px-5 py-3 text-stone-900 font-semibold">${w.active_tasks}</td>
-                <td class="px-5 py-3 text-stone-600">${w.total_tasks_completed}</td>
+                <td class="px-5 py-3 text-stone-900 font-semibold">${escapeHtml(w.active_tasks)}</td>
+                <td class="px-5 py-3 text-stone-600">${escapeHtml(w.total_tasks_completed)}</td>
                 <td class="px-5 py-3 font-sans">
                   <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span> Online
@@ -850,7 +923,7 @@ async def dashboard_ui():
             tBody.innerHTML = '<tr><td colspan="7" class="px-5 py-6 text-center text-stone-500 font-sans">No functions executed yet. Run one of the scripts in examples/.</td></tr>';
           } else {
             tBody.innerHTML = data.tasks.slice().reverse().map(t => {
-              let statusBadge = '<span class="text-stone-600">QUEUED</span>';
+              let statusBadge = `<span class="text-stone-600">${escapeHtml(t.status || 'Unknown')}</span>`;
               if (t.status === 'RUNNING') statusBadge = '<span class="text-amber-700 font-semibold">RUNNING</span>';
               if (t.status === 'COMPLETED') statusBadge = '<span class="text-emerald-700 font-semibold">COMPLETED</span>';
               if (t.status === 'FAILED') statusBadge = '<span class="text-rose-700 font-semibold">FAILED</span>';
@@ -865,18 +938,18 @@ async def dashboard_ui():
               return `
                 <tr class="hover:bg-stone-50">
                   <td class="px-5 py-3 text-stone-700">
-                    ${t.task_id.substring(0, 8)}
-                    ${t.retry_count > 0 ? `<span class="text-[10px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 ml-1 font-sans">retry #${t.retry_count}</span>` : ''}
+                    ${escapeHtml(t.task_id.substring(0, 8))}
+                    ${t.retry_count > 0 ? `<span class="text-[10px] px-1 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 ml-1 font-sans">retry #${escapeHtml(t.retry_count)}</span>` : ''}
                   </td>
                   <td class="px-5 py-3 font-sans font-medium text-stone-900">
-                    ${t.app_name} / <span class="text-stone-900">${t.function_name}()</span>
-                    ${t.concurrency_limit ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 ml-1.5 font-normal">limit: ${t.concurrency_limit}</span>` : ''}
+                    ${escapeHtml(t.app_name)} / <span class="text-stone-900">${escapeHtml(t.function_name)}()</span>
+                    ${t.concurrency_limit ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-stone-100 text-stone-900 border border-stone-200 ml-1.5 font-normal">limit: ${escapeHtml(t.concurrency_limit)}</span>` : ''}
                   </td>
-                  <td class="px-5 py-3 text-stone-600 text-[11px]">${t.image}</td>
+                  <td class="px-5 py-3 text-stone-600 text-[11px]">${escapeHtml(t.image)}</td>
                   <td class="px-5 py-3 font-sans text-xs">${t.gpu ? 'Yes' : 'No'}</td>
                   <td class="px-5 py-3 font-sans">${statusBadge}</td>
-                  <td class="px-5 py-3 text-stone-600">${t.worker_id ? t.worker_id.substring(0, 8) : '-'}</td>
-                  <td class="px-5 py-3 text-stone-700 font-sans">${duration}</td>
+                  <td class="px-5 py-3 text-stone-600">${escapeHtml(t.worker_id ? t.worker_id.substring(0, 8) : '-')}</td>
+                  <td class="px-5 py-3 text-stone-700 font-sans">${escapeHtml(duration)}</td>
                 </tr>
               `;
             }).join('');
@@ -891,16 +964,16 @@ async def dashboard_ui():
               wfBody.innerHTML = '<tr><td colspan="4" class="px-5 py-6 text-center text-stone-500 font-sans">No workflows executed yet. Use <code>@app.workflow()</code></td></tr>';
             } else {
               wfBody.innerHTML = data.workflows.map(wf => {
-                const stBadge = wf.status === 'COMPLETED' ? '<span class="text-emerald-700 font-semibold">COMPLETED</span>' : (wf.status === 'RUNNING' ? '<span class="text-amber-700 font-semibold">RUNNING</span>' : '<span class="text-rose-700 font-semibold">FAILED</span>');
+                const stBadge = `<span class="text-stone-700 font-semibold">${escapeHtml(wf.status || 'Unknown')}</span>`;
                 const stepsHtml = (wf.steps || []).map(s => {
                   const sColor = s.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : (s.status === 'RUNNING' ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-stone-100 text-stone-600 border-stone-200');
                   const sDur = s.duration_seconds ? ` (${s.duration_seconds.toFixed(2)}s)` : '';
-                  return `<span class="inline-block px-2 py-0.5 rounded text-[11px] border ${sColor} mr-1 font-mono">${s.step_name}${sDur}</span>`;
+                  return `<span class="inline-block px-2 py-0.5 rounded text-[11px] border ${sColor} mr-1 font-mono">${escapeHtml(s.step_name)}${sDur}</span>`;
                 }).join(' -> ');
                 return `
                   <tr class="hover:bg-stone-50">
-                    <td class="px-5 py-3 text-stone-900 font-mono">${wf.workflow_id.substring(0, 12)}</td>
-                    <td class="px-5 py-3 font-sans text-stone-900 font-semibold">${wf.name}</td>
+                    <td class="px-5 py-3 text-stone-900 font-mono">${escapeHtml(wf.workflow_id.substring(0, 12))}</td>
+                    <td class="px-5 py-3 font-sans text-stone-900 font-semibold">${escapeHtml(wf.name)}</td>
                     <td class="px-5 py-3">${stepsHtml || '<span class="text-stone-500 font-sans">No steps</span>'}</td>
                     <td class="px-5 py-3 font-sans">${stBadge}</td>
                   </tr>
@@ -923,13 +996,13 @@ async def dashboard_ui():
                 return `
                   <tr class="hover:bg-stone-50">
                     <td class="px-5 py-3 font-semibold text-stone-900 font-sans flex items-center gap-2">
-                      <span class="text-stone-900"></span> ${a.name}
+                      <span class="text-stone-900"></span> ${escapeHtml(a.name)}
                     </td>
-                    <td class="px-5 py-3 text-stone-900 font-mono">${a.version}</td>
-                    <td class="px-5 py-3 text-stone-700 font-mono">${mb} MB</td>
-                    <td class="px-5 py-3 text-stone-600 text-[11px] font-sans">${dStr}</td>
+                    <td class="px-5 py-3 text-stone-900 font-mono">${escapeHtml(a.version)}</td>
+                    <td class="px-5 py-3 text-stone-700 font-mono">${escapeHtml(mb)} MB</td>
+                    <td class="px-5 py-3 text-stone-600 text-[11px] font-sans">${escapeHtml(dStr)}</td>
                     <td class="px-5 py-3 text-right font-mono text-[11px] text-stone-600">
-                      <code>fereld artifact show ${a.name}</code>
+                      <code>fereld artifact show ${escapeHtml(a.name)}</code>
                     </td>
                   </tr>
                 `;
@@ -947,11 +1020,11 @@ async def dashboard_ui():
             } else {
               sbBody.innerHTML = data.sandboxes.map(sb => `
                 <tr class="hover:bg-stone-50">
-                  <td class="px-5 py-3 text-stone-900 font-mono">${sb.sandbox_id.substring(0, 12)}</td>
-                  <td class="px-5 py-3 text-stone-900 font-sans">${sb.app_name}</td>
-                  <td class="px-5 py-3 text-stone-600 font-mono">${sb.image}</td>
-                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200">${sb.status}</span></td>
-                  <td class="px-5 py-3 text-stone-600 font-mono">${sb.worker_id ? sb.worker_id.substring(0, 8) : '-'}</td>
+                  <td class="px-5 py-3 text-stone-900 font-mono">${escapeHtml(sb.sandbox_id.substring(0, 12))}</td>
+                  <td class="px-5 py-3 text-stone-900 font-sans">${escapeHtml(sb.app_name)}</td>
+                  <td class="px-5 py-3 text-stone-600 font-mono">${escapeHtml(sb.image)}</td>
+                  <td class="px-5 py-3 font-sans"><span class="text-stone-700">${escapeHtml(sb.status || 'Unknown')}</span></td>
+                  <td class="px-5 py-3 text-stone-600 font-mono">${escapeHtml(sb.worker_id ? sb.worker_id.substring(0, 8) : '-')}</td>
                 </tr>
               `).join('');
             }
@@ -967,10 +1040,10 @@ async def dashboard_ui():
             } else {
               loraBody.innerHTML = data.loras.map(l => `
                 <tr class="hover:bg-stone-50">
-                  <td class="px-5 py-3 text-stone-900 font-mono font-bold">${l.adapter_id}</td>
-                  <td class="px-5 py-3 text-stone-900 font-sans">${l.base_model}</td>
-                  <td class="px-5 py-3 text-stone-700 font-sans">${l.app_name}</td>
-                  <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${l.adapter_path || 'dynamic'}</td>
+                  <td class="px-5 py-3 text-stone-900 font-mono font-bold">${escapeHtml(l.adapter_id)}</td>
+                  <td class="px-5 py-3 text-stone-900 font-sans">${escapeHtml(l.base_model)}</td>
+                  <td class="px-5 py-3 text-stone-700 font-sans">${escapeHtml(l.app_name)}</td>
+                  <td class="px-5 py-3 text-stone-600 font-mono text-[11px]">${escapeHtml(l.adapter_path || 'dynamic')}</td>
                 </tr>
               `).join('');
             }
@@ -988,21 +1061,23 @@ async def dashboard_ui():
                 <tr class="hover:bg-stone-50">
                   <td class="px-5 py-3 text-stone-900 font-mono font-bold">${escapeHtml(d.domain)}</td>
                   <td class="px-5 py-3 text-stone-900 font-sans">${escapeHtml(d.app_name)}/${escapeHtml(d.endpoint_name)}</td>
-                  <td class="px-5 py-3 font-sans"><span class="px-2 py-0.5 rounded text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200">TLS Active</span></td>
+                  <td class="px-5 py-3 font-sans">${escapeHtml(d.ssl_status || 'Unknown')}</td>
                 </tr>
               `).join('');
             }
           }
-          if (authInd) {
-            authInd.className = 'text-emerald-700';
-            authInd.innerText = `Updated ${new Date().toLocaleTimeString()}`;
-          }
+          document.getElementById('dashboard-data').hidden = false;
+          document.getElementById('dashboard-message').hidden = true;
+          authInd.className = 'text-emerald-700';
+          authInd.innerText = `Updated ${new Date().toLocaleTimeString()}`;
         } catch (e) {
-          if (authInd) {
-            authInd.className = 'text-amber-700';
-            authInd.innerText = 'Status unavailable; data not current';
-          }
-          console.error("Dashboard refresh error:", e);
+          if (generation !== refreshGeneration) return;
+          authInd.className = 'text-amber-700';
+          authInd.innerText = 'Unavailable';
+          showUnavailable('Status unavailable. Retrying…');
+          console.error('Dashboard refresh error:', e);
+        } finally {
+          if (generation === refreshGeneration) refreshPending = false;
         }
       }
 
@@ -1016,7 +1091,7 @@ async def dashboard_ui():
       }
 
       let shellSocket = null;
-      let shellQueue = [];
+
 
       function appendShellText(text, cls = 'text-stone-700') {
         const out = document.getElementById('shell-output');
@@ -1060,18 +1135,19 @@ async def dashboard_ui():
         shellSocket = ws;
 
         ws.onopen = () => {
-          setShellStatus('Connected (PTY)', true);
-          while (shellQueue.length > 0) {
-            ws.send(shellQueue.shift());
-          }
+          if (shellSocket !== ws) return;
+          setShellStatus('Socket connected', true);
         };
         ws.onmessage = (ev) => {
+          if (shellSocket !== ws) return;
           appendShellText(ev.data, 'text-stone-900');
         };
         ws.onerror = () => {
+          if (shellSocket !== ws) return;
           setShellStatus('Error', false);
         };
         ws.onclose = (ev) => {
+          if (shellSocket !== ws) return;
           setShellStatus('Disconnected', false);
           appendShellText(`\\n[Shell closed (code ${ev.code})]\\n`, 'text-stone-500');
           if (shellSocket === ws) shellSocket = null;
@@ -1083,18 +1159,21 @@ async def dashboard_ui():
         const inp = document.getElementById('shell-input');
         const cmd = inp.value.trim();
         if (!cmd) return;
-        appendShellText(`\\n$ ${cmd}\\n`, 'text-stone-900');
-        inp.value = '';
-
-        const ws = connectShellSocket(false);
-        if (!ws) return;
-        const payload = cmd + '\\n';
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(payload);
-        } else {
-          shellQueue.push(payload);
+        if (!shellSocket || shellSocket.readyState !== WebSocket.OPEN) {
+          setShellStatus('Connect first', false);
+          return;
         }
+        shellSocket.send(cmd + '\\n');
+        appendShellText('\\n$ ' + cmd + '\\n', 'text-stone-900');
+        inp.value = '';
       }
+
+      document.getElementById('dashboard-data').addEventListener('click', (event) => {
+        const button = event.target.closest('button[data-revoke-key], button[data-stop-app]');
+        if (!button) return;
+        if (button.hasAttribute('data-revoke-key')) revokeKey(button.dataset.revokeKey);
+        if (button.hasAttribute('data-stop-app')) stopApp(button.dataset.stopApp);
+      });
 
       setInterval(refresh, 3000);
       refresh();

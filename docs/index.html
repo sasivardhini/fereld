@@ -62,20 +62,13 @@
     code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; }
     a { color: var(--accent); }
     a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 14px;
-      margin: 16px 0 24px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 14px 16px;
-    }
-    .card strong { display: block; margin-bottom: 4px; font-size: 0.98rem; }
-    .card span { color: var(--muted); font-size: 0.9rem; }
+    .capabilities { margin: 16px 0 24px; }
+    .capabilities > div { border-top: 1px solid var(--border); padding: 14px 0; }
+    .capabilities dt { font-weight: 600; }
+    .capabilities dd { margin: 4px 0 0; color: var(--muted); }
+    .evidence { border-left: 3px solid var(--accent); padding-left: 16px; margin: 24px 0; }
+    .evidence img { width: 100%; height: auto; border: 1px solid var(--border); }
+    .evidence figcaption { font-size: .85rem; color: var(--muted); margin-top: 8px; }
     footer {
       margin-top: 56px;
       padding-top: 24px;
@@ -95,6 +88,7 @@
   </nav>
 
   <span class="badge">Developer preview · Apache 2.0</span>
+  <p>Run only code you trust. <a href="https://github.com/sasivardhini/fereld/releases/tag/v1.8.0">Release 1.8.0</a>.</p>
   <h1>Run your apps on your own machines.</h1>
   <p class="lead">Start a control plane on one machine. Connect another over SSH or HTTPS, run Python functions in Docker, and deploy Git or Compose applications.</p>
 
@@ -117,25 +111,30 @@ if __name__ == "__main__":
 
   <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.8.0 stop</code>.</p>
 
+  <figure class="evidence">
+    <img src="images/dashboard.png" alt="Fereld dashboard from a local run with one worker" loading="lazy">
+    <figcaption>Dashboard from a previous Mac run of the quickstart and parallel-map example. The current interface may differ.</figcaption>
+  </figure>
+
   <h2>What you can try</h2>
-  <div class="grid">
-    <div class="card">
-      <strong>Manifest deployments</strong>
-      <span>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</span>
+  <dl class="capabilities">
+    <div>
+      <dt>Manifest deployments</dt>
+      <dd>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</dd>
     </div>
-    <div class="card">
-      <strong>GPU &amp; CPU scheduling</strong>
-      <span>Run trusted CPU workloads in Docker. NVIDIA worker dispatch is experimental.</span>
+    <div>
+      <dt>GPU &amp; CPU scheduling</dt>
+      <dd>Run trusted CPU workloads in Docker. NVIDIA worker dispatch is experimental.</dd>
     </div>
-    <div class="card">
-      <strong>Local AI inference</strong>
-      <span>Forward OpenAI-compatible requests to local model servers. Ollama has been tested; GPU-backed vLLM and SGLang are not yet qualified.</span>
+    <div>
+      <dt>Local AI inference</dt>
+      <dd>Forward OpenAI-compatible requests to local model servers. Ollama has been tested; GPU-backed vLLM and SGLang are not yet qualified.</dd>
     </div>
-    <div class="card">
-      <strong>Deployment approval over MCP</strong>
-      <span>Let a coding agent inspect the cluster and plan a deployment or rollback. An administrator must approve the exact action before execution.</span>
+    <div>
+      <dt>Deployment approval over MCP</dt>
+      <dd>Let a coding agent inspect the cluster and plan a deployment or rollback. An administrator must approve the exact action before execution.</dd>
     </div>
-  </div>
+  </dl>
 
   <h2>Restore an application on another host</h2>
   <p>For supported Git-backed Compose projects with PostgreSQL and named volumes, Fereld can capture the application, store an encrypted Restic snapshot and run an application-specific check after restore. Capture requires a writer outage. Model weights, external credentials and production cutover are not recovered automatically.</p>

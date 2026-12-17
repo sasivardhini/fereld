@@ -4,7 +4,9 @@ Fereld is in developer preview. The near-term goal is that someone can install i
 
 Next:
 
-- Screenshots and a short recorded demo of a real two-machine setup.
+- Independent install and worker-enrollment reports on supported systems.
+- A recorded two-physical-machine workload and application restore, with raw evidence and known limits.
+- Fix reported onboarding and recovery failures before broadening the supported surface.
 
 Later, depending on what users need:
 
