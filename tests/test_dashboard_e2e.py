@@ -159,6 +159,19 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         self.assertIn("Fereld Control Plane", page.text_content("h1"))
                         page.fill('input[aria-label="API Key"]', api_key)
                         page.wait_for_function("document.body.innerText.includes('Connected Workers: 0')", timeout=10000)
+                        body_text = page.text_content("main") or ""
+                        for heading in (
+                            "1. Are my machines connected?",
+                            "2. Are my applications healthy?",
+                            "3. Are my workloads running?",
+                            "4. What failed?",
+                            "5. Can I recover my data?",
+                        ):
+                            self.assertIn(heading, body_text)
+
+                        page.set_viewport_size({"width": 390, "height": 844})
+                        self.assertIn("Connected Workers: 0", page.text_content("main"))
+                        page.set_viewport_size({"width": 1280, "height": 800})
 
                         page.click("button:has-text('Theme: dark')")
                         self.assertIn("Theme: light", page.text_content("header"))
