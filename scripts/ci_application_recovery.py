@@ -123,7 +123,7 @@ def main():
             containers = resources(recovered, "container")
             assert len(containers) == 2, containers
             for container in json.loads(output("docker", "inspect", *containers)):
-                assert not any(container["HostConfig"].get("PortBindings", {}).values()), "Restore published a port"
+                assert not any((container["HostConfig"].get("PortBindings") or {}).values()), "Restore published a port"
             failure = subprocess.run(cli(failed, "restore", "--snapshot", snapshot,
                                          "--verify-service", "web", "--verify-argv", bad_check), env=env, text=True, capture_output=True)
             assert failure.returncode != 0 and "Application verification failed" in failure.stderr, failure.stderr
