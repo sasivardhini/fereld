@@ -10,7 +10,7 @@ async def request(app, path, chunks, headers=()):
     scope = {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
         "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(),
-        "query_string": b"", "headers": list(headers),
+        "query_string": b"", "headers": ([(b"content-type", b"application/json")] if path == "/json" else []) + list(headers),
         "client": ("127.0.0.1", 1234), "server": ("localhost", 8080),
     }
     messages = [{"type": "http.request", "body": chunk, "more_body": index < len(chunks) - 1}

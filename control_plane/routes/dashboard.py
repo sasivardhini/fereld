@@ -647,6 +647,8 @@ async def dashboard_ui():
     </main>
 
     <script>
+      // Remove credentials left by older dashboard versions.
+      try { localStorage.removeItem('fereld_api_key'); } catch (_) {}
       let dashboardKey = '';
       let refreshGeneration = 0;
       let refreshPending = false;
@@ -673,6 +675,9 @@ async def dashboard_ui():
         refreshGeneration++;
         refreshPending = false;
         disconnectShell();
+        const data = document.getElementById('dashboard-data');
+        data.querySelectorAll('tbody').forEach(table => table.replaceChildren());
+        data.querySelectorAll('[id^="stat-"], [id$="-count-badge"]').forEach(el => { el.textContent = '—'; });
         document.getElementById('auth-indicator').textContent = 'Locked';
         document.getElementById('auth-indicator').className = 'text-amber-700';
         document.getElementById('api-key-input').value = '';
@@ -1140,9 +1145,12 @@ async def dashboard_ui():
         // as a subprotocol instead of in the URL, where proxies and access logs would keep it.
         const base = `${proto}//${window.location.host}/ws/shell`;
         setShellStatus('Connecting...', false);
-        const ws = /^[A-Za-z0-9._~-]+$/.test(token)
-          ? new WebSocket(base, ['fereld.v1', 'fereld.auth.' + token])
-          : new WebSocket(`${base}?token=${encodeURIComponent(token)}`);
+        if (!/^[A-Za-z0-9._~-]+$/.test(token)) {
+          setShellStatus('Unsupported key format', false);
+          appendShellText('Use a URL-safe API key for browser shell access. The CLI can use the existing key.', 'text-amber-700');
+          return null;
+        }
+        const ws = new WebSocket(base, ['fereld.v1', 'fereld.auth.' + token]);
         shellSocket = ws;
 
         ws.onopen = () => {

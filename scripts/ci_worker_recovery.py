@@ -39,6 +39,23 @@ def wait_until(check, timeout=45):
     raise RuntimeError("Worker recovery condition timed out")
 
 
+def remove_worker_containers(wid):
+    """Retry concurrent Docker removals, but fail if any test container remains."""
+    deadline = time.monotonic() + 20
+    while True:
+        containers = subprocess.check_output(
+            ["docker", "ps", "-aq", "--filter", "label=fereld.managed=true",
+             "--filter", f"label=fereld.worker_id={wid}"], text=True,
+        ).splitlines()
+        if not containers:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Test worker {wid} still owns containers: {containers}")
+        subprocess.run(["docker", "rm", "-f", *containers], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(.3)
+
+
 def main():
     if os.getenv("FERELD_CI_WORKER_RECOVERY") != "1" or os.getenv("FERELD_DATABASE_URL"):
         raise RuntimeError("Requires the explicitly enabled disposable SQLite CI environment")
@@ -120,12 +137,7 @@ def main():
                         proc.kill()
                         proc.wait(timeout=5)
             for wid in ids:
-                containers = subprocess.check_output(
-                    ["docker", "ps", "-aq", "--filter", "label=fereld.managed=true",
-                     "--filter", f"label=fereld.worker_id={wid}"], text=True,
-                ).splitlines()
-                if containers:
-                    subprocess.run(["docker", "rm", "-f", *containers], check=True)
+                remove_worker_containers(wid)
 
 
 if __name__ == "__main__":

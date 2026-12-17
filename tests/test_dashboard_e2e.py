@@ -196,6 +196,9 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.goto(f'http://127.0.0.1:{cp_port}/dashboard', wait_until='domcontentloaded')
                         self.assertTrue(page.locator('#dashboard-data').is_hidden())
                         self.assertEqual(page.locator('#shell-status-badge').inner_text(), 'Disconnected')
+                        page.evaluate("localStorage.setItem('fereld_api_key', 'legacy-test-key')")
+                        page.reload(wait_until='domcontentloaded')
+                        self.assertIsNone(page.evaluate("localStorage.getItem('fereld_api_key')"))
                         page.fill('#api-key-input', 'invalid-key')
                         page.get_by_role('button', name='Unlock', exact=True).click()
                         page.wait_for_function("document.getElementById('dashboard-message').textContent.includes('Access denied')")
@@ -208,6 +211,8 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.get_by_role('button', name='Lock', exact=True).click()
                         self.assertTrue(page.locator('#dashboard-data').is_hidden())
                         self.assertEqual(page.locator('#auth-indicator').inner_text(), 'Locked')
+                        self.assertEqual(page.locator('#stat-workers').text_content(), '—')
+                        self.assertEqual(page.locator('#dashboard-data tbody tr').count(), 0)
                         self.assertEqual(external_requests, [])
                         self.assertEqual(page_errors, [])
                     finally:
