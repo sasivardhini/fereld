@@ -123,12 +123,25 @@ application command exits successfully. The report gives the backup timestamp
 and drill duration. Writes after the recorded backup time are outside the
 restore point.
 
-The drill keeps its project available for inspection. Inspect it by project
-name and use `fereld host remove --project private-ai-drill --file <original-compose-file> --yes`
-to remove its containers and networks while retaining volumes. Apply the
-operator's disposal policy to those scratch volumes before reusing the
-project name. A failed restore also keeps its isolated resources available
-for inspection, and a restore refuses to reuse an occupied project.
+Fereld keeps the extracted source and isolation settings with the recovery
+record on the replacement host. Use the same Docker context, state directory
+and recovery environment for lifecycle commands. The original checkout and
+backup directory are unnecessary for these commands.
+
+```sh
+fereld host history --project private-ai-drill
+fereld host status --project private-ai-drill
+fereld host logs --project private-ai-drill --tail 100
+fereld host stop --project private-ai-drill
+fereld host start --project private-ai-drill
+fereld host remove --project private-ai-drill --yes
+```
+
+Start resumes the existing containers of a verified restore. Check status
+and run the application probe again after a restart. Removal takes down the
+containers and networks while retaining volumes and the recovery record.
+Failed and interrupted restores remain available for inspection and removal.
+Use a fresh project name for each recovery attempt.
 
 ### Operate the schedule
 

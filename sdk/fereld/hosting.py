@@ -9,20 +9,24 @@ import subprocess
 import sys
 
 
-def compose_prefix(project: str, manifest: str):
+def compose_prefix(project: str, manifest: str, extra_files=()):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", project):
         raise ValueError("Project must contain 1-63 lowercase letters, digits, underscores or hyphens and begin with a letter or digit")
     path = Path(manifest).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("Compose manifest must be a regular file")
-    return ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
+    base = ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
+    for extra in extra_files:
+        base += ["--file", str(extra)]
+    return base
 
 
 def compose_command(project: str, manifest: str, action: str, wait_timeout: int = 120, tail: int = 100, follow: bool = False,
                     extra_files=()):
-    base = compose_prefix(project, manifest)
-    for extra in extra_files:
-        base += ["--file", str(extra)]
+    return compose_action(compose_prefix(project, manifest, extra_files), action, wait_timeout, tail, follow)
+
+
+def compose_action(base, action, wait_timeout=120, tail=100, follow=False):
     if not 1 <= wait_timeout <= 3600:
         raise ValueError("Wait timeout must be 1-3600 seconds")
     if not 0 <= tail <= 10000:
@@ -32,6 +36,7 @@ def compose_command(project: str, manifest: str, action: str, wait_timeout: int 
         "deploy": ["up", "--detach", "--build", "--wait", "--wait-timeout", str(wait_timeout)],
         "status": ["ps", "--all"],
         "logs": ["logs", "--tail", str(tail)] + (["--follow"] if follow else []),
+        "start": ["start"],
         "stop": ["stop"],
         "remove": ["down"],  # Never implicitly remove named volumes or images.
     }
@@ -81,10 +86,12 @@ def prepare_deploy(project: str, manifest: str, harden: bool = True, snapshot: b
 def add_host_parser(subparsers):
     parser = subparsers.add_parser("host", help="Deploy trusted Docker Compose services on the local Docker host")
     sub = parser.add_subparsers(dest="host_action", required=True)
-    for action in ("validate", "deploy", "status", "logs", "stop", "remove"):
+    for action in ("validate", "deploy", "status", "logs", "start", "stop", "remove"):
         p = sub.add_parser(action)
         p.add_argument("--project", required=True, help="Unique Compose project name")
-        p.add_argument("--file", required=True, help="Path to trusted Compose manifest")
+        if action != "start":
+            p.add_argument("--file", required=action in ("validate", "deploy"),
+                           help="Path to trusted Compose manifest. Omit for a restored project.")
         if action == "deploy":
             p.add_argument("--wait-timeout", type=int, default=120)
             p.add_argument("--no-snapshot", action="store_true", help="Skip the pre-deploy database backup")
@@ -140,6 +147,9 @@ def run_host(args):
     try:
         if args.host_action == "remove" and not args.yes:
             raise ValueError("Removal requires --yes; named volumes are retained")
+        if getattr(args, "file", None) is None:
+            from .releases import run_release
+            return run_release(args)
         options = dict(wait_timeout=getattr(args, "wait_timeout", 120), tail=getattr(args, "tail", 100), follow=getattr(args, "follow", False))
         if args.host_action == "deploy":
             subprocess.run(compose_command(args.project, args.file, "validate"), check=True)
