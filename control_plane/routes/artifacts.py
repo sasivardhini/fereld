@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import FileResponse
+from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 from typing import Dict, Any
 from ..database import Database
@@ -65,31 +66,41 @@ async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read
 async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key)):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    data = await request.body()
-
-    # Check deduplication
-    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
-    if existing and os.path.exists(blob_path):
-        return {
-            "status": "EXISTS",
-            "sha256": sha_clean,
-            "deduplicated": True,
-            "size_bytes": existing["size_bytes"]
-        }
-    actual_sha = hashlib.sha256(data).hexdigest()
-    if actual_sha != sha_clean:
-        raise HTTPException(status_code=400, detail=f"SHA256 checksum mismatch: expected {sha_clean}, got {actual_sha}")
-
-    with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
-        staged = Path(f.name)
-        try:
-            f.write(data)
+    limit = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+    digest = hashlib.sha256()
+    size_bytes = 0
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
+            staged = Path(f.name)
+            async for chunk in request.stream():
+                size_bytes += len(chunk)
+                if size_bytes > limit:
+                    raise HTTPException(status_code=413, detail="Request payload too large")
+                digest.update(chunk)
+                f.write(chunk)
             f.flush()
-            os.replace(staged, blob_path)
-        finally:
+            os.fsync(f.fileno())
+
+        actual_sha = digest.hexdigest()
+        if actual_sha != sha_clean:
+            raise HTTPException(status_code=400, detail="SHA256 checksum mismatch")
+
+        existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
+        if existing and os.path.isfile(blob_path):
+            return {
+                "status": "EXISTS",
+                "sha256": sha_clean,
+                "deduplicated": True,
+                "size_bytes": existing["size_bytes"],
+            }
+        os.replace(staged, blob_path)
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="Upload interrupted") from None
+    finally:
+        if staged is not None:
             staged.unlink(missing_ok=True)
 
-    size_bytes = len(data)
     Database.save_artifact_blob(sha_clean, size_bytes, blob_path, auth["org_id"])
     return {
         "status": "UPLOADED",

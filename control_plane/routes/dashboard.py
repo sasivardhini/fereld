@@ -175,7 +175,7 @@ async def dashboard_ui():
                 <h3 class="font-semibold text-stone-900 text-sm flex items-center gap-2">
                     <span>Connect a trusted worker</span>
                 </h3>
-                <p class="text-xs text-stone-600 mt-1">Create a single-use invitation on the control plane, then follow the <a class="underline" href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">worker enrollment guide</a>.</p>
+                <p class="text-xs text-stone-600 mt-1">Create a single-use invitation on Machine A, then enroll and verify Machine B. Both machines need Docker and uv, and B needs verified SSH access to A. The invitation expires after five minutes; share it privately. <a class="underline" href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Full enrollment guide</a>.</p>
             </div>
             <div class="bg-stone-50 border border-stone-200 rounded-lg px-4 py-2 text-xs font-mono text-stone-900 flex items-center gap-3">
                 <code>fereld worker invite</code>
@@ -183,6 +183,21 @@ async def dashboard_ui():
             </div>
         </div>
 
+        <details class="border border-stone-200 rounded-lg p-4 bg-white">
+            <summary class="font-medium cursor-pointer">Enroll and verify a second machine</summary>
+            <ol class="list-decimal ml-5 mt-3 space-y-3 text-sm">
+                <li>On Machine A, create the invitation with <code>fereld worker invite</code>.</li>
+                <li>On Machine B, replace the SSH destination with your verified Machine A account:
+                    <pre class="overflow-x-auto p-2 bg-stone-50 mt-1">fereld worker join --ssh user@machine-a --region remote</pre>
+                    Paste the invitation only at the terminal prompt.
+                </li>
+                <li>On Machine A, verify execution:
+                    <pre class="overflow-x-auto p-2 bg-stone-50 mt-1">fereld worker verify --region remote</pre>
+                    Expect 144. A registered worker alone does not prove container execution.
+                </li>
+            </ol>
+            <p class="mt-3 text-xs text-stone-600">Use a distinct region for the worker under test. Only enroll hardware you trust with workload code and data.</p>
+        </details>
         <!-- Metrics Overview -->
         <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
             <div class="bg-white border border-stone-200 rounded-xl p-4">

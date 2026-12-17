@@ -43,6 +43,8 @@ Manual wallet credits are root-admin only. Usage debits with a task ID are idemp
 
 Only real joined workers provide capacity. Setting a cloud provider name alone does not enable provisioning.
 
+Artifact blob uploads are streamed to a temporary file and verified before publication. The existing FERELD_MAX_REQUEST_BYTES limit (32 MiB by default) also applies to uploads without Content-Length. Increase the limit deliberately if needed; this is not resumable or multipart model storage.
+
 ## Release gates
 
 Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.
