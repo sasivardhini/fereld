@@ -9,14 +9,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
-COPY control_plane/requirements.txt /app/control_plane/requirements.txt
+COPY pyproject.toml LICENSE /app/
 COPY sdk /app/sdk
-RUN pip install --no-cache-dir -r /app/control_plane/requirements.txt && \
-    pip install --no-cache-dir -e /app/sdk
-
-# Copy application code
+COPY agent /app/agent
 COPY control_plane /app/control_plane
+RUN pip install --no-cache-dir .
 
 ENV FERELD_PORT=8080
 ENV FERELD_HOST=0.0.0.0
@@ -27,5 +24,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/health/ready || exit 1
 
-CMD ["python", "-m", "uvicorn", "control_plane.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["python", "-m", "uvicorn", "fereld_server.main:app", "--host", "0.0.0.0", "--port", "8080"]
 

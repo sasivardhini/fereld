@@ -6,7 +6,7 @@ No `fereld.yaml` is needed: functions run on whatever workers are joined to the 
 
 ## Prerequisites
 
-- A Fereld control plane and at least one worker (`./fereld_up.sh` from the repository root). Join more machines with `fereld worker join --server <url> --token <cluster-token>`.
+- A Fereld control plane and at least one worker (`./fereld_up.sh` from the repository root). Join more machines with `fereld worker join --ssh user@control-plane`.
 - The `python:3.10-slim` image (pulled automatically on first use).
 
 ## Resource requirements

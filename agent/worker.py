@@ -642,9 +642,6 @@ class FereldWorker:
         while True:
             try:
                 async with self._connect_control_plane() as ws:
-                    print("\033[32mConnected to Control Plane!\033[0m Registered as available worker.")
-                    retry_delay = 2
-
                     # 1. Send Handshake
                     handshake = {
                         "type": "REGISTER",
@@ -666,7 +663,12 @@ class FereldWorker:
                         async for msg_raw in ws:
                             msg = json.loads(msg_raw)
                             msg_type = msg.get("type")
-                            if msg_type == "RUN_TASK":
+                            if msg_type == "REGISTERED":
+                                if msg.get("worker_id") != self.worker_id:
+                                    raise SystemExit("The control plane confirmed a different worker identity")
+                                print(f"Registered as available worker. ID: {self.worker_id}", flush=True)
+                                retry_delay = 2
+                            elif msg_type == "RUN_TASK":
                                 asyncio.create_task(self._execute_task(ws, msg))
                             elif msg_type == "CANCEL_TASK":
                                 tid = msg.get("task_id")
@@ -777,6 +779,8 @@ class FereldWorker:
                         heartbeat_task.cancel()
 
             except websockets.exceptions.InvalidStatus as e:
+                if e.response.status_code in (401, 403):
+                    raise SystemExit("Worker authentication rejected. Check enrollment or revocation.") from None
                 print(
                     f"\033[31mControl Plane rejected worker handshake ({e}). "
                     f"Verify --token / FERELD_CLUSTER_TOKEN matches the control plane's cluster token.\033[0m"
@@ -784,6 +788,8 @@ class FereldWorker:
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 1.5, 30)
             except (websockets.exceptions.ConnectionClosed, ConnectionRefusedError) as e:
+                if isinstance(e, websockets.exceptions.ConnectionClosed) and e.rcvd and e.rcvd.code in (4001, 4003):
+                    raise SystemExit("Worker access denied or revoked. Contact the operator.") from None
                 print(
                     f"\033[33mDisconnected from Control Plane at {self.server_url} ({e}). "
                     f"Verify the server URL is reachable and FERELD_CLUSTER_TOKEN matches. Retrying in {retry_delay}s...\033[0m"
@@ -1075,9 +1081,9 @@ fn(*args, **kwargs)
             shutil.copytree(cp_src, os.path.join(workdir, "cloudpickle"), dirs_exist_ok=True)
 
             # Inject fereld SDK into container
-            sdk_src = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "sdk", "fereld"))
-            if os.path.exists(sdk_src):
-                shutil.copytree(sdk_src, os.path.join(workdir, "fereld"), dirs_exist_ok=True)
+            from importlib.util import find_spec
+            sdk_src = Path(find_spec("fereld").origin).parent
+            shutil.copytree(sdk_src, os.path.join(workdir, "fereld"), dirs_exist_ok=True)
         else:
             ctx["workdir"] = workdir
             ctx["container"] = container

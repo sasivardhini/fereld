@@ -51,13 +51,13 @@ if [ "$MODE" = "uninstall" ]; then
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "Error: python3 (>=3.9) is required." >&2
+    echo "Error: python3 (>=3.10) is required." >&2
     exit 1
 fi
 
-PY_OK="$(python3 -c 'import sys; print(int(sys.version_info >= (3, 9)))')"
+PY_OK="$(python3 -c 'import sys; print(int(sys.version_info >= (3, 10)))')"
 if [ "$PY_OK" != "1" ]; then
-    echo "Error: Python 3.9+ is required (found $(python3 --version))." >&2
+    echo "Error: Python 3.10+ is required (found $(python3 --version))." >&2
     exit 1
 fi
 
@@ -76,8 +76,7 @@ if [ ! -d "$DIR/.venv" ]; then
     python3 -m venv "$DIR/.venv"
 fi
 "$DIR/.venv/bin/pip" install --upgrade pip
-"$DIR/.venv/bin/pip" install -r "$DIR/control_plane/requirements.txt" -r "$DIR/agent/requirements.txt"
-"$DIR/.venv/bin/pip" install -e "$DIR/sdk"
+"$DIR/.venv/bin/pip" install -e "$DIR"
 
 echo ""
 echo "Running environment diagnostics..."

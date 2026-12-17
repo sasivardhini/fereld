@@ -1,7 +1,48 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fereld"
+version = "1.8.0"
+description = "Python SDK and CLI for Fereld, a self-hosted platform for running Python functions and apps on your own machines"
+readme = "sdk/README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+authors = [
+    {name = "Fereld contributors"}
+]
+keywords = ["self-hosted", "serverless", "gpu", "python", "distributed-computing"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Distributed Computing",
+]
+dynamic = ["dependencies"]
+
+[project.optional-dependencies]
+compose = ["pyyaml>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/sasivardhini/fereld"
+Issues = "https://github.com/sasivardhini/fereld/issues"
+
+[project.scripts]
+fereld = "fereld.cli:main"
+fereld-mcp = "fereld.mcp_server:main"
+
+[tool.setuptools]
+packages = ["fereld", "fereld_server", "fereld_server.routes", "fereld_agent"]
+package-dir = {fereld = "sdk/fereld", fereld_server = "control_plane", fereld_agent = "agent"}
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["control_plane/requirements.txt", "agent/requirements.txt"]}
+
 [tool.ruff]
 target-version = "py310"
 line-length = 120
-exclude = [".venv", "sdk/dist", "logs"]
+exclude = [".venv", "dist", "logs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]

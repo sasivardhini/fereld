@@ -249,17 +249,12 @@ class WorkerIdentityManager:
                 """
                 INSERT INTO worker_identities (worker_id, org_id, credential_hash, cert_fingerprint, status, enrolled_at, revoked_at, issuer_key_id)
                 VALUES (?, ?, ?, ?, 'ACTIVE', ?, NULL, ?)
-                ON CONFLICT (worker_id) DO UPDATE SET
-                    org_id = EXCLUDED.org_id,
-                    credential_hash = EXCLUDED.credential_hash,
-                    cert_fingerprint = EXCLUDED.cert_fingerprint,
-                    status = 'ACTIVE',
-                    enrolled_at = EXCLUDED.enrolled_at,
-                    revoked_at = NULL,
-                    issuer_key_id = EXCLUDED.issuer_key_id
+                ON CONFLICT (worker_id) DO NOTHING
                 """,
                 (worker_id, org_id, cred_hash, cert_fingerprint, now, row["created_by"]),
             )
+            if cur.rowcount == 0:
+                return None
             return {"worker_id": worker_id, "org_id": org_id, "worker_credential": worker_cred, "enrolled_at": now}
 
     @staticmethod

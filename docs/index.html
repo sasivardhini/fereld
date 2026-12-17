@@ -97,13 +97,11 @@
   <p class="lead">Fereld is an open-source, self-hosted control plane for deploying applications, managed databases, distributed Python tasks, and AI inference across hardware you own.</p>
 
   <h2>Quickstart</h2>
-  <p>Requires Python 3.9+ and Docker.</p>
-<pre>git clone https://github.com/sasivardhini/fereld.git
-cd fereld
-./install.sh
-./fereld_up.sh</pre>
+  <p>On Linux or macOS, install uv and start Docker.</p>
+<pre>uvx fereld@1.8.0 setup
+uvx fereld@1.8.0 worker verify</pre>
 
-  <p>Run a function on a connected worker:</p>
+  <p>With the Python SDK installed, run a function on a connected worker.</p>
 <pre>import fereld
 
 app = fereld.App("hello")
@@ -115,7 +113,7 @@ def square(x: int) -&gt; int:
 if __name__ == "__main__":
     print(square.remote(12))  # 144</pre>
 
-  <p>Join a second machine on your LAN with <code>fereld worker join --server http://&lt;host&gt;:8080 --token &lt;token&gt;</code>, and stop the local stack with <code>./fereld_down.sh</code>.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.8.0 stop</code>.</p>
 
   <h2>Core capabilities</h2>
   <div class="grid">

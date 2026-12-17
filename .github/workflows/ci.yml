@@ -37,10 +37,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage temporalio==1.35.0
-          pip install -e sdk
+          pip install -e .
       - name: Run Ruff lint on core modules
         run: |
-          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
+          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/cluster.py sdk/fereld/onboarding.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
       - name: Prepare local Docker integration images
         run: |
           docker pull python:3.10-slim
@@ -60,23 +60,25 @@ jobs:
 
       - name: Build fereld Package
         run: |
-          python -m build sdk/
+          python -m build .
 
       - name: Check Package Metadata & Packaged CLI Smoke Test
         run: |
-          twine check sdk/dist/*
-          pip install --force-reinstall sdk/dist/*.whl
+          twine check dist/*
+          pip install --force-reinstall dist/*.whl
           python -c 'import control_plane, fereld, importlib.metadata as m; assert control_plane.__version__ == fereld.__version__ == m.version("fereld")'
           cd "$RUNNER_TEMP"
           fereld --help
-          python -I -c 'from fereld import recovery, dbrecovery, handover'
+          python -I -c 'from fereld import recovery, dbrecovery, handover, cluster; import fereld_server.main, fereld_agent.worker'
+          fereld setup --help
+          fereld worker join --help
           for action in backup restore rehearse runbook; do fereld host "$action" --help; done
 
       - name: Upload Distribution Artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fereld-dist-${{ matrix.python-version }}
-          path: sdk/dist/
+          path: dist/
 
       - name: Run Trivy filesystem vulnerability & secret scan
         run: |
@@ -102,7 +104,7 @@ jobs:
       - name: Sign dist artifacts with Cosign keyless OIDC
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          for f in sdk/dist/*; do
+          for f in dist/*; do
             cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
           done
 
@@ -181,7 +183,7 @@ jobs:
       - name: Install runtime dependencies
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
-          python -m pip install -e sdk/
+          python -m pip install -e .
       - name: Verify SDK to control plane to Docker worker
         run: bash scripts/ci_runtime_smoke.sh
 
@@ -232,7 +234,7 @@ jobs:
       - name: Install SDK and control-plane deps
         run: |
           python -m pip install -r control_plane/requirements.txt
-          python -m pip install -e sdk/
+          python -m pip install -e .
       - name: Pull base image & run live Docker hosting deploy/rollback test
         env:
           FERELD_REQUIRE_LIVE_DOCKER: "1"
@@ -272,7 +274,7 @@ jobs:
       - name: Install runtime dependencies
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
-          python -m pip install -e sdk/
+          python -m pip install -e .
       - name: Verify real isolated sandbox via SDK
         env:
           FERELD_TEST_GVISOR: "1"
@@ -339,7 +341,7 @@ jobs:
       - name: Install runtime dependencies
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
-          python -m pip install -e sdk/
+          python -m pip install -e .
       - name: Exercise real PostgreSQL storage
         env:
           FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test

@@ -13,7 +13,7 @@ source .venv/bin/activate
 ./fereld_down.sh     # stop them
 ```
 
-You need Python 3.9 or newer and a running Docker daemon.
+You need Python 3.10 or newer and a running Docker daemon.
 
 ## Tests
 

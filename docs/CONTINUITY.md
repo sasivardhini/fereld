@@ -24,7 +24,7 @@ Python package (SDK and CLI, `fereld` and `fereld-mcp` commands):
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install build
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) .venv/bin/python -m build sdk/ --outdir dist/
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) .venv/bin/python -m build . --outdir dist/
 sha256sum dist/*        # shasum -a 256 on macOS
 ```
 
@@ -35,7 +35,7 @@ Control plane and worker from source (what `./install.sh` does):
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r control_plane/requirements.txt -r agent/requirements.txt
-.venv/bin/pip install -e sdk
+.venv/bin/pip install -e .
 ./fereld_up.sh
 ```
 
@@ -56,7 +56,7 @@ TypeScript SDK and dashboard: `npm ci && npm run build` in `sdk-ts/` and `dashbo
 
 Releases are made by pushing a tag. The [release workflow](../.github/workflows/release.yml) then:
 
-1. checks that the tag matches `version` in `sdk/pyproject.toml`,
+1. checks that the tag matches `version` in `pyproject.toml`,
 2. builds the sdist and wheel with `python -m build`,
 3. generates a CycloneDX SBOM of the source tree,
 4. attests build provenance for `dist/*` with GitHub artifact attestations (Sigstore),
@@ -65,7 +65,7 @@ Releases are made by pushing a tag. The [release workflow](../.github/workflows/
 Steps for the maintainer:
 
 ```bash
-# 1. bump version in sdk/pyproject.toml, move "Unreleased" in CHANGELOG.md under the new version
+# 1. bump version in pyproject.toml, move "Unreleased" in CHANGELOG.md under the new version
 # 2. merge to main and wait for CI to pass
 git tag -a v1.8.0 -m "Fereld 1.8.0"
 git push origin v1.8.0
