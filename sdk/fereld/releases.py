@@ -96,14 +96,18 @@ def _release_checkout(directory, repo, ref, manifest):
     return {"id": release_id, "commit": sha, "manifest": manifest}
 
 
-def _apply(directory, project, release, timeout):
+def release_manifest(directory, release):
     if not re.fullmatch(r"[0-9a-f]{32}", release["id"]):
         raise ValueError("Invalid stored release ID")
     checkout = directory / "releases" / release["id"]
     actual = _output(["git", "-C", str(checkout), "rev-parse", "HEAD"])
     if actual != release["commit"] or _output(["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=all"]):
         raise ValueError("Stored release checkout was modified; refusing deployment")
-    path = _manifest(checkout, release["manifest"])
+    return _manifest(checkout, release["manifest"])
+
+
+def _apply(directory, project, release, timeout):
+    path = release_manifest(directory, release)
     subprocess.run(compose_command(project, str(path), "validate"), check=True)
     cmd = compose_command(project, str(path), "deploy", wait_timeout=timeout)
     # This project is owned by the release manager. Remove old service
@@ -136,6 +140,10 @@ def run_release(args):
             if args.host_action == "history":
                 print(json.dumps(state, indent=2))
                 return 0
+            if args.host_action in ("backup", "restore"):
+                from .recovery import run_recovery
+                print(json.dumps(run_recovery(args, directory, state), indent=2))
+                return 0
             # A previous process may have died after modifying Docker but
             # before recording success. History preserves that uncertainty.
             for operation in state["operations"]:
@@ -152,6 +160,6 @@ def run_release(args):
             _operation(directory, state, args.project, release, args.wait_timeout, args.host_action)
             print(json.dumps(release))
         return 0
-    except (OSError, ValueError, ImportError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         print(f"Fereld release failed: {exc}. Inspect history and actual Compose state before retrying.", file=sys.stderr)
         return 1

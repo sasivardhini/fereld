@@ -68,6 +68,20 @@ def print_diagnostics(api_url: str, *, as_json: bool = False) -> None:
         print(f"Control Plane:  {'healthy' if diag['control_plane_healthy'] else 'offline'}")
 
 
+def print_recovery_diagnostics(project: str | None, database: str | None) -> int:
+    from .recovery import recovery_preflight
+
+    if not project or not database:
+        print("Recovery readiness requires --host-project and --database together", file=sys.stderr)
+        return 1
+    try:
+        print(json.dumps(recovery_preflight(project, database), indent=2))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Recovery readiness check failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Fereld environment diagnostics")
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
