@@ -1,14 +1,26 @@
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from control_plane.database import Database
+from control_plane import config
+from control_plane.database import Database, init_db
 from control_plane.routes import dashboard, tasks
 from control_plane.state import TaskRecord, WebEndpointRecord, state
 
 
 class StatusDataMinimizationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = patch.object(config, "DB_PATH", Path(directory.name) / "status.db")
+        path.start()
+        self.addCleanup(path.stop)
+        url = patch.object(config, "DATABASE_URL", "")
+        url.start()
+        self.addCleanup(url.stop)
+        init_db()
         self.auth = {"org_id": "summary-test", "role": "read_only"}
         self.task = TaskRecord(
             task_id="task-summary", org_id="summary-test", app_name="app", function_name="fn",
