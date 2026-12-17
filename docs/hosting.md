@@ -11,9 +11,9 @@ fereld host stop --project demo --file examples/hosting/compose.yaml
 fereld host remove --project demo --file examples/hosting/compose.yaml --yes
 ```
 
-The deployment validates the manifest then starts/builds services and waits for healthy/running containers. Define healthchecks for meaningful readiness. A failed deployment can leave partial changes; there is no automatic rollback; versioned releases support an explicit source/configuration rollback as described below. Keep the manifest and environment files available for lifecycle commands. Removal retains named volumes by default. Docker contexts and project names determine which containers are affected.
+The deployment validates the manifest then starts/builds services and waits for healthy/running containers. Define healthchecks for meaningful readiness. A failed deployment can leave partial changes; there is no automatic rollback; versioned releases support an explicit source/configuration rollback as described below. Before it changes anything, deploy backs up every running database service (see "Per-database backups and restore drills") and adds `restart: unless-stopped` and `host.docker.internal:host-gateway` to services that do not set them; pass `--no-snapshot` or `--no-harden` to skip either. Keep the manifest and environment files available for lifecycle commands. Removal retains named volumes by default. Docker contexts and project names determine which containers are affected.
 
-You can host persistent HTTP services, database containers, or multi-service stacks defined by your Compose file. Docker privileges are equivalent to administrative host access; never execute untrusted manifests or expose these operations through a public control-plane API. The command does not implement tenant isolation, a deployment database, GitHub webhooks, automatic public domains, database provisioning UI or multi-host scheduling. Use a separately configured reverse proxy and backup strategy.
+You can host persistent HTTP services, database containers, or multi-service stacks defined by your Compose file. Docker privileges are equivalent to administrative host access; never execute untrusted manifests or expose these operations through a public control-plane API. The command does not implement tenant isolation, a deployment database, GitHub webhooks, automatic public domains, database provisioning UI or multi-host scheduling. Use a separately configured reverse proxy. Database backups are covered below; copy them off the host.
 
 For CI/CD, run the deploy command from a trusted release pipeline with access to the Docker host and a reviewed, checked-out commit. Do not execute arbitrary pull-request code on privileged deployment runners. Restrict production credentials, serialize deployments and test rollbacks independently.
 
@@ -34,6 +34,23 @@ Use a dedicated Compose project name: release upgrades and rollbacks remove orph
 Rollback reapplies the previous tracked source and Compose configuration; it is not a data restore, immutable image rollback or zero-downtime guarantee. Pin image digests and build dependencies for reproducibility. Keep persistent application data outside release checkouts; tracked bind mounts should be read-only. Do not commit secrets. External environment values, ignored files, mutable images and database migrations are not versioned or reversed. Submodules and Git LFS content are not automatically provisioned. Retained checkouts consume disk and must be managed with care because running containers may mount them.
 
 For GitHub Actions, a trusted release pipeline can check out the approved commit and call git-deploy on the deployment host. This is a CLI integration, not a GitHub App or webhook receiver. Do not expose the Docker socket to untrusted jobs.
+
+## Per-database backups and restore drills (any Compose project)
+
+Use these for any hosted project, including ones that do not meet the strict whole-application profile in the next section.
+
+```bash
+fereld host db-backup  --project demo --file compose.yaml            # every Postgres/MySQL/MariaDB/MongoDB service
+fereld host db-backup  --project demo --file compose.yaml --volumes  # also archive other named volumes
+fereld host db-backups --project demo
+fereld host drill   --project demo --file compose.yaml            # back up, restore in isolation, verify, sign
+fereld host db-restore --project demo --file compose.yaml --backup ID               # isolated restore + checks
+fereld host db-restore --project demo --file compose.yaml --backup ID --target live --yes
+```
+
+A backup is a logical dump taken inside the database container with the container's own credentials, plus exact per-table row counts and a SHA-256 of the file. A drill starts a new container from the same image with no network, restores the dump, compares row counts table by table and writes a report with backup time, restore time and every check, signed with an HMAC key stored in the host state directory. A live restore first takes a safety backup, then replaces the running database contents (`pg_restore --clean`, `mongorestore --drop`, or the MySQL dump's own `DROP TABLE` statements).
+
+Limits: backups stay on the deployment host under `~/.local/state/fereld/hosting/` until you copy them elsewhere. Row counts are read just before the dump, so a database under write load can differ slightly; quiesce writes for an exact drill. Redis and other engines are not dumped; use `--volumes` for their data directories while they are stopped. The drill signature proves the report was not edited on this host; it is not third-party attestation.
 
 ## Application backup and verified restore
 

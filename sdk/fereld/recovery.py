@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import time
 
-from .hosting import compose_action, compose_prefix
+from .hosting import compose_action, compose_prefix, hardening_override
 from .releases import _locked, _manifest, _project_dir, _read, _save, release_manifest
 
 _METADATA = "backup.json"
@@ -141,6 +141,20 @@ def _backup_plan(project, database, directory, state):
     base = compose_prefix(project, str(manifest))
     config = json.loads(_output(base + ["config", "--format", "json"]))
     image, volumes = _plan(config, project, database)
+    database_container = _output(base + ["ps", "--status", "running", "--quiet", database])
+    if len(database_container.splitlines()) != 1:
+        raise ValueError(f"Expected one running container for {database}")
+    config_files = _output(["docker", "inspect", "--format",
+                            '{{index .Config.Labels "com.docker.compose.project.config_files"}}', database_container])
+    hardening = directory / "compose.fereld-override.yaml"
+    hardened = config_files == f"{manifest},{hardening}"
+    if hardened:
+        if json.loads(hardening.read_text()) != hardening_override(config):
+            raise ValueError("Running Compose override differs from Fereld's deployment settings")
+        base = compose_prefix(project, str(manifest), (hardening,))
+        config = json.loads(_output(base + ["config", "--format", "json"]))
+    elif config_files != str(manifest):
+        raise ValueError("Running Compose files differ from the recorded release")
     _check_running(base, config)
     for key, volume in config["volumes"].items():
         labels = json.loads(_output(["docker", "volume", "inspect", "--format", "{{json .Labels}}", volume["name"]]))
@@ -150,13 +164,13 @@ def _backup_plan(project, database, directory, state):
                                 'exec psql -XAt --host=127.0.0.1 --username="$user" --dbname="$db" -c "SHOW server_encoding"'])
     if encoding != "UTF8":
         raise ValueError("The application PostgreSQL database must use UTF8 encoding")
-    return release, base, config, image, volumes
+    return release, base, config, image, volumes, hardened
 
 
 def recovery_preflight(project, database):
     directory = _project_dir(project)
     with _locked(directory):
-        release, _, _, _, volumes = _backup_plan(project, database, directory, _read(directory))
+        release, _, _, _, volumes, _ = _backup_plan(project, database, directory, _read(directory))
     return {"project": project, "release": release["id"], "database": database, "volumes": volumes,
             "database_encoding": "UTF8", "ready": True}
 
@@ -164,7 +178,7 @@ def recovery_preflight(project, database):
 def _backup(args, directory, state, destination):
     if not args.allow_downtime:
         raise ValueError("Backup requires --allow-downtime to quiesce application writers")
-    release, base, config, image, volumes = _backup_plan(args.project, args.database, directory, state)
+    release, base, config, image, volumes, hardened = _backup_plan(args.project, args.database, directory, state)
     checkout = directory / "releases" / release["id"]
 
     destination.mkdir(mode=0o700)
@@ -196,7 +210,7 @@ def _backup(args, directory, state, destination):
             os.fsync(stream.fileno())
         artifacts[path.name] = _digest(path)
     metadata = {"project": args.project, "release": release, "database": args.database,
-                "captured_at": captured_at, "volumes": volumes, "sha256": artifacts,
+                "captured_at": captured_at, "volumes": volumes, "sha256": artifacts, "hardened": hardened,
                 "images": {name: service["image"] for name, service in config["services"].items()}}
     with (destination / ".backup.json").open("x") as stream:
         json.dump(metadata, stream, indent=2)
@@ -227,8 +241,7 @@ def _assert_unused_project(project, config):
 def _restored_compose(project, directory, recovery):
     root = directory / recovery["directory"]
     manifest = _manifest(root / "source", recovery["release"]["manifest"])
-    override = _manifest(root, "restore.yaml")
-    return compose_prefix(project, str(manifest)) + ["--file", str(override)]
+    return compose_prefix(project, str(manifest), (_manifest(root, name) for name in recovery["overrides"]))
 
 
 def _restore(args, directory, state, destination):
@@ -284,6 +297,10 @@ def _restore(args, directory, state, destination):
             raise ValueError("Verification requires a service other than PostgreSQL")
         # Apply only the changes needed for the drill. Let Compose resolve the
         # original configuration from source instead of re-interpolating it.
+        overrides = []
+        if metadata.get("hardened"):
+            (root / "hardening.yaml").write_text(json.dumps(hardening_override(config)))
+            overrides.append("hardening.yaml")
         override = root / "restore.yaml"
         lines = ["services:"]
         for name, service in config["services"].items():
@@ -294,8 +311,9 @@ def _restore(args, directory, state, destination):
                     mount.setdefault("volume", {})["nocopy"] = True
                 lines.append("    volumes: " + json.dumps(mounts).replace("$", "$$"))
         override.write_text("\n".join(lines) + "\n")
+        overrides.append(override.name)
         recovery = {"directory": root.name, "release": release, "captured_at": metadata["captured_at"],
-                    "verification_service": args.verify_service, "status": "running"}
+                    "verification_service": args.verify_service, "status": "running", "overrides": overrides}
         base = _restored_compose(args.project, directory, recovery)
         _run(base + ["config", "--quiet"])
         state["recovery"] = recovery

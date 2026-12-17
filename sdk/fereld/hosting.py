@@ -9,17 +9,21 @@ import subprocess
 import sys
 
 
-def compose_prefix(project: str, manifest: str):
+def compose_prefix(project: str, manifest: str, extra_files=()):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", project):
         raise ValueError("Project must contain 1-63 lowercase letters, digits, underscores or hyphens and begin with a letter or digit")
     path = Path(manifest).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("Compose manifest must be a regular file")
-    return ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
+    base = ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
+    for extra in extra_files:
+        base += ["--file", str(extra)]
+    return base
 
 
-def compose_command(project: str, manifest: str, action: str, wait_timeout: int = 120, tail: int = 100, follow: bool = False):
-    return compose_action(compose_prefix(project, manifest), action, wait_timeout, tail, follow)
+def compose_command(project: str, manifest: str, action: str, wait_timeout: int = 120, tail: int = 100, follow: bool = False,
+                    extra_files=()):
+    return compose_action(compose_prefix(project, manifest, extra_files), action, wait_timeout, tail, follow)
 
 
 def compose_action(base, action, wait_timeout=120, tail=100, follow=False):
@@ -41,6 +45,44 @@ def compose_action(base, action, wait_timeout=120, tail=100, follow=False):
     return base + actions[action]
 
 
+def hardening_override(config: dict) -> dict:
+    """Compose override that keeps hosted services up across reboots and lets
+    them reach host services (for example Ollama) at host.docker.internal.
+
+    Only fills gaps: an explicit restart policy or host entry is never changed.
+    """
+    services = {}
+    for name, svc in (config.get("services") or {}).items():
+        patch = {}
+        if not svc.get("restart") and not (svc.get("deploy") or {}).get("restart_policy"):
+            patch["restart"] = "unless-stopped"
+        hosts = svc.get("extra_hosts") or []
+        hosts = list(hosts.keys()) if isinstance(hosts, dict) else [str(h).split(":")[0].split("=")[0] for h in hosts]
+        if not svc.get("network_mode") and "host.docker.internal" not in hosts:
+            patch["extra_hosts"] = ["host.docker.internal:host-gateway"]
+        if patch:
+            services[name] = patch
+    return {"services": services} if services else {}
+
+
+def prepare_deploy(project: str, manifest: str, harden: bool = True, snapshot: bool = True):
+    """Write the hardening override and back up running databases. Returns extra Compose files."""
+    import json
+    from . import dbrecovery as recovery
+    extra = []
+    if harden:
+        override = hardening_override(recovery.compose_config(project, manifest))
+        if override:
+            from .releases import _project_dir
+            path = _project_dir(project) / "compose.fereld-override.yaml"
+            path.write_text(json.dumps(override, indent=2))  # JSON is valid YAML.
+            extra.append(path)
+    if snapshot:
+        for meta in recovery.pre_deploy_snapshot(project, manifest):
+            print(f"Pre-deploy backup of {meta['service']}: {meta['id']}", file=sys.stderr)
+    return extra
+
+
 def add_host_parser(subparsers):
     parser = subparsers.add_parser("host", help="Deploy trusted Docker Compose services on the local Docker host")
     sub = parser.add_subparsers(dest="host_action", required=True)
@@ -52,6 +94,8 @@ def add_host_parser(subparsers):
                            help="Path to trusted Compose manifest. Omit for a restored project.")
         if action == "deploy":
             p.add_argument("--wait-timeout", type=int, default=120)
+            p.add_argument("--no-snapshot", action="store_true", help="Skip the pre-deploy database backup")
+            p.add_argument("--no-harden", action="store_true", help="Do not add restart policies or host.docker.internal")
         if action == "logs":
             p.add_argument("--tail", type=int, default=100)
             p.add_argument("--follow", action="store_true")
@@ -77,6 +121,16 @@ def add_host_parser(subparsers):
             p.add_argument("--verify-argv", required=True, help="JSON array for a read-only command that checks data, files and inference")
         if action in ("git-deploy", "rollback", "restore"):
             p.add_argument("--wait-timeout", type=int, default=120)
+        if action in ("git-deploy", "rollback"):
+            p.add_argument("--no-snapshot", action="store_true", help="Skip the pre-deploy database backup")
+            p.add_argument("--no-harden", action="store_true", help="Do not add restart policies or host.docker.internal")
+    from .dbrecovery import add_db_recovery_actions
+    add_db_recovery_actions(sub)
+    try:
+        from .handover import add_handover_actions
+        add_handover_actions(sub)
+    except ImportError:
+        pass
     return parser
 
 
@@ -84,6 +138,12 @@ def run_host(args):
     if args.host_action in ("git-deploy", "rollback", "history", "backup", "restore"):
         from .releases import run_release
         return run_release(args)
+    from .dbrecovery import DB_RECOVERY_ACTIONS, run_db_recovery
+    if args.host_action in DB_RECOVERY_ACTIONS:
+        return run_db_recovery(args)
+    if args.host_action in ("preflight", "verify", "runbook"):
+        from .handover import run_handover
+        return run_handover(args)
     try:
         if args.host_action == "remove" and not args.yes:
             raise ValueError("Removal requires --yes; named volumes are retained")
@@ -91,11 +151,12 @@ def run_host(args):
             from .releases import run_release
             return run_release(args)
         options = dict(wait_timeout=getattr(args, "wait_timeout", 120), tail=getattr(args, "tail", 100), follow=getattr(args, "follow", False))
-        cmd = compose_command(args.project, args.file, args.host_action, **options)
         if args.host_action == "deploy":
             subprocess.run(compose_command(args.project, args.file, "validate"), check=True)
+            options["extra_files"] = prepare_deploy(args.project, args.file, not args.no_harden, not args.no_snapshot)
+        cmd = compose_command(args.project, args.file, args.host_action, **options)
         subprocess.run(cmd, check=True)
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"Fereld hosting failed: {exc}", file=sys.stderr)
         return 1
     return 0

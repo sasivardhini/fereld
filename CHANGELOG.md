@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Application data recovery for `fereld host` projects: `fereld host db-backup` (Postgres, MySQL, MariaDB and MongoDB logical dumps with per-table row counts and SHA-256; `--volumes` archives named volumes), `fereld host db-backups`, `fereld host drill` (restores into a throwaway container with no network, compares row counts, times it and writes an HMAC-signed report) and `fereld host db-restore` (isolated by default; `--target live --yes` takes a safety backup first).
+- `fereld host deploy`, `git-deploy` and `rollback` back up running databases before changing anything (`--no-snapshot` to skip) and add `restart: unless-stopped` plus `host.docker.internal:host-gateway` to services that lack them, so apps come back after a reboot and can reach a host Ollama on Linux (`--no-harden` to skip).
+- `fereld rollback <stack> --yes`: CLI for the existing manifest rollback API.
+
 - Removed the aliases for the project's former name: the second Python package and its commands, the old start and stop scripts, the old environment variable prefix and config directory, and the deprecated TypeScript client alias. Use `import fereld`, the `fereld` command and `FERELD_*` variables.
 - Generated credentials now start with `fereld_` (dev keys, cluster tokens, worker enrollment and worker credentials, task store tokens). Workers enrolled with an older credential must be enrolled again.
 - GPU devices are reserved for web endpoint, OpenAI gateway and cron tasks, and released when their worker is lost.
