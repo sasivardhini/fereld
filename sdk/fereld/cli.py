@@ -1088,6 +1088,8 @@ def main():
     init_parser.add_argument("--list", action="store_true", help="List available complete AI stack templates")
     doctor_parser = subparsers.add_parser("doctor", help="Check local environment, Docker, GPU, and control plane")
     doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    doctor_parser.add_argument("--host-project", help="Check recovery readiness of a Git-backed Compose project")
+    doctor_parser.add_argument("--database", help="PostgreSQL service for the Compose recovery check")
     plan_parser = subparsers.add_parser("plan", help="Dry-run plan a fereld.yaml manifest")
     plan_parser.add_argument("manifest", help="Path to fereld.yaml")
 
@@ -1469,6 +1471,10 @@ def main():
             print(f"Created {target}")
 
     elif args.command == "doctor":
+        if args.host_project or args.database:
+            from .doctor import print_recovery_diagnostics
+
+            sys.exit(print_recovery_diagnostics(args.host_project, args.database))
         from .doctor import print_diagnostics
 
         print_diagnostics(config.control_plane_url, as_json=args.json)

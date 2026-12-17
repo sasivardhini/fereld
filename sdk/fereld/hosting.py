@@ -9,17 +9,21 @@ import subprocess
 import sys
 
 
-def compose_command(project: str, manifest: str, action: str, wait_timeout: int = 120, tail: int = 100, follow: bool = False):
+def compose_prefix(project: str, manifest: str):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", project):
         raise ValueError("Project must contain 1-63 lowercase letters, digits, underscores or hyphens and begin with a letter or digit")
     path = Path(manifest).expanduser().resolve(strict=True)
     if not path.is_file():
         raise ValueError("Compose manifest must be a regular file")
+    return ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
+
+
+def compose_command(project: str, manifest: str, action: str, wait_timeout: int = 120, tail: int = 100, follow: bool = False):
+    base = compose_prefix(project, manifest)
     if not 1 <= wait_timeout <= 3600:
         raise ValueError("Wait timeout must be 1-3600 seconds")
     if not 0 <= tail <= 10000:
         raise ValueError("Log tail must be 0-10000 lines")
-    base = ["docker", "compose", "--project-name", project, "--project-directory", str(path.parent), "--file", str(path)]
     actions = {
         "validate": ["config", "--quiet"],
         "deploy": ["up", "--detach", "--build", "--wait", "--wait-timeout", str(wait_timeout)],
@@ -47,7 +51,7 @@ def add_host_parser(subparsers):
             p.add_argument("--follow", action="store_true")
         if action == "remove":
             p.add_argument("--yes", action="store_true", help="Confirm removal of project containers and networks")
-    for action in ("git-deploy", "rollback", "history"):
+    for action in ("git-deploy", "rollback", "history", "backup", "restore"):
         p = sub.add_parser(action)
         p.add_argument("--project", required=True)
         if action == "git-deploy":
@@ -57,13 +61,21 @@ def add_host_parser(subparsers):
         if action == "rollback":
             p.add_argument("--release", required=True, help="Successful release ID from host history")
             p.add_argument("--yes", action="store_true")
-        if action != "history":
+        if action in ("backup", "restore"):
+            p.add_argument("--backup-dir", required=True, help="Backup directory on operator-managed storage")
+        if action == "backup":
+            p.add_argument("--database", required=True, help="Compose service using the official PostgreSQL image")
+            p.add_argument("--allow-downtime", action="store_true", help="Allow stopping app services while backing up")
+        if action == "restore":
+            p.add_argument("--verify-service", required=True, help="Compose service containing the application check")
+            p.add_argument("--verify-argv", required=True, help="JSON array for a read-only command that checks data, files and inference")
+        if action in ("git-deploy", "rollback", "restore"):
             p.add_argument("--wait-timeout", type=int, default=120)
     return parser
 
 
 def run_host(args):
-    if args.host_action in ("git-deploy", "rollback", "history"):
+    if args.host_action in ("git-deploy", "rollback", "history", "backup", "restore"):
         from .releases import run_release
         return run_release(args)
     try:
