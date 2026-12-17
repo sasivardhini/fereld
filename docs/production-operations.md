@@ -47,6 +47,14 @@ The control plane rejects HTTP requests whose declared Content-Length exceeds FE
 
 Artifact blob uploads are streamed to a temporary file and verified before publication. The existing FERELD_MAX_REQUEST_BYTES limit (32 MiB by default) also applies to uploads without Content-Length. Increase the limit deliberately if needed; this is not resumable or multipart model storage. SDK transfers also use bounded reads and verify the blob before replacing an existing destination file. Registration derives byte counts from stored blobs. A directory download is not transactional; deploy only after every required file passes verification.
 
+## Storage and monitoring boundaries
+
+Volume uploads replace individual files atomically after the request completes. This does not make concurrent writes to the same file transactional. The S3/MinIO volume integration uses operator-configured synchronization around tasks; explicit SDK reload/commit methods raise NotImplementedError rather than silently succeeding. Do not rely on this preview for simultaneous writers or transactional shared storage.
+
+Snapshot.create serializes trusted Python objects to a local file with a checksum and atomic replacement. Snapshot.restore verifies new-format checksums before deserialization; older trusted snapshots remain readable without checksum protection. A checksum detects accidental corruption, not malicious modification. Never load untrusted pickle data. Snapshots are not process checkpoints, cross-worker replication, or a guaranteed cold-start speedup.
+
+The /metrics endpoint is intended for private network scraping. Task and workflow status counts are gauges (workflow counts cover up to 100 recent records). Empty duration populations report NaN and a zero sample count. Worker heartbeat age is measured on the control plane and replaces the misleading ping metric; it is not network RTT. GPU metrics include a device index to distinguish identical cards. Update monitoring queries when upgrading.
+
 ## Release gates
 
 Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.

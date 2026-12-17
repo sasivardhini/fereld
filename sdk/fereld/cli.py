@@ -1518,7 +1518,7 @@ def main():
             gpus = [g.get("name") for g in w.get("gpus", [])]
             gpu_str = f" | GPUs: {gpus}" if gpus else " | Mode: CPU"
             region_str = f" | Region: \033[32m{w.get('region', 'local')}\033[0m"
-            lat_str = f" | Latency: {w.get('ping_ms', 1.0):.1f}ms"
+            lat_str = ""
             print(f"    - Worker: \033[33m{w['worker_id']}\033[0m ({w['hostname']}) [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{region_str}{lat_str}{gpu_str}")
         recent_tasks = res.get("tasks", [])[-5:]
         if recent_tasks:
