@@ -135,6 +135,24 @@ def _check_running(base, config):
             raise ValueError(f"Running configuration for {service} differs from the recorded release")
 
 
+def _release_files(config_files, directory, manifest, hardening):
+    """Return whether running containers used Fereld's override; raise if not from a release.
+
+    A redeploy only recreates changed services, so an unchanged database container can
+    still carry an earlier release checkout's path. Any release checkout of this project
+    with the same manifest is accepted; _check_running then requires every running
+    service's configuration hash to equal the current release's.
+    """
+    files = config_files.split(",")
+    hardened = files[-1] == str(hardening)
+    if hardened:
+        files.pop()
+    pattern = re.escape(str(directory / "releases")) + r"/[0-9a-f]{32}/" + re.escape(manifest)
+    if len(files) != 1 or not re.fullmatch(pattern, files[0]):
+        raise ValueError("Running Compose files differ from the recorded release")
+    return hardened
+
+
 def _backup_plan(project, database, directory, state):
     release = state["current"]
     operations = state["operations"]
@@ -150,14 +168,12 @@ def _backup_plan(project, database, directory, state):
     config_files = _output(["docker", "inspect", "--format",
                             '{{index .Config.Labels "com.docker.compose.project.config_files"}}', database_container])
     hardening = directory / "compose.fereld-override.yaml"
-    hardened = config_files == f"{manifest},{hardening}"
+    hardened = _release_files(config_files, directory, release["manifest"], hardening)
     if hardened:
         if json.loads(hardening.read_text()) != hardening_override(config):
             raise ValueError("Running Compose override differs from Fereld's deployment settings")
         base = compose_prefix(project, str(manifest), (hardening,))
         config = json.loads(_output(base + ["config", "--format", "json"]))
-    elif config_files != str(manifest):
-        raise ValueError("Running Compose files differ from the recorded release")
     _check_running(base, config)
     for key, volume in config["volumes"].items():
         labels = json.loads(_output(["docker", "volume", "inspect", "--format", "{{json .Labels}}", volume["name"]]))
