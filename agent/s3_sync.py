@@ -1,4 +1,5 @@
 import os
+import tempfile
 from pathlib import Path
 from typing import Dict, Any
 
@@ -46,7 +47,7 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
 
     client = get_s3_client(vol_cfg)
     if not client:
-        return 0
+        raise RuntimeError('Configured volume storage client is unavailable')
 
     downloaded = 0
     root = Path(local_dir).resolve()
@@ -57,7 +58,9 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
                 continue
             for item in page["Contents"]:
                 key = item["Key"]
-                rel_path = key[len(prefix):] if key.startswith(prefix) else key
+                if not key.startswith(prefix):
+                    raise ValueError("Object storage key is outside configured prefix")
+                rel_path = key[len(prefix):]
                 if not rel_path or rel_path.endswith("/"):
                     continue
 
@@ -66,17 +69,28 @@ def sync_volume_down(vol_cfg: Dict[str, Any], local_dir: str) -> int:
                     raise ValueError("Object storage path escapes the volume")
                 local_path.parent.mkdir(parents=True, exist_ok=True)
 
-                # Check if file already exists with same size
-                if os.path.exists(local_path) and os.path.getsize(local_path) == item["Size"]:
-                    continue
-
-                client.download_file(bucket, key, str(local_path))
-                downloaded += 1
+                # File size alone cannot identify content. Download to a sibling
+                # temporary file and leave the old file intact on transfer failure.
+                fd, staged_name = tempfile.mkstemp(dir=local_path.parent)
+                os.close(fd)
+                staged = Path(staged_name)
+                try:
+                    client.download_file(bucket, key, str(staged))
+                    if staged.stat().st_size != item["Size"]:
+                        raise ValueError("Downloaded object size differs from listing")
+                    if local_path.is_file():
+                        staged.chmod(local_path.stat().st_mode & 0o777)
+                    with staged.open("rb") as stream:
+                        os.fsync(stream.fileno())
+                    os.replace(staged, local_path)
+                    downloaded += 1
+                finally:
+                    staged.unlink(missing_ok=True)
 
         if downloaded > 0:
             print(f"[S3 Sync Down] Downloaded {downloaded} file(s) from s3://{bucket}/{prefix} -> {local_dir}")
-    except Exception as e:
-        print(f"[S3 Sync Down Error] Could not sync from s3://{bucket}/{prefix}: {e}")
+    except Exception as exc:
+        raise RuntimeError("Volume download failed") from exc
 
     return downloaded
 
@@ -96,7 +110,7 @@ def sync_volume_up(vol_cfg: Dict[str, Any], local_dir: str) -> int:
 
     client = get_s3_client(vol_cfg)
     if not client:
-        return 0
+        raise RuntimeError('Configured volume storage client is unavailable')
 
     uploaded = 0
     try:
@@ -113,8 +127,8 @@ def sync_volume_up(vol_cfg: Dict[str, Any], local_dir: str) -> int:
 
         if uploaded > 0:
             print(f"[S3 Sync Up] Uploaded {uploaded} file(s) from {local_dir} -> s3://{bucket}/{prefix}")
-    except Exception as e:
-        print(f"[S3 Sync Up Error] Could not upload to s3://{bucket}/{prefix}: {e}")
+    except Exception as exc:
+        raise RuntimeError("Volume upload failed") from exc
 
     return uploaded
 

@@ -1039,7 +1039,7 @@ fn(*args, **kwargs)
                 raise ValueError("Volume storage is configured by the worker operator")
             host_vol_dir.mkdir(parents=True, exist_ok=True)
             sync_config = {"name": name}
-            sync_volume_down(sync_config, str(host_vol_dir))
+            await loop.run_in_executor(None, sync_volume_down, sync_config, str(host_vol_dir))
             volume_mounts[str(host_vol_dir)] = {"bind": container_path, "mode": "rw"}
             ctx.setdefault("mounted_volumes", []).append((sync_config, str(host_vol_dir)))
 
@@ -1443,6 +1443,14 @@ fn(*args, **kwargs)
                 await asyncio.sleep(0.04)
 
             if result_found:
+                # Required cloud volume writes must succeed before acknowledging
+                # a successful result. This is not a cross-file transaction.
+                if task_id in getattr(self, "_canceled_tasks", set()):
+                    return
+                for sync_config, host_vol_dir in ctx.get("mounted_volumes", []):
+                    await loop.run_in_executor(None, sync_volume_up, sync_config, host_vol_dir)
+                if task_id in getattr(self, "_canceled_tasks", set()):
+                    return
                 with open(result_file, "rb") as f:
                     result_bytes = f.read()
                 result_b64 = base64.b64encode(result_bytes).decode("utf-8")
@@ -1555,9 +1563,6 @@ fn(*args, **kwargs)
                     self._canceled_tasks.discard(task_id)
                 container = ctx.get("container") or container
                 workdir = ctx.get("workdir") or workdir
-                # Sync volumes up to S3
-                for sync_config, host_vol_dir in ctx.get("mounted_volumes", []):
-                    sync_volume_up(sync_config, host_vol_dir)
 
                 # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
                 if keep_warm <= 0:

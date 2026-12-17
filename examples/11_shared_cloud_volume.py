@@ -8,13 +8,10 @@ import fereld
 
 app = fereld.App(name="cloud-volume-app")
 
-# Define a shared cloud volume backed by S3 / MinIO
-cloud_vol = fereld.Volume.persisted(
-    name="shared-checkpoints",
-    s3_bucket="my-org-model-storage",
-    s3_prefix="production/models/v1",
-    s3_region="us-east-1"
-)
+# The worker operator must configure FERELD_S3_BUCKET and credentials.
+# The volume name determines the object prefix; without configured S3,
+# this is a local persistent volume, not cross-machine storage.
+cloud_vol = fereld.Volume.persisted(name="shared-checkpoints")
 
 @app.function(
     image="python:3.10-slim",
@@ -52,7 +49,7 @@ if __name__ == "__main__":
     print(f"Result: {res2}")
 
     print("\n" + "=" * 65)
-    print("Shared Cloud Volume Persistence Verified across executions!")
+    print("Volume contents observed across these invocations (not proof of cross-machine sync).")
     print(f"Total Checkpoints in Volume: {res2['total_files_in_volume']}")
     print(f"Files: {res2['files']}")
     print("=" * 65)
