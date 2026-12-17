@@ -449,8 +449,8 @@ class RunbookTests(Base):
             "Current release: `" + "b" * 32, f"fereld host rollback --project demo --release {'a' * 32} --yes",
             "| bk1 |", "| bk0 |", "Latest backup is 0.2 hours old", "PASSED", "restore 11.5s, total 19.9s", "row counts match",
             "HMAC-SHA256", "POST http://127.0.0.1:8080/api/ask", f"fereld host drill --project demo --file {self.manifest.resolve()}",
-            f"fereld host restore --project demo --file {self.manifest.resolve()} --backup bk1 --yes",
-            f"fereld host backup --project demo --file {self.manifest.resolve()}", "fereld host logs", "fereld host status",
+            f"fereld host db-restore --project demo --file {self.manifest.resolve()} --backup bk1 --yes",
+            f"fereld host db-backup --project demo --file {self.manifest.resolve()}", "fereld host logs", "fereld host status",
             "fereld host git-deploy", "## Who owns what", "| Database and backups |  |  |", "## Known limits",
             "does **not** revert database", "Copy them off-host", str(self.directory / "backups"),
         ):

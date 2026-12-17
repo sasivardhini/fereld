@@ -40,7 +40,7 @@ jobs:
           pip install -e sdk
       - name: Run Ruff lint on core modules
         run: |
-          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/recovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
+          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
       - name: Prepare local Docker integration images
         run: |
           docker pull python:3.10-slim
@@ -242,7 +242,7 @@ jobs:
       - name: Verify database backup, isolated restore drill, live restore and reboot hardening
         env:
           FERELD_LIVE_DOCKER: "1"
-        run: python -m unittest tests.test_recovery tests.test_handover -v
+        run: python -m unittest tests.test_dbrecovery tests.test_handover -v
 
   gvisor:
     name: Real gVisor sandbox smoke test

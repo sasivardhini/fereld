@@ -11,7 +11,7 @@ fereld host stop --project demo --file examples/hosting/compose.yaml
 fereld host remove --project demo --file examples/hosting/compose.yaml --yes
 ```
 
-The deployment validates the manifest then starts/builds services and waits for healthy/running containers. Define healthchecks for meaningful readiness. A failed deployment can leave partial changes; there is no automatic rollback; versioned releases support an explicit source/configuration rollback as described below. Before it changes anything, deploy backs up every running database service (see "Backups, drills and restore") and adds `restart: unless-stopped` and `host.docker.internal:host-gateway` to services that do not set them; pass `--no-snapshot` or `--no-harden` to skip either. Keep the manifest and environment files available for lifecycle commands. Removal retains named volumes by default. Docker contexts and project names determine which containers are affected.
+The deployment validates the manifest then starts/builds services and waits for healthy/running containers. Define healthchecks for meaningful readiness. A failed deployment can leave partial changes; there is no automatic rollback; versioned releases support an explicit source/configuration rollback as described below. Before it changes anything, deploy backs up every running database service (see "Per-database backups and restore drills") and adds `restart: unless-stopped` and `host.docker.internal:host-gateway` to services that do not set them; pass `--no-snapshot` or `--no-harden` to skip either. Keep the manifest and environment files available for lifecycle commands. Removal retains named volumes by default. Docker contexts and project names determine which containers are affected.
 
 You can host persistent HTTP services, database containers, or multi-service stacks defined by your Compose file. Docker privileges are equivalent to administrative host access; never execute untrusted manifests or expose these operations through a public control-plane API. The command does not implement tenant isolation, a deployment database, GitHub webhooks, automatic public domains, database provisioning UI or multi-host scheduling. Use a separately configured reverse proxy. Database backups are covered below; copy them off the host.
 
@@ -35,17 +35,105 @@ Rollback reapplies the previous tracked source and Compose configuration; it is 
 
 For GitHub Actions, a trusted release pipeline can check out the approved commit and call git-deploy on the deployment host. This is a CLI integration, not a GitHub App or webhook receiver. Do not expose the Docker socket to untrusted jobs.
 
-## Backups, drills and restore
+## Per-database backups and restore drills (any Compose project)
+
+Use these for any hosted project, including ones that do not meet the strict whole-application profile in the next section.
 
 ```bash
-fereld host backup  --project demo --file compose.yaml            # every Postgres/MySQL/MariaDB/MongoDB service
-fereld host backup  --project demo --file compose.yaml --volumes  # also archive other named volumes
-fereld host backups --project demo
+fereld host db-backup  --project demo --file compose.yaml            # every Postgres/MySQL/MariaDB/MongoDB service
+fereld host db-backup  --project demo --file compose.yaml --volumes  # also archive other named volumes
+fereld host db-backups --project demo
 fereld host drill   --project demo --file compose.yaml            # back up, restore in isolation, verify, sign
-fereld host restore --project demo --file compose.yaml --backup ID               # isolated restore + checks
-fereld host restore --project demo --file compose.yaml --backup ID --target live --yes
+fereld host db-restore --project demo --file compose.yaml --backup ID               # isolated restore + checks
+fereld host db-restore --project demo --file compose.yaml --backup ID --target live --yes
 ```
 
 A backup is a logical dump taken inside the database container with the container's own credentials, plus exact per-table row counts and a SHA-256 of the file. A drill starts a new container from the same image with no network, restores the dump, compares row counts table by table and writes a report with backup time, restore time and every check, signed with an HMAC key stored in the host state directory. A live restore first takes a safety backup, then replaces the running database contents (`pg_restore --clean`, `mongorestore --drop`, or the MySQL dump's own `DROP TABLE` statements).
 
 Limits: backups stay on the deployment host under `~/.local/state/fereld/hosting/` until you copy them elsewhere. Row counts are read just before the dump, so a database under write load can differ slightly; quiesce writes for an exact drill. Redis and other engines are not dumped; use `--volumes` for their data directories while they are stopped. The drill signature proves the report was not edited on this host; it is not third-party attestation.
+
+## Application backup and verified restore
+
+This recovery profile covers a Git-backed Compose application with one PostgreSQL
+database and project-owned named volumes. Use a recent Docker Compose plugin
+with support for `config --hash`, `up --wait`, and the `!reset` merge tag.
+
+Before deploying, pin every service image by registry digest. Use the official
+PostgreSQL image with a dedicated data volume, UTF-8 database, private Compose
+network, and a TCP readiness health check. Keep the database and all file writers
+inside the project. Use `restart: unless-stopped` for services that should return
+when Docker restarts. Keep the operator's environment and any model weights
+available on the replacement machine. Store secrets outside Git and supply
+the recovery environment separately.
+
+The supported profile uses one container per service and project-owned local
+volumes and bridge networks with their default Compose names. Compose build
+instructions, bind mounts, external resources, Compose configs and secrets,
+and nonstandard PostgreSQL data paths are outside this profile. Backups include
+the selected application database and its files. PostgreSQL cluster-wide
+roles and grants, other databases, and live data on external systems require
+their own recovery procedures.
+
+### Capture a backup
+
+```sh
+fereld doctor --host-project private-ai --database db
+fereld host backup --project private-ai --database db \
+  --backup-dir /mnt/backup/private-ai-2026-12-17 --allow-downtime
+```
+
+Use a new directory on trusted, access-controlled storage off the workstation.
+Provide encryption and retention through the storage operator. The backup
+stops the project's application services while capturing its database and
+files, then starts them and waits for readiness. This defines a consistent
+cut only when no independent process writes to the database or volumes.
+Schedule it during an approved outage window.
+
+The backup contains the tracked release source, a PostgreSQL logical dump,
+archives of the other named volumes, and `backup.json` with digests and the
+capture time. Only directories with a completed `backup.json` are restore
+candidates. Use a new directory if a backup is interrupted. After an
+interruption, check source service health before retrying. Checksums detect
+accidental changes. Store backup sets and their metadata together in a trust
+boundary that prevents unauthorized modification.
+
+### Restore and verify
+
+On a replacement or drill host, make the same digest-pinned images available
+and supply the app's recovery environment, including the model endpoint.
+Use credentials and endpoints appropriate to the drill. The restored project
+publishes no Compose ports, but application containers can still make
+outbound requests. Disable side-effecting integrations in the drill
+environment.
+
+```sh
+fereld host restore --project private-ai-drill \
+  --backup-dir /mnt/backup/private-ai-2026-12-17 \
+  --verify-service web --verify-argv '["/app/bin/recovery-check"]' \
+  > /mnt/backup/private-ai-2026-12-17-drill.json
+```
+
+Replace the verification argv with a command provided by the application
+image. It should check known database rows and uploaded-file hashes, make a
+request through the recovered application that invokes the configured model,
+and return nonzero if any check fails. Fereld validates the backup artifact
+checksums before creating Docker resources, loads the database into a
+fresh target in a single transaction, and reports success only when the
+application command exits successfully. The report gives the backup timestamp
+and drill duration. Writes after the recorded backup time are outside the
+restore point.
+
+The drill keeps its project available for inspection. Inspect it by project
+name and use `fereld host remove --project private-ai-drill --file <original-compose-file> --yes`
+to remove its containers and networks while retaining volumes. Apply the
+operator's disposal policy to those scratch volumes before reusing the
+project name. A failed restore also keeps its isolated resources available
+for inspection, and a restore refuses to reuse an occupied project.
+
+### Operate the schedule
+
+Run the same backup command from your host scheduler under the deployment
+account with a fresh destination per run. Restore a completed backup in a
+separate scheduled job into a fresh project, retain the JSON result, and
+alert the operator when either command exits nonzero. Apply backup retention
+in the storage system after a newer backup has passed its restore drill.

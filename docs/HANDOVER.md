@@ -72,8 +72,8 @@ Choose a request whose success depends on the database and the model. A health e
 ## 4. Backup
 
 ```sh
-fereld host backup --project shop --file ./compose.yaml [--service db]
-fereld host backups --project shop
+fereld host db-backup --project shop --file ./compose.yaml [--service db]
+fereld host db-backups --project shop
 ```
 
 These commands come from Fereld's recovery module. Backups are written to `<state dir>/backups/<backup_id>/`, together with a `meta.json` that records the engine, size and SHA-256 hash.
@@ -89,7 +89,7 @@ A drill restores a backup into an isolated copy, runs checks against it, and rec
 Restoring into the live service replaces live data. Take a fresh backup first:
 
 ```sh
-fereld host restore --project shop --file ./compose.yaml --backup <BACKUP_ID> [--target isolated|live] --yes
+fereld host db-restore --project shop --file ./compose.yaml --backup <BACKUP_ID> [--target isolated|live] --yes
 ```
 
 ## 6. Runbook

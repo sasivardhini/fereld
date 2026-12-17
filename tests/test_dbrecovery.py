@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fereld import recovery
+from fereld import dbrecovery as recovery
 from fereld.hosting import add_host_parser, hardening_override, run_host
 
 LIVE = os.environ.get("FERELD_LIVE_DOCKER") == "1" and shutil.which("docker") is not None
@@ -87,7 +87,7 @@ class UnitTests(unittest.TestCase):
         parser = argparse.ArgumentParser()
         add_host_parser(parser.add_subparsers(dest="command"))
         with tempfile.NamedTemporaryFile(suffix=".yaml") as manifest:
-            args = parser.parse_args(["host", "restore", "--project", "demo", "--file", manifest.name,
+            args = parser.parse_args(["host", "db-restore", "--project", "demo", "--file", manifest.name,
                                       "--backup", "a" * 32, "--target", "live"])
             with patch.object(recovery, "restore_live") as live:
                 self.assertEqual(run_host(args), 1)
@@ -166,7 +166,7 @@ volumes: {pgdata: {}}
         self.assertEqual(inspect["RestartPolicy"]["Name"], "unless-stopped")
         self.assertTrue(any(h.startswith("host.docker.internal:") for h in inspect["ExtraHosts"] or []))
 
-        self.assertEqual(self.host("backup", "--project", project, "--file", manifest), 0)
+        self.assertEqual(self.host("db-backup", "--project", project, "--file", manifest), 0)
         backups = recovery.list_backups(project)
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0]["row_counts"]["shop:public.orders"], 5000)

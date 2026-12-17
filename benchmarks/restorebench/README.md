@@ -27,7 +27,7 @@ Integrity check (Fereld): taken from the JSON report of `fereld host drill` (row
 - Every command typed counts as one, including waiting for readiness (a retry loop counts once), comparing outputs, and removing the temporary target.
 - The exact commands counted are written into each results file (`operator_commands`), so the count can be checked.
 
-Current counts: plain-compose 10, Fereld 2 (`fereld host backup`, `fereld host drill`). A contender's count only reflects commands; it says nothing about how easy the commands are to get right.
+Current counts: plain-compose 10, Fereld 2 (`fereld host db-backup`, `fereld host drill`). A contender's count only reflects commands; it says nothing about how easy the commands are to get right.
 
 ## Fixed inputs
 
@@ -37,7 +37,7 @@ Current counts: plain-compose 10, Fereld 2 (`fereld host backup`, `fereld host d
 
 ## How to run
 
-Requirements: Docker with the Compose plugin, bash, python3 (used only for timing and writing JSON). For the Fereld contender, a `fereld` CLI that has `host backup` and `host drill`.
+Requirements: Docker with the Compose plugin, bash, python3 (used only for timing and writing JSON). For the Fereld contender, a `fereld` CLI that has `host db-backup` and `host drill`.
 
 ```bash
 cd benchmarks/restorebench
@@ -47,7 +47,7 @@ RUNS=5 ./run.sh                              # more runs
 FERELD_BIN=/path/to/fereld ./run.sh          # a specific Fereld build
 ```
 
-`run.sh` finds `fereld` via `FERELD_BIN`, then `PATH`, then the repository's `.venv`. If the CLI is missing or lacks `host backup` / `host drill`, the Fereld contender is skipped with a message and recorded as `skipped` in the results.
+`run.sh` finds `fereld` via `FERELD_BIN`, then `PATH`, then the repository's `.venv`. If the CLI is missing or lacks `host db-backup` / `host drill`, the Fereld contender is skipped with a message and recorded as `skipped` in the results.
 
 Output: `results/<UTC timestamp>.json` with each run, the median of each metric, the operator commands, the source checksums, and hardware details (`uname -srm`, CPU model and count, memory, Docker and Compose versions, Docker's CPU and memory limits).
 

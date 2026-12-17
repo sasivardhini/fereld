@@ -594,7 +594,7 @@ def _drill_section(state):
         return lines + ["**No restore drill recorded.** A backup that has never been restored is not a proven backup."]
     d = state["drills"][0]
     try:
-        from .recovery import verify_report
+        from .dbrecovery import verify_report
         sig_state = "verified on this host" if verify_report(dict(d)) else "**DOES NOT VERIFY: report edited or signed elsewhere**"
     except (OSError, ValueError):
         sig_state = "could not be checked"
@@ -633,9 +633,9 @@ def _commands_section(state):
         ("Logs", f"fereld host logs {common} --tail 200\nfereld host logs {common} --follow"),
         ("Deploy", deploy),
         ("Roll back to the previous release (code/config only, not data)", f"fereld host history --project {p}\n{rollback}"),
-        ("Backup", f"fereld host backup {common}\nfereld host backups --project {p}"),
+        ("Backup", f"fereld host db-backup {common}\nfereld host db-backups --project {p}"),
         ("Isolated restore drill (does not touch live data)", f"fereld host drill {common}"),
-        ("Restore into the live service (destructive; take a fresh backup first)", f"fereld host restore {common} --backup {latest_backup} --yes"),
+        ("Restore into the live service (destructive; take a fresh backup first)", f"fereld host db-restore {common} --backup {latest_backup} --yes"),
         ("Pre-change checks", f"fereld host preflight {common}"),
     ]
     lines = ["## Operating commands", ""]
@@ -662,7 +662,7 @@ def render_runbook(state):
               "## Who owns what", ""]
     lines += ["| Area | Owner (name, contact) | Backup owner / escalation |", "|---|---|---|"]
     lines += [f"| {area} |  |  |" for area in ("Host OS, patching, disk", "Docker Engine and Compose", "Application releases", "Database and backups",
-                                    "Off-host backup copies", "Model server / GPU", "TLS, DNS, reverse proxy", "Monitoring and alerting")]
+                                    "Off-host db-backup copies", "Model server / GPU", "TLS, DNS, reverse proxy", "Monitoring and alerting")]
     lines += ["", "## Known limits", "",
               "- Rollback reapplies the previous release's source and Compose configuration. It does **not** revert database or volume "
               "data; schema migrations are not reversed. Reverting data requires restoring a backup.",

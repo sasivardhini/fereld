@@ -168,7 +168,7 @@ run_plain_compose() {
 }
 
 # ----------------------------------------------------------------------- fereld
-FERELD_STEPS='fereld host backup --project P --file compose.yaml --service db
+FERELD_STEPS='fereld host db-backup --project P --file compose.yaml --service db
 fereld host drill --project P --file compose.yaml --service db --json'
 
 resolve_fereld() {
@@ -187,9 +187,9 @@ run_fereld() {
         record_run contender=fereld skipped=true reason="fereld CLI not found"
         return 0
     fi
-    if ! "$fereld" host drill --help >/dev/null 2>&1 || ! "$fereld" host backup --help >/dev/null 2>&1; then
-        log "fereld: SKIPPED - this fereld CLI ($fereld) has no 'host backup' / 'host drill' subcommands yet"
-        record_run contender=fereld skipped=true reason="fereld host backup/drill not available in this CLI"
+    if ! "$fereld" host drill --help >/dev/null 2>&1 || ! "$fereld" host db-backup --help >/dev/null 2>&1; then
+        log "fereld: SKIPPED - this fereld CLI ($fereld) has no 'host db-backup' / 'host drill' subcommands yet"
+        record_run contender=fereld skipped=true reason="fereld host db-backup/drill not available in this CLI"
         return 0
     fi
 
@@ -210,7 +210,7 @@ run_fereld() {
     for i in $(seq 1 "$RUNS"); do
         local t0 t1 t2
         t0="$(now)"
-        "$fereld" host backup --project "$project" --file "$COMPOSE_FILE" --service db > "$WORK/fereld-backup-$i.txt"
+        "$fereld" host db-backup --project "$project" --file "$COMPOSE_FILE" --service db > "$WORK/fereld-backup-$i.txt"
         t1="$(now)"
         local drill_status=0
         "$fereld" host drill --project "$project" --file "$COMPOSE_FILE" --service db --json \
