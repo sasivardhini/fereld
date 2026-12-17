@@ -1,6 +1,26 @@
-# Fereld 2.0 Supported Deployment Profiles
+# Deployment profiles and support boundaries
 
-1. **Lightweight Local / Trusted Single-Node:**
-   - SQLite WAL + Docker Engine (`./install.sh && ./fereld_up.sh`)
-2. **Production HA Cluster:**
-   - PostgreSQL 17 (`psycopg_pool`, `FOR UPDATE OF t SKIP LOCKED`) + Multiple Control-Plane Replicas (`scheduler_leases`) + Caddy/Traefik Gateway + gVisor (`runsc`) / Kata Workers (`deploy/docker-compose.postgres.yml` or Kubernetes Helm chart `deploy/k8s/helm/`)
+Fereld is a developer preview for trusted operators. This is the support reference for the [architecture](ARCHITECTURE.md), [operations guide](production-operations.md) and [qualification record](RELEASE_QUALIFICATION.md). No profile currently carries a production availability guarantee.
+
+| Capability | Status | Scope and evidence required for wider support |
+|---|---|---|
+| Local compute | Beta | One control plane, SQLite WAL and trusted Docker workers. Use the [quickstart](../README.md#quickstart). Run the Linux install and worker CI gates for every release. |
+| PostgreSQL persistence | Beta | PostgreSQL 17 and one control plane. CI covers database migration, task recovery and a Docker workload. Back up the database independently of worker storage. |
+| Scheduler leadership transfer | Experimental | A standby can acquire a fenced lease while the shared PostgreSQL server survives. Qualify loss of the database, worker routing and gateway before relying on service continuity. |
+| Git-backed Compose recovery | Beta | [Supported profile](hosting.md#application-backup-and-verified-restore) with one official PostgreSQL service, pinned images and local named volumes. Require a [rehearsal](REHEARSAL.md) on the actual workload. |
+| Local inference | Experimental | Ollama forwarding has been exercised. Independently qualify the model, weights, runtime, permissions and recovery for each deployment. |
+| NVIDIA workers | Experimental | A standalone CUDA check does not qualify a Fereld worker. Require a real scheduled task on each declared hardware profile. See the [hardware matrix](HARDWARE_COMPATIBILITY.md). |
+| Hostile public workloads | Unsupported | Docker and trusted internal execution do not provide a public tenant isolation guarantee. See the [threat model](THREAT_MODEL.md). |
+
+Beta means exercised under the listed conditions. Experimental means a partial implementation or a limited demonstration. Stable requires repeated independent real-infrastructure qualification and a documented upgrade and recovery process. No capability has been promoted to stable.
+
+## PostgreSQL example
+
+The [Compose deployment](../deploy/docker-compose.postgres.yml) starts one PostgreSQL instance and one control plane. It does not provide a replicated database, a gateway or workers. Set FERELD_PG_PASSWORD to a high-entropy URL-safe secret and supply FERELD_API_KEY, FERELD_CLUSTER_TOKEN and FERELD_MASTER_KEY through a private environment. Run from the repository root.
+
+```sh
+docker compose -f deploy/docker-compose.postgres.yml config --quiet
+docker compose -f deploy/docker-compose.postgres.yml up --build --detach --wait
+```
+
+Keep the service private and enroll trusted workers separately. Validate restore and upgrade on disposable infrastructure first. Do not switch an existing SQLite installation by changing the database URL alone.

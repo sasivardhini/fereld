@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from . import __version__
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
 from .security import SlidingWindowRateLimiter
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
@@ -34,7 +35,7 @@ async def lifespan(app: FastAPI):
     if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
         dev_note = f"\n  local dev credentials: {DEV_SECRETS_FILE}"
     banner = (
-        f"Fereld control plane 1.7.0 listening on http://{HOST}:{PORT}\n"
+        f"Fereld control plane {__version__} listening on http://{HOST}:{PORT}\n"
         f"  dashboard: http://{HOST}:{PORT}/dashboard\n"
         f"  API docs:  http://{HOST}:{PORT}/docs\n"
         f"  storage:   {database_backend()}{dev_note}"
@@ -52,7 +53,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Fereld Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.7.0",
+    version=__version__,
     lifespan=lifespan,
 )
 

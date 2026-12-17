@@ -1,6 +1,6 @@
 # Production operations (trusted teams)
 
-Fereld 1.6 remains a single-control-plane BYOC preview. Do not expose it as an untrusted public compute service. PostgreSQL is an opt-in persistence backend; real cloud provisioning, active-active failover, payment reconciliation and hardware-virtualized workload isolation are not implemented.
+Use the [deployment profiles](DEPLOYMENT_PROFILES.md) to select a trusted preview configuration. SQLite is single-node. PostgreSQL supports connection pooling, durable task claims and fenced scheduler leadership. Multi-replica operation remains experimental. Keep the control plane private.
 
 ## Health checks
 
@@ -59,7 +59,7 @@ The default database remains SQLite. To start a new single-control-plane install
 
 An unreachable or invalid PostgreSQL configuration fails instead of falling back to SQLite. Readiness checks the configured database, and the HA status reports the actual backend, not an active-active cluster.
 
-Existing SQLite deployments are not automatically migrated; changing the environment variable alone starts against a different database. Use the offline migration procedure below. Preserve the old database and application data. For PostgreSQL use pg_dump/pg_restore and test restoration on an isolated instance; the SQLite backup script must not be used for PostgreSQL. Ensure an appropriately scoped DB role owns its schema and use one control-plane process. This preview does not implement connection pooling, a distributed scheduler, fencing or automatic failover. The runtime still uses in-memory scheduling state and bounded at-least-once recovery. Do not point multiple control planes at the same database. The PostgreSQL-specific CI job exercises a disposable database and a separate real Docker execution database.
+Changing the database URL does not migrate SQLite data. Use the offline procedure below and retain a recoverable copy. For PostgreSQL, use pg_dump and pg_restore with a role that owns the application schema. Verify the restore in isolation. Keep one control plane for normal preview deployments. A successful scheduler election requires the shared database to be available. It cannot recover a failed PostgreSQL host or switch traffic. Tasks can execute more than once after interruption. Make external effects idempotent.
 
 ### Offline SQLite to PostgreSQL migration
 
