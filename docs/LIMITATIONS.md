@@ -1,6 +1,6 @@
 # Limitations
 
-Fereld is a developer preview for developers, homelabs, and private clusters.
+Fereld is a developer preview for developers, homelabs, and private clusters. The status of each feature is in [CAPABILITIES.md](CAPABILITIES.md).
 
 ## Known Technical & Qualification Boundaries
 1. **Unverified Multi-Tenant Hostile Code:** While `runsc` (gVisor) + `--internal` Docker networking + proxy filtering are tested locally, bare-metal Firecracker/Kata KVM isolation and an independent penetration test have not been completed.

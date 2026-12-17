@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
         dev_note = f"\n  local dev credentials: {DEV_SECRETS_FILE}"
     banner = (
-        f"Fereld control plane 1.7.0 listening on http://{HOST}:{PORT}\n"
+        f"Fereld control plane {FERELD_VERSION} listening on http://{HOST}:{PORT}\n"
         f"  dashboard: http://{HOST}:{PORT}/dashboard\n"
         f"  API docs:  http://{HOST}:{PORT}/docs\n"
         f"  storage:   {database_backend()}{dev_note}"
@@ -49,10 +49,12 @@ async def lifespan(app: FastAPI):
         autoscaler.stop()
         await scheduler.drain(timeout=10.0)
 
+FERELD_VERSION = "1.8.0"  # keep in step with sdk/pyproject.toml; tests/test_versions.py checks
+
 app = FastAPI(
     title="Fereld Control Plane",
     description="Serverless Python Compute Orchestrator for GPU and CPU Worker Nodes",
-    version="1.7.0",
+    version=FERELD_VERSION,
     lifespan=lifespan,
 )
 

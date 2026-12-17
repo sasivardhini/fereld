@@ -1,4 +1,6 @@
-# Fereld 2.0 — System Architecture
+# Fereld system architecture
+
+This describes the design as of 1.8. Which parts are qualified is in [CAPABILITIES.md](CAPABILITIES.md).
 
 Fereld is a self-hosted AI infrastructure platform built around a FastAPI control plane, PostgreSQL-backed durable state, and Docker/sandbox worker agents.
 
