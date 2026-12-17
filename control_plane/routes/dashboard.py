@@ -4,6 +4,7 @@ import os
 from ..auth import require_role
 from ..state import state
 from ..database import Database
+from .dashboard_style import DASHBOARD_CSS
 
 router = APIRouter()
 
@@ -108,31 +109,7 @@ async def dashboard_ui():
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Fereld dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-      window.tailwind = window.tailwind || {};
-      tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            colors: {
-              brand: '#00f2fe',
-              brandDark: '#4facfe',
-              bgDark: '#080c14',
-              cardDark: '#0f172a',
-              borderDark: '#1e293b'
-            }
-          }
-        }
-      }
-    </script>
-    <style>
-            body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; background-color: #fafaf9; }
-      pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-      [hidden] { display: none !important; }
-      :focus-visible { outline: 2px solid #0f4c81; outline-offset: 3px; }
-      section[id] { scroll-margin-top: 7rem; }
-    </style>
+    <style>/* FERELD_DASHBOARD_CSS */</style>
 </head>
 <body class="text-stone-900 min-h-screen">
     <!-- Header -->
@@ -1196,4 +1173,4 @@ async def dashboard_ui():
 </body>
 </html>
 """
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(content=html_content.replace('/* FERELD_DASHBOARD_CSS */', DASHBOARD_CSS), headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff'})

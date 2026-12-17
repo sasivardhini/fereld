@@ -15,6 +15,15 @@ from control_plane.routes import dashboard
 
 
 class DashboardScriptTests(unittest.TestCase):
+    def test_dashboard_uses_local_assets(self):
+        response = asyncio.run(dashboard.dashboard_ui())
+        html = response.body.decode()
+        self.assertNotIn('cdn.tailwindcss.com', html)
+        self.assertNotIn('FERELD_DASHBOARD_CSS', html)
+        self.assertNotRegex(html, r'<script[^>]+src=')
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        self.assertIn('[hidden] { display:none!important; }', html)
+
     def test_dashboard_inline_script_is_valid_javascript(self):
         node = shutil.which("node")
         if not node:

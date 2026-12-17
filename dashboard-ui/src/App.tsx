@@ -62,9 +62,9 @@ export function App(): React.ReactElement {
       if (typeof balance !== "number") throw new Error("Invalid wallet response");
       setWalletBalance(`$${balance.toFixed(2)}`);
     });
-    load<{ gpus: unknown[] }>("GPU inventory", "/v1/gpus", (data) => {
-      if (!Array.isArray(data.gpus)) throw new Error("Invalid GPU response");
-      setGpuCount(data.gpus.length);
+    load<{ devices: unknown[] }>("GPU inventory", "/v1/gpus", (data) => {
+      if (!Array.isArray(data.devices)) throw new Error("Invalid GPU response");
+      setGpuCount(data.devices.length);
     });
     return () => controller.abort();
   }, [apiKey]);

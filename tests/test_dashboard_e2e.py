@@ -168,7 +168,7 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         self.assertIn("Theme: light", page.text_content("header"))
 
                         page.click("button:has-text('WORKERS')")
-                        self.assertIn("Registered GPUs: 0", page.text_content("main"))
+                        page.wait_for_function("document.body.innerText.includes('Registered GPUs: 0')", timeout=10000)
 
                         page.click("button:has-text('HOSTING')")
                         page.wait_for_function("document.body.innerText.includes('postgres')", timeout=10000)
@@ -185,7 +185,14 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         self.assertEqual(page_errors, [])
 
                         # Exercise the default server-rendered dashboard, not just the React preview.
-                        page.route('https://cdn.tailwindcss.com', lambda route: route.fulfill(body='window.tailwind = {};', content_type='application/javascript'))
+                        external_requests = []
+                        def block_external(route):
+                            if route.request.url.startswith(f'http://127.0.0.1:{cp_port}/'):
+                                route.continue_()
+                            else:
+                                external_requests.append(route.request.url)
+                                route.abort()
+                        page.route('**/*', block_external)
                         page.goto(f'http://127.0.0.1:{cp_port}/dashboard', wait_until='domcontentloaded')
                         self.assertTrue(page.locator('#dashboard-data').is_hidden())
                         self.assertEqual(page.locator('#shell-status-badge').inner_text(), 'Disconnected')
@@ -201,6 +208,7 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.get_by_role('button', name='Lock', exact=True).click()
                         self.assertTrue(page.locator('#dashboard-data').is_hidden())
                         self.assertEqual(page.locator('#auth-indicator').inner_text(), 'Locked')
+                        self.assertEqual(external_requests, [])
                         self.assertEqual(page_errors, [])
                     finally:
                         browser.close()
