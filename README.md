@@ -8,6 +8,11 @@ Status: developer preview. Run only code you trust. See [Limitations](docs/LIMIT
 
 License: Apache 2.0.
 
+[![CI](https://github.com/sasivardhini/fereld/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sasivardhini/fereld/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/sasivardhini/fereld/badge)](https://scorecard.dev/viewer/?uri=github.com/sasivardhini/fereld)
+
+Governance and continuity: [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAINTAINERS.md), [continuity kit](docs/CONTINUITY.md).
+
 ![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
 
 The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
