@@ -49,6 +49,10 @@ Artifact blob uploads are streamed to a temporary file and verified before publi
 
 Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.
 
+## Status and task response boundaries
+
+The polling endpoint `/api/status` returns task, endpoint and schedule summaries rather than execution inputs or outputs. Fetch task results from `/v1/tasks/{task_id}` and logs from the dedicated logs endpoint. Task detail no longer returns resolved environment variables, inline secrets, original serialized function payloads, invocation bodies or image build recipes. Results, logs and debug contexts may still contain workload-supplied sensitive data; grant inspection access only to trusted users. The trusted-worker requirement is unchanged.
+
 ## API credential storage and upgrade
 
 The database now stores a one-way SHA-256 digest of each API key rather than the replayable key itself. Newly generated keys are high-entropy random values, returned only at creation. Existing keys are migrated during database initialization and keep working without changing client configuration. Key listings no longer display token fragments. Root credentials are authenticated against current configuration, not a stale database record.

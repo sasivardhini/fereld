@@ -419,7 +419,9 @@ async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     enforce_org_ownership(task.org_id, auth, "Task")
-    return task
+    # Result polling needs the result, status and failure information, not the
+    # original function bytes, credentials, invocation data or image build inputs.
+    return task.model_dump(exclude={"env", "secrets", "payload_b64", "invocation", "image_recipe"})
 
 class DebugEvalRequest(BaseModel):
     expression: str

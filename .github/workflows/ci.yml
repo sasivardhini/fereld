@@ -184,7 +184,9 @@ jobs:
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
           python -m pip install -e .
-      - name: Verify SDK to control plane to Docker worker
+      - name: Verify SDK execution and recovery after real worker loss
+        env:
+          FERELD_CI_WORKER_RECOVERY: "1"
         run: bash scripts/ci_runtime_smoke.sh
 
   clean-install:

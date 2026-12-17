@@ -8,6 +8,8 @@ GitHub Actions runs [ci.yml](../.github/workflows/ci.yml) on GitHub-hosted Ubunt
 
 The Compose hosting workflow also includes a disposable encrypted application recovery gate (`scripts/ci_application_recovery.py`). It checks exact database and file contents after source-project removal and rejects a deliberately failing verification command. This is a same-host CI exercise, not proof of physical-machine, GPU, model or database-host failover. Consult the workflow result for the release under test.
 
+The real Docker worker workflow includes a crash-recovery gate that waits for an actual container workload to start, terminates its worker process, and requires a newer fenced attempt and exactly one durable completed attempt on another worker. The two workers share a CI host. This does not guarantee exactly-once external effects or physical-host availability. Check the workflow result for the release under test.
+
 ## Manual checks
 
 Each of these was a one-off run on the maintainer's own hardware. None is repeated automatically.

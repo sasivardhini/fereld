@@ -8,6 +8,24 @@ from .dashboard_style import DASHBOARD_CSS
 
 router = APIRouter()
 
+# Status is polled frequently and must not contain execution inputs, resolved
+# secrets, serialized results, or debug locals. Use the dedicated task APIs
+# for result retrieval and logs.
+_TASK_SUMMARY_FIELDS = {
+    "task_id", "org_id", "app_name", "function_name", "image", "gpu", "cpu", "memory",
+    "status", "worker_id", "region", "sandbox", "retry_count", "attempt_count",
+    "worker_recovery_count", "max_worker_recoveries", "concurrency_limit", "created_at",
+    "started_at", "completed_at", "fencing_token", "dead_lettered",
+}
+_ENDPOINT_SUMMARY_FIELDS = {
+    "org_id", "app_name", "function_name", "method", "image", "gpu", "auth",
+    "is_asgi", "stream", "registered_at", "total_invocations", "timeout",
+}
+_CRON_SUMMARY_FIELDS = {
+    "job_key", "org_id", "app_name", "function_name", "schedule_type", "schedule_expr",
+    "image", "gpu", "timeout", "last_run_at", "next_run_at", "total_runs", "is_active",
+}
+
 @router.get("/api/status")
 async def get_system_status(auth: dict = Depends(require_role("read_only"))):
     org_id = auth.get("org_id", "default-org")
@@ -20,9 +38,10 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         if (ep.org_id or "default-org") == org_id
     ]
     org_tasks = [
-        t.dict() for t in state.tasks.values()
+        t for t in state.tasks.values()
         if (t.org_id or "default-org") == org_id
     ]
+    recent_tasks = sorted(org_tasks, key=lambda task: (task.created_at, task.task_id))[-50:]
 
     apps_map = {}
     for ep in org_endpoints:
@@ -67,9 +86,9 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
 
     return {
         "workers": [w.dict() for w in state.workers.values()],
-        "tasks": org_tasks[-50:],
-        "endpoints": [ep.dict() for ep in org_endpoints],
-        "cron_jobs": cron_jobs,
+        "tasks": [task.model_dump(include=_TASK_SUMMARY_FIELDS) for task in recent_tasks],
+        "endpoints": [ep.model_dump(include=_ENDPOINT_SUMMARY_FIELDS) for ep in org_endpoints],
+        "cron_jobs": [{key: value for key, value in job.items() if key in _CRON_SUMMARY_FIELDS} for job in cron_jobs],
         "secrets": secrets,
         "apps": list(apps_map.values()),
         "volumes": volumes_list,
