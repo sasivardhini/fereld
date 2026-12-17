@@ -1,18 +1,20 @@
 """Back up and verify recovery of a trusted, Git-backed Compose application."""
 
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 
-from .hosting import compose_prefix
-from .releases import _locked, _manifest, _project_dir, _read, release_manifest
+from .hosting import compose_action, compose_prefix
+from .releases import _locked, _manifest, _project_dir, _read, _save, release_manifest
 
 _METADATA = "backup.json"
 _SOURCE = "release.tar"
@@ -222,8 +224,17 @@ def _assert_unused_project(project, config):
             raise ValueError(f"Restore project would reuse an existing Docker {kind}; choose a new project name")
 
 
-def _restore(args, directory, destination):
+def _restored_compose(project, directory, recovery):
+    root = directory / recovery["directory"]
+    manifest = _manifest(root / "source", recovery["release"]["manifest"])
+    override = _manifest(root, "restore.yaml")
+    return compose_prefix(project, str(manifest)) + ["--file", str(override)]
+
+
+def _restore(args, directory, state, destination):
     started = time.monotonic()
+    if state["operations"] or "recovery" in state:
+        raise ValueError("Restore requires a new Fereld project name")
     metadata = json.loads((destination / _METADATA).read_text())
     if not isinstance(metadata, dict):
         raise ValueError("Backup metadata must be a JSON object")
@@ -255,8 +266,9 @@ def _restore(args, directory, destination):
             _read_archive(path)
 
     database = metadata["database"]
-    with tempfile.TemporaryDirectory(prefix="restore-", dir=directory) as temp:
-        root = Path(temp)
+    with ExitStack() as pending:
+        root = Path(tempfile.mkdtemp(prefix="restore-", dir=directory))
+        pending.callback(shutil.rmtree, root)
         source = root / "source"
         source.mkdir(mode=0o700)
         _read_archive(destination / _SOURCE, extract_to=source)
@@ -282,26 +294,56 @@ def _restore(args, directory, destination):
                     mount.setdefault("volume", {})["nocopy"] = True
                 lines.append("    volumes: " + json.dumps(mounts).replace("$", "$$"))
         override.write_text("\n".join(lines) + "\n")
-        base += ["--file", str(override)]
+        recovery = {"directory": root.name, "release": release, "captured_at": metadata["captured_at"],
+                    "verification_service": args.verify_service, "status": "running"}
+        base = _restored_compose(args.project, directory, recovery)
         _run(base + ["config", "--quiet"])
-        _run(base + ["create", "--no-build"])
-        for key in volumes:
-            with (destination / f"volume-{key}.tar").open("rb") as stream:
-                _run(_volume_command(image, config["volumes"][key]["name"], restore=True), stdin=stream)
-        wait = ["--wait", "--wait-timeout", str(args.wait_timeout)]
-        _run(base + ["up", "--detach", "--no-build", "--no-deps", *wait, database])
-        with (destination / _DATABASE).open("rb") as stream:
-            _run(base + ["exec", "-T", database, "sh", "-ec", _PG_ENV +
-                         'exec pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --host=127.0.0.1 --username="$user" --dbname="$db"'], stdin=stream)
-        _run(base + ["up", "--detach", "--no-build", *wait])
-        _run(base + ["exec", "-T", args.verify_service, *argv], stdout=subprocess.DEVNULL)
-    return {"project": args.project, "release": metadata["release"], "captured_at": metadata["captured_at"],
-            "duration_seconds": round(time.monotonic() - started, 3), "verification": "passed",
+        state["recovery"] = recovery
+        _save(directory, state)
+        pending.pop_all()
+        try:
+            _run(base + ["create", "--no-build"])
+            for key in volumes:
+                with (destination / f"volume-{key}.tar").open("rb") as stream:
+                    _run(_volume_command(image, config["volumes"][key]["name"], restore=True), stdin=stream)
+            wait = ["--wait", "--wait-timeout", str(args.wait_timeout)]
+            _run(base + ["up", "--detach", "--no-build", "--no-deps", *wait, database])
+            with (destination / _DATABASE).open("rb") as stream:
+                _run(base + ["exec", "-T", database, "sh", "-ec", _PG_ENV +
+                             'exec pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --host=127.0.0.1 --username="$user" --dbname="$db"'], stdin=stream)
+            _run(base + ["up", "--detach", "--no-build", *wait])
+            _run(base + ["exec", "-T", args.verify_service, *argv], stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            recovery["status"] = "failed"
+            _save(directory, state)
+            raise
+    recovery["status"] = "succeeded"
+    recovery["duration_seconds"] = round(time.monotonic() - started, 3)
+    _save(directory, state)
+    return {"project": args.project, "release": release, "captured_at": recovery["captured_at"],
+            "duration_seconds": recovery["duration_seconds"], "verification": "passed",
             "verification_service": args.verify_service}
+
+
+def run_recovery_lifecycle(args, directory, state):
+    recovery = state.get("recovery")
+    if recovery is None:
+        raise ValueError("No recorded restore for this project; supply --file for an operator-managed Compose project")
+    if recovery["status"] == "running" and args.host_action in ("start", "stop", "remove"):
+        recovery["status"] = "interrupted"
+        _save(directory, state)
+    if args.host_action == "start" and recovery["status"] != "succeeded":
+        raise ValueError("Start requires a verified restore")
+    base = _restored_compose(args.project, directory, recovery)
+    subprocess.run(compose_action(base, args.host_action, tail=getattr(args, "tail", 100),
+                                  follow=getattr(args, "follow", False)), check=True)
+    if args.host_action == "remove":
+        recovery["status"] = "removed"
+        _save(directory, state)
 
 
 def run_recovery(args, directory, state):
     destination = Path(args.backup_dir).expanduser().resolve()
     if args.host_action == "backup":
         return _backup(args, directory, state, destination)
-    return _restore(args, directory, destination)
+    return _restore(args, directory, state, destination)

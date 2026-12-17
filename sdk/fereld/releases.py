@@ -135,6 +135,10 @@ def run_release(args):
         if args.host_action == "rollback" and not args.yes:
             raise ValueError("Rollback requires --yes; application data is not rolled back")
         directory = _project_dir(args.project)
+        if args.host_action in ("status", "logs"):
+            from .recovery import run_recovery_lifecycle
+            run_recovery_lifecycle(args, directory, _read(directory))
+            return 0
         with _locked(directory):
             state = _read(directory)
             if args.host_action == "history":
@@ -144,6 +148,12 @@ def run_release(args):
                 from .recovery import run_recovery
                 print(json.dumps(run_recovery(args, directory, state), indent=2))
                 return 0
+            if args.host_action in ("start", "stop", "remove"):
+                from .recovery import run_recovery_lifecycle
+                run_recovery_lifecycle(args, directory, state)
+                return 0
+            if "recovery" in state:
+                raise ValueError("Use a separate project for Git deployments; this project is reserved for recovery")
             # A previous process may have died after modifying Docker but
             # before recording success. History preserves that uncertainty.
             for operation in state["operations"]:
