@@ -146,8 +146,8 @@ async def dashboard_ui():
         </div>
         <div class="flex items-center space-x-4">
             <div class="flex items-center gap-2 text-xs text-stone-600 border-l border-stone-200 pl-4">
-                <span id="auth-indicator" class="text-amber-700">Locked</span>
-                <input id="api-key-input" type="password" placeholder="API Key..." class="bg-white border border-stone-200 rounded px-2 py-1 text-xs text-stone-900 font-mono w-32 focus:outline-none focus:border-stone-500">
+                <span id="auth-indicator" role="status" class="text-amber-700">Locked</span>
+                <input id="api-key-input" aria-label="API key" type="password" placeholder="API Key..." class="bg-white border border-stone-200 rounded px-2 py-1 text-xs text-stone-900 font-mono w-32 focus:outline-none focus:border-stone-500">
                 <button onclick="saveApiKey()" class="px-2 py-1 bg-stone-900 hover:bg-stone-700 text-white rounded text-xs font-semibold">Unlock</button>
             </div>
         </div>
@@ -158,13 +158,13 @@ async def dashboard_ui():
         <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div>
                 <h3 class="font-semibold text-stone-900 text-sm flex items-center gap-2">
-                    <span>Connect Compute Node</span>
+                    <span>Connect a trusted worker</span>
                 </h3>
-                <p class="text-xs text-stone-600 mt-1">Run this command on any machine with Docker to turn it into a Fereld compute node:</p>
+                <p class="text-xs text-stone-600 mt-1">Create a single-use invitation on the control plane, then follow the <a class="underline" href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">worker enrollment guide</a>.</p>
             </div>
             <div class="bg-stone-50 border border-stone-200 rounded-lg px-4 py-2 text-xs font-mono text-stone-900 flex items-center gap-3">
-                <code>python agent/worker.py --token=$FERELD_CLUSTER_TOKEN</code>
-                <button onclick="navigator.clipboard.writeText('python agent/worker.py --token=$FERELD_CLUSTER_TOKEN'); alert('Copied!');" class="text-stone-600 hover:text-stone-900">Copy</button>
+                <code>fereld worker invite</code>
+                <button onclick="navigator.clipboard.writeText('fereld worker invite'); alert('Copied!');" class="text-stone-600 hover:text-stone-900">Copy</button>
             </div>
         </div>
 
@@ -172,33 +172,33 @@ async def dashboard_ui():
         <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Workers</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-workers">0</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-workers">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Active nodes</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Deployed Apps</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-apps">0</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-apps">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Apps deployed with fereld deploy</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Webhooks & ASGI</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-endpoints">0</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-endpoints">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Scale-to-zero</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Crons</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-cron">0</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-cron">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Background jobs</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Volumes</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-volumes">0</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-volumes">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">S3 / local disks</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-4">
                 <div class="text-xs font-medium text-stone-600 uppercase tracking-wider">Total Tasks</div>
-                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-total">0</div>
-                <div class="text-xs text-stone-500 mt-1">Recorded in the database</div>
+                <div class="text-2xl font-bold text-stone-900 mt-1" id="stat-total">&mdash;</div>
+                <div class="text-xs text-stone-500 mt-1">Tasks in this organization</div>
             </div>
         </div>
 
@@ -206,20 +206,20 @@ async def dashboard_ui():
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="flex items-center justify-between">
-                    <span class="text-xs uppercase font-medium text-stone-900">Task Throughput</span>
+                    <span class="text-xs uppercase font-medium text-stone-900">Recent tasks</span>
                     
                 </div>
-                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-recorded-tasks">0</div>
-                <div class="text-xs text-stone-600 mt-1">Persisted tasks recorded in database</div>
+                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-recorded-tasks">&mdash;</div>
+                <div class="text-xs text-stone-600 mt-1">Tasks returned by the status endpoint (up to 50)</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="text-xs uppercase font-medium text-stone-600">CPU Compute Consumed</div>
-                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-cpu-time">0.0s</div>
+                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-cpu-time">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Cumulative CPU core-seconds tracked</div>
             </div>
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="text-xs uppercase font-medium text-stone-600">GPU Hardware Runtime</div>
-                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-gpu-time">0.0s</div>
+                <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-gpu-time">&mdash;</div>
                 <div class="text-xs text-stone-500 mt-1">Total GPU time</div>
             </div>
         </div>
@@ -667,19 +667,15 @@ async def dashboard_ui():
       }
 
       async function refresh() {
+        const authInd = document.getElementById('auth-indicator');
         try {
           const res = await fetch('/api/status', { headers: authHeaders() });
-          const authInd = document.getElementById('auth-indicator');
           if (!res.ok) {
             if (authInd) {
               authInd.className = 'text-amber-700';
-              authInd.innerText = 'Enter API Key';
+              authInd.innerText = res.status === 401 || res.status === 403 ? 'Access denied or locked; data not current' : `Status unavailable (HTTP ${res.status}); data not current`;
             }
             return;
-          }
-          if (authInd) {
-            authInd.className = 'text-emerald-700';
-            authInd.innerText = 'Connected';
           }
           const data = await res.json();
 
@@ -689,7 +685,7 @@ async def dashboard_ui():
           document.getElementById('stat-endpoints').innerText = (data.endpoints || []).length;
           document.getElementById('stat-cron').innerText = (data.cron_jobs || []).length;
           document.getElementById('stat-volumes').innerText = (data.volumes || []).length;
-          document.getElementById('stat-total').innerText = data.tasks.length;
+          document.getElementById('stat-total').innerText = data.total_tasks ?? data.tasks.length;
 
           document.getElementById('worker-count-badge').innerText = `${data.workers.length} nodes`;
           document.getElementById('apps-count-badge').innerText = `${(data.apps || []).length} apps`;
@@ -820,7 +816,7 @@ async def dashboard_ui():
           // Workers table
           const wBody = document.getElementById('workers-tbody');
           if (data.workers.length === 0) {
-            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-stone-500 font-sans">No worker nodes connected. Run: <code>python agent/worker.py --token=$FERELD_CLUSTER_TOKEN</code></td></tr>';
+            wBody.innerHTML = '<tr><td colspan="8" class="px-5 py-6 text-center text-stone-500 font-sans">No workers connected. Create an invitation with <code>fereld worker invite</code>.</td></tr>';
           } else {
             wBody.innerHTML = data.workers.map(w => `
               <tr class="hover:bg-stone-50">
@@ -997,7 +993,15 @@ async def dashboard_ui():
               `).join('');
             }
           }
+          if (authInd) {
+            authInd.className = 'text-emerald-700';
+            authInd.innerText = `Updated ${new Date().toLocaleTimeString()}`;
+          }
         } catch (e) {
+          if (authInd) {
+            authInd.className = 'text-amber-700';
+            authInd.innerText = 'Status unavailable; data not current';
+          }
           console.error("Dashboard refresh error:", e);
         }
       }

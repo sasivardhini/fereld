@@ -26,7 +26,8 @@
     main { max-width: 760px; margin: 0 auto; padding: 48px 24px 80px; }
     nav {
       display: flex;
-      gap: 20px;
+      gap: 12px 20px;
+      flex-wrap: wrap;
       padding-bottom: 24px;
       margin-bottom: 40px;
       border-bottom: 1px solid var(--border);
@@ -60,6 +61,7 @@
     }
     code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; }
     a { color: var(--accent); }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -85,7 +87,7 @@
 </head>
 <body>
 <main>
-  <nav>
+  <nav aria-label="Main navigation">
     <a href="https://github.com/sasivardhini/fereld">GitHub</a>
     <a href="https://github.com/sasivardhini/fereld#readme">Docs</a>
     <a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects">Examples</a>
@@ -93,8 +95,8 @@
   </nav>
 
   <span class="badge">Developer preview · Apache 2.0</span>
-  <h1>Your machines. One cloud.</h1>
-  <p class="lead">Fereld is an open-source, self-hosted control plane for deploying applications, managed databases, distributed Python tasks, and AI inference across hardware you own.</p>
+  <h1>Run your apps on your own machines.</h1>
+  <p class="lead">Start a control plane on one machine. Connect another over SSH or HTTPS, run Python functions in Docker, and deploy Git or Compose applications.</p>
 
   <h2>Quickstart</h2>
   <p>On Linux or macOS, install uv and start Docker.</p>
@@ -115,7 +117,7 @@ if __name__ == "__main__":
 
   <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.8.0 stop</code>.</p>
 
-  <h2>Core capabilities</h2>
+  <h2>What you can try</h2>
   <div class="grid">
     <div class="card">
       <strong>Manifest deployments</strong>
@@ -123,17 +125,21 @@ if __name__ == "__main__":
     </div>
     <div class="card">
       <strong>GPU &amp; CPU scheduling</strong>
-      <span>UUID-pinned NVIDIA GPU reservations, lease-fenced workers, and Docker/gVisor isolation.</span>
+      <span>Run trusted CPU workloads in Docker. NVIDIA worker dispatch is experimental.</span>
     </div>
     <div class="card">
       <strong>Local AI inference</strong>
-      <span>OpenAI-compatible routing to Ollama, llama.cpp, vLLM, and SGLang endpoints.</span>
+      <span>Forward OpenAI-compatible requests to local model servers. Ollama has been tested; GPU-backed vLLM and SGLang are not yet qualified.</span>
     </div>
     <div class="card">
-      <strong>Agent-native MCP</strong>
-      <span>Plan infrastructure changes over MCP with server-issued, action-bound human approvals.</span>
+      <strong>Deployment approval over MCP</strong>
+      <span>Let a coding agent inspect the cluster and plan a deployment or rollback. An administrator must approve the exact action before execution.</span>
     </div>
   </div>
+
+  <h2>Restore an application on another host</h2>
+  <p>For supported Git-backed Compose projects with PostgreSQL and named volumes, Fereld can capture the application, store an encrypted Restic snapshot and run an application-specific check after restore. Capture requires a writer outage. Model weights, external credentials and production cutover are not recovered automatically.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/REHEARSAL.md">Run a recovery rehearsal</a> · <a href="https://github.com/sasivardhini/fereld/blob/main/docs/RELEASE_QUALIFICATION.md">Read the test evidence</a></p>
 
   <h2>Example projects</h2>
   <ul>
