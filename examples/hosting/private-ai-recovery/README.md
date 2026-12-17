@@ -29,24 +29,25 @@ first problem. It verifies:
 ## Run the drill
 
 Needs Fereld 1.8.0+, Docker with Compose, Python 3, about 3 GB of disk and
-internet access for the first setup. Run from a clone of the Fereld repository.
+internet access for the first setup. Recovery backs up the app's own Git
+repository, so copy this directory into a fresh one first (the Fereld
+repository itself contains symlinks, which recovery does not accept).
 
 ```sh
-cd examples/hosting/private-ai-recovery
+cp -R examples/hosting/private-ai-recovery ~/private-ai && cd ~/private-ai
+git init -q && git add . && git commit -qm "private AI app"
 python3 setup.py env ~/private-ai.env          # secrets stay outside Git
 set -a; . ~/private-ai.env; set +a
-fereld host git-deploy --project private-ai --repo ../../.. \
-  --file examples/hosting/private-ai-recovery/compose.yaml
+fereld host git-deploy --project private-ai --repo . --file compose.yaml
 python3 setup.py seed private-ai ~/private-ai.env
 set -a; . ~/private-ai.env; set +a              # now holds the upload hash and model digest
-fereld host git-deploy --project private-ai --repo ../../.. \
-  --file examples/hosting/private-ai-recovery/compose.yaml
+fereld host git-deploy --project private-ai --repo . --file compose.yaml
 python3 setup.py check private-ai               # must print RECOVERY CHECK PASSED
 ```
 
 Back up, then restore into a new project. On a second machine, copy the
-backup directory and `~/private-ai.env` there first, and pre-pull the four
-images if it has no internet access.
+backup directory, this directory and `~/private-ai.env` there first, and
+pre-pull the four images if it has no internet access.
 
 ```sh
 fereld host backup --project private-ai --database db \
@@ -58,6 +59,21 @@ fereld host restore --project private-ai-restored \
 
 For encrypted off-host storage and scheduled drills use `--restic` and
 `fereld host rehearse` as described in the [rehearsal guide](../../../docs/REHEARSAL.md).
+
+## Measured run
+
+One run on Docker Desktop 29.5.2 (macOS, Apple Silicon, CPU only), Fereld 1.8.0 plus
+the two recovery fixes in this change: the source project and all its volumes were deleted after the
+backup, then restored into a new project.
+
+| Step | Result |
+|---|---|
+| `fereld host backup` | 75.0 s, 672 MB model volume, 17 KB database dump |
+| `fereld host restore` with the check | 110.7 s, verification `passed` |
+| Checks after restore | all seven passed, including the model digest, Bob denied, and a new write |
+
+One small run on one machine. It is not a recovery-time guarantee and not a
+second-machine or GPU result.
 
 ## Limits
 
