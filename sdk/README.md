@@ -8,6 +8,10 @@ Open-source serverless Python compute platform for any GPU or CPU node.
 pip install fereld
 ```
 
+## Application recovery
+
+See the [operator guide](https://github.com/sasivardhini/fereld/blob/main/docs/REHEARSAL.md) for encrypted backup, verified restore and scheduled rehearsals with Docker Compose and Restic.
+
 ## Quickstart
 
 ```python

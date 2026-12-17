@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Fereld application recovery during the approved outage window
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

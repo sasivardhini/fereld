@@ -74,6 +74,8 @@ the selected application database and its files. PostgreSQL cluster-wide
 roles and grants, other databases, and live data on external systems require
 their own recovery procedures.
 
+For encrypted repository storage and scheduled verification, follow the [application rehearsal guide](REHEARSAL.md).
+
 ### Capture a backup
 
 ```sh

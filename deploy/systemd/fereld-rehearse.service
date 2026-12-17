@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up and rehearse recovery of a trusted Fereld application
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/fereld/rehearse.env
+ExecStart=/usr/bin/env fereld host rehearse --project ${PROJECT} --database ${DATABASE} --allow-downtime --verify-service ${CHECK_SERVICE} --verify-argv ${CHECK_ARGV}

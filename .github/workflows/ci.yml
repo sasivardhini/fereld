@@ -66,7 +66,10 @@ jobs:
         run: |
           twine check sdk/dist/*
           pip install --force-reinstall sdk/dist/*.whl
+          cd "$RUNNER_TEMP"
           fereld --help
+          python -I -c 'from fereld import recovery, dbrecovery, handover'
+          for action in backup restore rehearse runbook; do fereld host "$action" --help; done
 
       - name: Upload Distribution Artifacts
         uses: actions/upload-artifact@v4

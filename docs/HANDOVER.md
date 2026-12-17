@@ -2,6 +2,8 @@
 
 This guide is for the engineer who deploys an application with `fereld host` on a customer's machine and then hands it to the customer's IT owner. It covers one Docker host running one trusted Compose project. It assumes the same trust model as [hosting.md](hosting.md): whoever can run these commands controls Docker and therefore the host.
 
+For supported Git deployments, use the [application rehearsal](REHEARSAL.md) before handover. The database drill below covers a narrower scope.
+
 The workflow is:
 
 ```
