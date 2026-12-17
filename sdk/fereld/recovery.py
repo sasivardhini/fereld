@@ -185,7 +185,7 @@ def _backup(args, directory, state, destination):
             with path.open("xb") as stream:
                 _run(_volume_command(image, config["volumes"][key]["name"], restore=False), stdout=stream)
     finally:
-        _run(base + ["start", "--wait", *writers])
+        _run(base + ["up", "--detach", "--no-build", "--no-recreate", "--wait", "--wait-timeout", "120", *writers])
 
     for key in volumes:
         _read_archive(destination / f"volume-{key}.tar")

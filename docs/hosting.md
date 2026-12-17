@@ -39,7 +39,7 @@ For GitHub Actions, a trusted release pipeline can check out the approved commit
 
 This recovery profile covers a Git-backed Compose application with one PostgreSQL
 database and project-owned named volumes. Use a recent Docker Compose plugin
-with support for `config --hash`, `start --wait`, and the `!reset` merge tag.
+with support for `config --hash`, `up --wait`, and the `!reset` merge tag.
 
 Before deploying, pin every service image by registry digest. Use the official
 PostgreSQL image with a dedicated data volume, UTF-8 database, private Compose
