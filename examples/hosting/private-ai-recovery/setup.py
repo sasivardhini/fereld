@@ -59,8 +59,9 @@ def _container(project, service):
     return ids[0]
 
 
-def _exec(project, service, *argv, data=None):
-    return subprocess.run(["docker", "exec", "-i", _container(project, service), *argv],
+def _exec(project, service, *argv, data=None, user=None):
+    options = ["--user", user] if user else []
+    return subprocess.run(["docker", "exec", "-i", *options, _container(project, service), *argv],
                           input=data, check=True, capture_output=True, text=True).stdout
 
 
@@ -103,8 +104,8 @@ def cmd_seed(project, env_path):
     handbook = (f"Operations handbook. Section 4.2 Dispatch. The warehouse dispatch reference is {code}. "
                 "Quote it on every outbound pallet manifest.\n")
     playbook = "Sales playbook. Section 1. Offer annual billing first and confirm the renewal date in writing.\n"
-    _exec(project, "checker", "sh", "-c", "cat > /uploads/handbook.txt", data=handbook)
-    _exec(project, "checker", "sh", "-c", "cat > /uploads/playbook.txt", data=playbook)
+    _exec(project, "checker", "sh", "-c", "cat > /uploads/handbook.txt", data=handbook, user="0")
+    _exec(project, "checker", "sh", "-c", "cat > /uploads/playbook.txt", data=playbook, user="0")
     upload_sha = hashlib.sha256(handbook.encode()).hexdigest()
 
     _psql(project, (HERE / "schema.sql").read_text())
