@@ -33,7 +33,9 @@ import time
 import uuid
 
 ENGINE_PATTERNS = (
-    ("postgres", re.compile(r"(^|/)(postgres|postgis|pgvector|timescaledb[\w-]*|supabase/postgres)(:|@|$)|postgres", re.I)),
+    # Match the image's repository name exactly so PostgREST, postgres-exporter or
+    # postgres-meta sidecars are not mistaken for a database.
+    ("postgres", re.compile(r"(^|/)(postgres|postgresql|postgis|pgvector|timescaledb[\w-]*)(:|@|$)", re.I)),
     ("mariadb", re.compile(r"(^|/)mariadb(:|@|$)", re.I)),
     ("mysql", re.compile(r"(^|/)(mysql|percona)(:|@|$)", re.I)),
     ("mongo", re.compile(r"(^|/)mongo(db)?(:|@|$)", re.I)),
