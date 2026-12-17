@@ -102,7 +102,7 @@ Use a trusted SSH account on A with TCP forwarding allowed. Check the host key i
 uvx fereld@1.8.0 worker join --ssh user@machine-a --region remote
 ```
 
-Paste the invitation at the hidden prompt. Never paste the administrator key. The worker runs in the foreground and uses local port 18080 for the tunnel. Keep it open. For a control plane already served over HTTPS use `--server https://your-host.example` instead of `--ssh`. Remote plaintext HTTP is rejected.
+Paste the invitation at the hidden prompt. Never paste the administrator key. For automation, pass `--token /path/to/invitation` with an owner-only file (mode 0600) on first enrollment. Remove the file after use. The worker runs in the foreground and uses local port 18080 for the tunnel. Keep it open. For a control plane already served over HTTPS use `--server https://your-host.example` instead of `--ssh`. Remote plaintext HTTP is rejected.
 
 The per-server identity file in ~/.fereld/workers is private to the worker user. Restart with the same join command and destination to reuse it. Protect the SSH configuration and do not repoint a saved alias at another server. After revocation, remove only that worker's credential file before enrolling with a fresh invitation.
 

@@ -68,15 +68,22 @@ def _connection(args):
                 tunnel.wait()
 
 
-def _identity(server, destination):
+def _private_text(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+            raise RuntimeError("Credential files must be private regular files owned by this user (chmod 600).")
+        return stream.read(8192)
+
+
+def _identity(server, destination, token_file):
     root = Path.home() / ".fereld" / "workers"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = root / (hashlib.sha256(destination.encode()).hexdigest() + ".json")
     if path.exists():
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
-            raise RuntimeError(f"Expected a private credential file owned by this user at {path}")
-        identity = json.loads(path.read_text())
+        if token_file:
+            raise ValueError("This destination already has a saved identity. Omit --token to reconnect.")
+        identity = json.loads(_private_text(path))
         if identity["destination"] != destination:
             raise ValueError("Stored worker destination differs from the requested server.")
         return identity
@@ -86,7 +93,12 @@ def _identity(server, destination):
         health = session.get(server + "/health/ready", timeout=8, allow_redirects=False)
         if health.status_code != 200 or health.json().get("status") != "ready":
             raise RuntimeError("Control plane is not ready. Run fereld setup on the first machine.")
-        if sys.stdin.isatty():
+        if token_file:
+            try:
+                token = _private_text(Path(token_file).expanduser()).strip()
+            except OSError:
+                raise ValueError("--token expects the path to a readable private invitation file.") from None
+        elif sys.stdin.isatty():
             token = getpass.getpass("Paste the single-use invitation from 'fereld worker invite': ")
         else:
             token = sys.stdin.readline().strip()
@@ -162,7 +174,7 @@ def run_worker(args, request):
             raise ValueError("Use a positive container limit.")
         require_docker()
         with _connection(args) as (server, tunnel):
-            identity = _identity(server, "ssh:" + args.ssh if args.ssh else server)
+            identity = _identity(server, "ssh:" + args.ssh if args.ssh else server, args.token)
             worker = FereldWorker(server_url=server, token=identity["credential"],
                                   worker_id=identity["worker_id"], max_containers=args.max_containers,
                                   region=args.region)

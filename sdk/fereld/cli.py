@@ -1051,6 +1051,7 @@ def main():
     transport = w_join.add_mutually_exclusive_group(required=True)
     transport.add_argument("--ssh", help="Trusted SSH destination running fereld setup on port 8080")
     transport.add_argument("--server", help="HTTPS control plane origin or loopback URL")
+    w_join.add_argument("--token", metavar="FILE", help="Read the invitation from a private file instead of prompting")
     w_join.add_argument("--max-containers", type=int, default=4, help="Max concurrent container executions")
     w_join.add_argument("--region", default="local", help="Worker geographic region tag (e.g. 'local', 'us-east', 'eu-west')")
 
