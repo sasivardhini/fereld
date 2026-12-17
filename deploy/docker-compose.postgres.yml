@@ -3,7 +3,7 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: fereld
-      POSTGRES_PASSWORD: ${FERELD_PG_PASSWORD:-changeme_in_prod}
+      POSTGRES_PASSWORD: ${FERELD_PG_PASSWORD:?Set FERELD_PG_PASSWORD}
       POSTGRES_DB: fereld
     volumes:
       - pg_data:/var/lib/postgresql/data
@@ -15,7 +15,7 @@ services:
 
   control-plane:
     build:
-      context: .
+      context: ..
       dockerfile: deploy/docker/Dockerfile.control-plane
     depends_on:
       postgres:
@@ -23,7 +23,7 @@ services:
     environment:
       FERELD_HOST: 0.0.0.0
       FERELD_PORT: 8080
-      FERELD_DATABASE_URL: postgresql://fereld:${FERELD_PG_PASSWORD:-changeme_in_prod}@postgres:5432/fereld
+      FERELD_DATABASE_URL: postgresql://fereld:${FERELD_PG_PASSWORD:?Set FERELD_PG_PASSWORD}@postgres:5432/fereld
       FERELD_API_KEY: ${FERELD_API_KEY:?Set FERELD_API_KEY}
       FERELD_CLUSTER_TOKEN: ${FERELD_CLUSTER_TOKEN:?Set FERELD_CLUSTER_TOKEN}
       FERELD_MASTER_KEY: ${FERELD_MASTER_KEY:?Set FERELD_MASTER_KEY}

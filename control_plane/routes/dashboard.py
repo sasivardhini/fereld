@@ -139,7 +139,7 @@ async def dashboard_ui():
             </div>
             <div>
                 <h1 class="text-lg font-bold tracking-tight text-stone-900 flex items-center gap-2">
-                    Fereld <span class="text-xs bg-stone-100 text-stone-900 border border-stone-200 px-2 py-0.5 rounded-full font-mono">v1.7.0</span>
+                    Fereld <span class="text-xs bg-stone-100 text-stone-900 border border-stone-200 px-2 py-0.5 rounded-full font-mono">Developer preview</span>
                 </h1>
                 <p class="text-xs text-stone-600">Control plane dashboard</p>
             </div>
@@ -564,7 +564,7 @@ async def dashboard_ui():
             </div>
             <div class="p-5 space-y-3 bg-stone-50">
                 <div id="shell-output" class="w-full h-40 bg-white text-stone-700 font-mono text-xs p-4 rounded-lg overflow-y-auto border border-stone-200">
-                    <span class="text-emerald-700 font-bold">Fereld Shell v1.7.0</span><br>
+                    <span class="text-emerald-700 font-bold">Fereld Shell Developer preview</span><br>
                     Connecting interactive container PTY via WebSocket (/ws/shell)... Enter a command below.
                 </div>
                 <div class="flex gap-2">
