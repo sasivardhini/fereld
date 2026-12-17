@@ -101,7 +101,7 @@ def add_host_parser(subparsers):
             p.add_argument("--follow", action="store_true")
         if action == "remove":
             p.add_argument("--yes", action="store_true", help="Confirm removal of project containers and networks")
-    for action in ("git-deploy", "rollback", "history", "backup", "restore"):
+    for action in ("git-deploy", "rollback", "history", "backup", "restore", "rehearse"):
         p = sub.add_parser(action)
         p.add_argument("--project", required=True)
         if action == "git-deploy":
@@ -112,30 +112,32 @@ def add_host_parser(subparsers):
             p.add_argument("--release", required=True, help="Successful release ID from host history")
             p.add_argument("--yes", action="store_true")
         if action in ("backup", "restore"):
-            p.add_argument("--backup-dir", required=True, help="Backup directory on operator-managed storage")
-        if action == "backup":
+            storage = p.add_mutually_exclusive_group(required=True)
+            storage.add_argument("--backup-dir", help="Backup directory on operator-managed storage")
+            if action == "backup":
+                storage.add_argument("--restic", action="store_true", help="Upload to the configured encrypted Restic repository")
+            else:
+                storage.add_argument("--snapshot", help="Full Restic snapshot ID")
+        if action in ("backup", "rehearse"):
             p.add_argument("--database", required=True, help="Compose service using the official PostgreSQL image")
             p.add_argument("--allow-downtime", action="store_true", help="Allow stopping app services while backing up")
-        if action == "restore":
+        if action in ("restore", "rehearse"):
             p.add_argument("--verify-service", required=True, help="Compose service containing the application check")
             p.add_argument("--verify-argv", required=True, help="JSON array for a read-only command that checks data, files and inference")
-        if action in ("git-deploy", "rollback", "restore"):
+        if action in ("git-deploy", "rollback", "restore", "rehearse"):
             p.add_argument("--wait-timeout", type=int, default=120)
         if action in ("git-deploy", "rollback"):
             p.add_argument("--no-snapshot", action="store_true", help="Skip the pre-deploy database backup")
             p.add_argument("--no-harden", action="store_true", help="Do not add restart policies or host.docker.internal")
     from .dbrecovery import add_db_recovery_actions
     add_db_recovery_actions(sub)
-    try:
-        from .handover import add_handover_actions
-        add_handover_actions(sub)
-    except ImportError:
-        pass
+    from .handover import add_handover_actions
+    add_handover_actions(sub)
     return parser
 
 
 def run_host(args):
-    if args.host_action in ("git-deploy", "rollback", "history", "backup", "restore"):
+    if args.host_action in ("git-deploy", "rollback", "history", "backup", "restore", "rehearse"):
         from .releases import run_release
         return run_release(args)
     from .dbrecovery import DB_RECOVERY_ACTIONS, run_db_recovery

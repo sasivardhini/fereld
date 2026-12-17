@@ -576,8 +576,40 @@ def _release_section(state):
     return lines
 
 
+def _application_section(state):
+    from .dbrecovery import verify_report
+    lines = ["## Application recovery", ""]
+    records = state["history"].get("application_backups", [])
+    if not records:
+        return lines + ["No application recovery record. Database checks alone do not verify the application."]
+    record = records[-1]
+    if not verify_report(record):
+        return lines + ["**Unverified application record.** Check for interruption, missing key or edits before use."]
+    action = {"rehearse": "rehearsal", "backup": "backup"}[record["action"]]
+    lines.append(f"Latest {action} at {_ts(record['started_at'])} — **{record['status']}** (local HMAC verified).")
+    if record["status"] != "succeeded":
+        return lines + ["Investigate the failure before handover. No recovery pass for this attempt."]
+    lines += [f"- Release `{record['release']}`, captured {_ts(record['captured_at'])}",
+              f"- Backup manifest SHA-256 `{record['metadata_sha256']}`"]
+    if record["release"] != (state["history"].get("current") or {}).get("id"):
+        lines.append("**This backup covers a different release than the current deployment.**")
+    if "drill" in record:
+        drill = record["drill"]
+        lines += [f"- Application check passed in `{drill['verification_service']}` on `{drill['project']}`.",
+                  f"- Restore {drill['duration_seconds']}s. Retrieval through cleanup {record['retrieval_through_cleanup_seconds']}s.",
+                  f"- Verification argv SHA-256 `{record['verification_sha256']}`"]
+    else:
+        lines.append("No application rehearsal recorded for this backup.")
+    storage = ["--snapshot", record["snapshot"]] if "snapshot" in record else ["--backup-dir", record["backup_dir"]]
+    lines += ["", "On a replacement host, supply the original environment, storage access and approved verification command.",
+              "Use a fresh project name. This does not switch live traffic.", "", "~~~sh",
+              'fereld host restore --project "${NEW_PROJECT:?}" ' + shlex.join(storage) +
+              ' --verify-service "${CHECK_SERVICE:?}" --verify-argv "${CHECK_ARGV:?}"', "~~~"]
+    return lines
+
+
 def _backups_section(state):
-    lines = ["## Backups", ""]
+    lines = ["## Database backups", ""]
     if not state["backups"]:
         return lines + ["**No backups recorded.** Run a backup and a restore drill before handover."]
     lines += _table(["Backup ID", "Created", "Service", "Engine", "Size", "Reason", "File", "SHA-256"], [
@@ -589,7 +621,7 @@ def _backups_section(state):
 
 
 def _drill_section(state):
-    lines = ["## Latest restore drill", ""]
+    lines = ["## Latest database restore drill", ""]
     if not state["drills"]:
         return lines + ["**No restore drill recorded.** A backup that has never been restored is not a proven backup."]
     d = state["drills"][0]
@@ -635,7 +667,7 @@ def _commands_section(state):
         ("Roll back to the previous release (code/config only, not data)", f"fereld host history --project {p}\n{rollback}"),
         ("Backup", f"fereld host db-backup {common}\nfereld host db-backups --project {p}"),
         ("Isolated restore drill (does not touch live data)", f"fereld host drill {common}"),
-        ("Restore into the live service (destructive; take a fresh backup first)", f"fereld host db-restore {common} --backup {latest_backup} --yes"),
+        ("Restore database into an isolated target", f"fereld host db-restore {common} --backup {latest_backup} --yes"),
         ("Pre-change checks", f"fereld host preflight {common}"),
     ]
     lines = ["## Operating commands", ""]
@@ -651,6 +683,7 @@ def render_runbook(state):
              "Regenerate after every deploy, backup or drill; this file is a snapshot.", "",
              f"- Compose file: `{state['file']}`", f"- Compose project: `{p}`", f"- Fereld state directory: `{state['state_dir']}`", ""]
     lines += _services_section(state) + [""] + _volumes_section(state) + [""] + _release_section(state) + [""]
+    lines += _application_section(state) + [""]
     lines += _backups_section(state) + [""] + _drill_section(state) + [""] + _verification_section(state) + [""]
     lines += _commands_section(state)
     lines += ["## Where things live", "",
@@ -666,7 +699,7 @@ def render_runbook(state):
     lines += ["", "## Known limits", "",
               "- Rollback reapplies the previous release's source and Compose configuration. It does **not** revert database or volume "
               "data; schema migrations are not reversed. Reverting data requires restoring a backup.",
-              "- Backups are written to this host's disk. A disk or host loss destroys them together with the data. Copy them off-host "
+              "- Database-only backups are written to this host's disk. A disk or host loss destroys them together with the data. Copy them off-host "
               "(object storage, another machine) on a schedule and test restoring from that copy.",
               "- A restore drill proves a backup restored into an isolated copy at that moment; it does not prove future backups.",
               "- Mutable image tags can change between deploys. Pin digests (shown above) for reproducible rollbacks.",

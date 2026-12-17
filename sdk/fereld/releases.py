@@ -148,7 +148,7 @@ def run_release(args):
             if args.host_action == "history":
                 print(json.dumps(state, indent=2))
                 return 0
-            if args.host_action in ("backup", "restore"):
+            if args.host_action in ("backup", "restore", "rehearse"):
                 from .recovery import run_recovery
                 print(json.dumps(run_recovery(args, directory, state), indent=2))
                 return 0

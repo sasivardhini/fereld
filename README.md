@@ -17,6 +17,10 @@ Governance and continuity: [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAIN
 
 The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
 
+## Application recovery
+
+[Rehearse an encrypted restore](docs/REHEARSAL.md) for a Git-backed Compose app with PostgreSQL and named volumes. Capture requires a writer outage. The verification command runs inside the restored app.
+
 ## Quickstart
 
 Requirements: Linux or macOS, Python 3.9 or newer, and a running Docker daemon.

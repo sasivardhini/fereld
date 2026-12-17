@@ -1,6 +1,7 @@
 """Back up and verify recovery of a trusted, Git-backed Compose application."""
 
 from contextlib import ExitStack
+from copy import copy
 import hashlib
 import json
 import os
@@ -12,7 +13,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import uuid
 
+from .dbrecovery import sign_report
 from .hosting import compose_action, compose_prefix, hardening_override
 from .releases import _locked, _manifest, _project_dir, _read, _save, release_manifest
 
@@ -179,6 +182,8 @@ def _backup(args, directory, state, destination):
     if not args.allow_downtime:
         raise ValueError("Backup requires --allow-downtime to quiesce application writers")
     release, base, config, image, volumes, hardened = _backup_plan(args.project, args.database, directory, state)
+    if args.host_action == "rehearse" and args.verify_service not in config["services"].keys() - {args.database}:
+        raise ValueError("Verification requires an application service")
     checkout = directory / "releases" / release["id"]
 
     destination.mkdir(mode=0o700)
@@ -244,10 +249,21 @@ def _restored_compose(project, directory, recovery):
     return compose_prefix(project, str(manifest), (_manifest(root, name) for name in recovery["overrides"]))
 
 
-def _restore(args, directory, state, destination):
+def _verification(args):
+    if not 1 <= args.wait_timeout <= 3600:
+        raise ValueError("Wait timeout must be 1-3600 seconds")
+    argv = json.loads(args.verify_argv)
+    if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item and "\0" not in item for item in argv):
+        raise ValueError("Verification command must be a JSON array of nonempty arguments")
+    return argv
+
+
+def _restore(args, directory, state, destination, *, rehearsal_digest=None):
     started = time.monotonic()
     if state["operations"] or "recovery" in state:
         raise ValueError("Restore requires a new Fereld project name")
+    if rehearsal_digest and _digest(destination / _METADATA) != rehearsal_digest:
+        raise ValueError("Retrieved metadata differs from the captured backup")
     metadata = json.loads((destination / _METADATA).read_text())
     if not isinstance(metadata, dict):
         raise ValueError("Backup metadata must be a JSON object")
@@ -258,11 +274,7 @@ def _restore(args, directory, state, destination):
         raise ValueError("Backup metadata is incomplete")
     if args.project == metadata["project"]:
         raise ValueError("The restore project must differ from the original project")
-    if not 1 <= args.wait_timeout <= 3600:
-        raise ValueError("Wait timeout must be 1-3600 seconds")
-    argv = json.loads(args.verify_argv)
-    if not isinstance(argv, list) or not argv or not all(isinstance(item, str) and item and "\0" not in item for item in argv):
-        raise ValueError("Verification command must be a JSON array of nonempty arguments")
+    argv = _verification(args)
     volumes = metadata["volumes"]
     if not isinstance(volumes, list) or not all(
         isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", key) for key in volumes
@@ -310,12 +322,20 @@ def _restore(args, directory, state, destination):
                 for mount in mounts:
                     mount.setdefault("volume", {})["nocopy"] = True
                 lines.append("    volumes: " + json.dumps(mounts).replace("$", "$$"))
+        if rehearsal_digest:
+            lines.append("networks:")
+            for name in config["networks"]:
+                lines.append(f"  {json.dumps(name)}: {{internal: true}}")
         override.write_text("\n".join(lines) + "\n")
         overrides.append(override.name)
         recovery = {"directory": root.name, "release": release, "captured_at": metadata["captured_at"],
                     "verification_service": args.verify_service, "status": "running", "overrides": overrides}
         base = _restored_compose(args.project, directory, recovery)
-        _run(base + ["config", "--quiet"])
+        resolved = json.loads(_output(base + ["config", "--format", "json"]))
+        if any(service.get("ports") for service in resolved["services"].values()):
+            raise ValueError("Restore must not publish ports")
+        if rehearsal_digest and any(not net.get("internal") for net in resolved["networks"].values()):
+            raise ValueError("Rehearsals require internal networks")
         state["recovery"] = recovery
         _save(directory, state)
         pending.pop_all()
@@ -330,8 +350,11 @@ def _restore(args, directory, state, destination):
                 _run(base + ["exec", "-T", database, "sh", "-ec", _PG_ENV +
                              'exec pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --host=127.0.0.1 --username="$user" --dbname="$db"'], stdin=stream)
             _run(base + ["up", "--detach", "--no-build", *wait])
-            _run(base + ["exec", "-T", args.verify_service, *argv], stdout=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+            try:
+                _run(base + ["exec", "-T", args.verify_service, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except subprocess.SubprocessError:
+                raise ValueError("Application verification failed or timed out") from None
+        except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
             recovery["status"] = "failed"
             _save(directory, state)
             raise
@@ -360,8 +383,93 @@ def run_recovery_lifecycle(args, directory, state):
         _save(directory, state)
 
 
+def _snapshot_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("Use a full, immutable Restic snapshot ID")
+    return value
+
+
+def _retrieve(args, directory, state, snapshot, digest=None):
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        _run(["restic", "restore", _snapshot_id(snapshot), "--target", staging, "--verify"])
+        result = _restore(args, directory, state, Path(staging), rehearsal_digest=digest)
+        return {**result, "snapshot": snapshot}
+
+
+def _rehearse(args, snapshot, digest):
+    target = copy(args)
+    target.project = "fereld-drill-" + uuid.uuid4().hex
+    directory = _project_dir(target.project)
+    with _locked(directory):
+        state = _read(directory)
+        if state["operations"] or "recovery" in state:
+            raise ValueError("Rehearsal project already exists")
+        try:
+            return _retrieve(target, directory, state, snapshot, digest)
+        finally:
+            if "recovery" in state:
+                base = _restored_compose(target.project, directory, state["recovery"])
+                _run(base + ["down", "--volumes"])
+                state["recovery"]["status"] = "removed"
+                _save(directory, state)
+                shutil.rmtree(directory / state["recovery"]["directory"])
+
+
 def run_recovery(args, directory, state):
-    destination = Path(args.backup_dir).expanduser().resolve()
-    if args.host_action == "backup":
-        return _backup(args, directory, state, destination)
-    return _restore(args, directory, state, destination)
+    rehearse = args.host_action == "rehearse"
+    encrypted = rehearse or args.backup_dir is None
+    if encrypted:
+        if not os.environ.get("RESTIC_REPOSITORY") or not os.environ.get("RESTIC_PASSWORD_FILE"):
+            raise ValueError("Set RESTIC_REPOSITORY and RESTIC_PASSWORD_FILE for encrypted storage")
+        repository = os.environ["RESTIC_REPOSITORY"]
+        if ":" not in repository and not Path(repository).is_absolute():
+            raise ValueError("Use an absolute path for local Restic storage")
+        if not Path(os.environ["RESTIC_PASSWORD_FILE"]).is_absolute():
+            raise ValueError("Use an absolute RESTIC_PASSWORD_FILE path")
+        if args.host_action == "restore":
+            return _retrieve(args, directory, state, args.snapshot)
+    elif args.host_action == "restore":
+        return _restore(args, directory, state, Path(args.backup_dir).expanduser().resolve())
+
+    record = {"started_at": time.time(), "status": "running", "database": args.database,
+              "action": args.host_action}
+    if rehearse:
+        record["verification_service"] = args.verify_service
+        record["verification_sha256"] = hashlib.sha256(json.dumps(_verification(args)).encode()).hexdigest()
+    state.setdefault("application_backups", []).append(record)
+    _save(directory, state)
+    try:
+        with ExitStack() as staging:
+            if encrypted:
+                _run(["restic", "cat", "config"], stdout=subprocess.DEVNULL)
+                destination = Path(staging.enter_context(tempfile.TemporaryDirectory(dir=directory))) / "bundle"
+            else:
+                destination = Path(args.backup_dir).expanduser().resolve()
+            result = _backup(args, directory, state, destination)
+            record.update(captured_at=result["captured_at"], release=result["release"]["id"],
+                          metadata_sha256=_digest(destination / _METADATA))
+            if encrypted:
+                output = _run(["restic", "--json", "backup", "--tag", "fereld-" + args.project, "."],
+                              cwd=destination, stdout=subprocess.PIPE, text=True).stdout
+                summaries = [item for item in map(json.loads, output.splitlines()) if item.get("message_type") == "summary"]
+                if len(summaries) != 1:
+                    raise ValueError("Expected one Restic backup summary")
+                record["snapshot"] = _snapshot_id(summaries[0].get("snapshot_id"))
+                result.pop("backup_dir")
+                result["snapshot"] = record["snapshot"]
+            else:
+                record["backup_dir"] = result["backup_dir"]
+        if rehearse:
+            _save(directory, state)
+            started = time.monotonic()
+            record["drill"] = _rehearse(args, record["snapshot"], record["metadata_sha256"])
+            record["retrieval_through_cleanup_seconds"] = round(time.monotonic() - started, 3)
+            result["rehearsal"] = record["drill"]
+        record["status"] = "succeeded"
+        return result
+    finally:
+        if record["status"] == "running":
+            record["status"] = "failed"
+        record["finished_at"] = time.time()
+        sign_report(record)
+        _save(directory, state)
