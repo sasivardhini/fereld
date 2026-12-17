@@ -1,0 +1,58 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "Sasivardhini S",
+    "email": "sasivardhinisrinivasan@gmail.com",
+    "description": "Independent open-source developer and maintainer of Fereld, based in India.",
+    "webpageUrl": {
+      "url": "https://github.com/sasivardhini/fereld"
+    }
+  },
+  "projects": [
+    {
+      "guid": "fereld",
+      "name": "Fereld",
+      "description": "Fereld is an Apache-2.0 developer preview for deploying apps and running Python tasks on computers the operator controls. A control plane schedules work on connected Docker workers and manages application releases and rollbacks.",
+      "webpageUrl": {
+        "url": "https://github.com/sasivardhini/fereld"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/sasivardhini/fereld"
+      },
+      "licenses": [
+        "spdx:Apache-2.0"
+      ],
+      "tags": [
+        "developer-tools",
+        "self-hosted",
+        "distributed-computing",
+        "python"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "grant-coordination",
+        "type": "other",
+        "description": "Please contact the maintainer to coordinate grant administration and disbursement privately."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "fereld-maintenance",
+        "status": "active",
+        "name": "Fereld developer-preview hardening and maintenance",
+        "description": "Proposed six-month budget: INR 150,000 maintainer time (INR 25,000 per month), INR 30,000 GPU hardware testing, INR 25,000 security review, INR 20,000 infrastructure testing, and INR 15,000 documentation and community onboarding. Intended outcomes: documented multi-machine test results, clearer deployment and recovery guidance, and a prioritized list of fixes from the security review.",
+        "amount": 240000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "grant-coordination"
+        ]
+      }
+    ]
+  }
+}
