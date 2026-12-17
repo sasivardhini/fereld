@@ -89,3 +89,30 @@ class ArtifactUploadStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["deduplicated"])
         self.assertEqual(list(self.directory.iterdir()), [self.directory / sha])
         self.save_blob.assert_not_called()
+
+    async def test_manifest_uses_stored_blob_sizes(self):
+        sha = hashlib.sha256(b"good").hexdigest()
+        (self.directory / sha).write_bytes(b"good")
+        self.get_blob.return_value = {"size_bytes": 4}
+        req = artifacts.ArtifactRegisterRequest(
+            name="test", manifest={"weights": {"sha256": sha, "size": 4}}, total_bytes=999,
+        )
+        with patch.object(artifacts.Database, "save_artifact") as save:
+            result = await artifacts.register_artifact(req, self.auth)
+        self.assertEqual(result["total_bytes"], 4)
+        self.assertEqual(save.call_args.args[3], 4)
+        self.assertEqual(save.call_args.args[2]["weights"]["size_bytes"], 4)
+
+    async def test_manifest_rejects_wrong_size_or_missing_file(self):
+        sha = hashlib.sha256(b"good").hexdigest()
+        self.get_blob.return_value = {"size_bytes": 4}
+        req = artifacts.ArtifactRegisterRequest(name="test", manifest={"weights": {"sha256": sha, "size_bytes": 5}})
+        with patch.object(artifacts.Database, "save_artifact") as save:
+            with self.assertRaises(HTTPException) as missing:
+                await artifacts.register_artifact(req, self.auth)
+            self.assertEqual(missing.exception.status_code, 409)
+            (self.directory / sha).write_bytes(b"good")
+            with self.assertRaises(HTTPException) as invalid:
+                await artifacts.register_artifact(req, self.auth)
+            self.assertEqual(invalid.exception.status_code, 400)
+            save.assert_not_called()

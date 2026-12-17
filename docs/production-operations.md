@@ -43,7 +43,7 @@ Manual wallet credits are root-admin only. Usage debits with a task ID are idemp
 
 Only real joined workers provide capacity. Setting a cloud provider name alone does not enable provisioning.
 
-Artifact blob uploads are streamed to a temporary file and verified before publication. The existing FERELD_MAX_REQUEST_BYTES limit (32 MiB by default) also applies to uploads without Content-Length. Increase the limit deliberately if needed; this is not resumable or multipart model storage.
+Artifact blob uploads are streamed to a temporary file and verified before publication. The existing FERELD_MAX_REQUEST_BYTES limit (32 MiB by default) also applies to uploads without Content-Length. Increase the limit deliberately if needed; this is not resumable or multipart model storage. SDK transfers also use bounded reads and verify the blob before replacing an existing destination file. Registration derives byte counts from stored blobs. A directory download is not transactional; deploy only after every required file passes verification.
 
 ## Release gates
 

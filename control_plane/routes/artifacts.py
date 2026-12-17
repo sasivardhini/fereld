@@ -34,22 +34,34 @@ class ArtifactRegisterRequest(BaseModel):
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
     org_id = auth["org_id"]
+    canonical_manifest = {}
+    total_bytes = 0
     for filename, entry in req.manifest.items():
         path = PurePosixPath(filename)
         if not path.parts or path.is_absolute() or ".." in path.parts or '\\' in filename:
             raise HTTPException(status_code=400, detail="Artifact paths must be relative POSIX paths")
+        if str(path) != filename:
+            raise HTTPException(status_code=400, detail="Artifact paths must be canonical")
         if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
             raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
         sha = _validate_sha256(entry["sha256"])
-        if not Database.get_artifact_blob(sha, org_id):
+        blob = Database.get_artifact_blob(sha, org_id)
+        if not blob or not os.path.isfile(os.path.join(BLOBS_DIR, sha)):
             raise HTTPException(status_code=409, detail="Upload each referenced blob before registering the artifact")
-    Database.save_artifact(req.name, req.version, req.manifest, req.total_bytes, org_id=org_id)
+        size = blob["size_bytes"]
+        for field in ("size", "size_bytes"):
+            if field in entry and (type(entry[field]) is not int or entry[field] != size):
+                raise HTTPException(status_code=400, detail="Manifest size does not match stored blob")
+        canonical_manifest[filename] = {**entry, "sha256": sha, "size_bytes": size}
+        total_bytes += size
+    # Never trust a client-supplied aggregate size.
+    Database.save_artifact(req.name, req.version, canonical_manifest, total_bytes, org_id=org_id)
     return {
         "status": "REGISTERED",
         "org_id": org_id,
         "name": req.name,
         "version": req.version,
-        "total_bytes": req.total_bytes,
+        "total_bytes": total_bytes,
         "file_count": len(req.manifest)
     }
 

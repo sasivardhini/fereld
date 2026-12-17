@@ -1,18 +1,40 @@
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import hashlib
 import json
+import re
+import tempfile
 import urllib.request
 import urllib.error
 from typing import Optional, Dict, Any
 from .config import config
 
+_CHUNK_BYTES = 1024 * 1024
+
+
+def _hash_stream(stream):
+    digest = hashlib.sha256()
+    size = 0
+    while True:
+        chunk = stream.read(_CHUNK_BYTES)
+        if not chunk:
+            break
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _artifact_filename(name):
+    path = PurePosixPath(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name:
+        raise ValueError("Artifact paths must be relative POSIX paths")
+    if str(path) != name:
+        raise ValueError("Artifact paths must be canonical")
+    return path
+
+
 class Artifact:
-    """
-    Fereld Content-Addressable Model Artifact Hub.
-    Provides versioned storage, chunk-level deduplication, SHA-256 integrity verification,
-    and fast direct filesystem mounting for machine learning model weights, checkpoints, and tokenizers.
-    """
+    """Versioned file storage with whole-file SHA-256 deduplication."""
     def __init__(self, name: str, version: str = "v1"):
         self.name = name
         self.version = version
@@ -24,56 +46,45 @@ class Artifact:
             raise FileNotFoundError(f"Local file '{local_path}' not found")
 
         remote_name = remote_filename or os.path.basename(local_path)
-        with open(local_path, "rb") as f:
-            data = f.read()
+        _artifact_filename(remote_name)
+        with open(local_path, "rb") as stream:
+            sha256, size_bytes = _hash_stream(stream)
+            stream.seek(0)
+            self._upload_blob(stream, sha256, size_bytes)
 
-        sha256 = hashlib.sha256(data).hexdigest()
-        size_bytes = len(data)
-
-        # 1. Check if blob already exists on control plane (CAS Deduplication)
-        check_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}/check"
-        check_req = urllib.request.Request(
-            check_url,
-            headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
-        )
-        blob_exists = False
+        previous = self._manifest.copy()
+        self._manifest[remote_name] = {"sha256": sha256, "size_bytes": size_bytes}
         try:
-            with urllib.request.urlopen(check_req, timeout=5) as res:
-                check_data = json.loads(res.read().decode())
-                if check_data.get("exists"):
-                    blob_exists = True
-                    print(f"[Deduplicated Blob] {remote_name} (sha256={sha256[:12]}...) reused existing blob (0 bytes transferred)")
+            self._sync_manifest()
         except Exception:
-            blob_exists = False
-
-        # 2. Upload blob only if not already present
-        if not blob_exists:
-            upload_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
-            req = urllib.request.Request(
-                upload_url,
-                data=data,
-                headers={
-                    "Authorization": f"Bearer {config.api_key}",
-                    "Content-Type": "application/octet-stream",
-                    "User-Agent": "Fereld-SDK"
-                },
-                method="POST"
-            )
-            try:
-                with urllib.request.urlopen(req, timeout=30) as res:
-                    json.loads(res.read().decode())
-                    print(f"⬆ [Uploaded Blob] {remote_name} ({size_bytes / 1024:.1f} KB, sha256={sha256[:12]}...)")
-            except urllib.error.HTTPError as e:
-                raise RuntimeError(f"Failed to upload blob: {e.read().decode()}")
-
-        self._manifest[remote_name] = {
-            "sha256": sha256,
-            "size_bytes": size_bytes
-        }
-
-        # Update registry manifest
-        self._sync_manifest()
+            self._manifest = previous
+            raise
         return self._manifest[remote_name]
+
+    def _upload_blob(self, stream, sha256, size_bytes):
+        headers = {"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"}
+        url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
+        check_req = urllib.request.Request(url + "/check", headers=headers)
+        with urllib.request.urlopen(check_req, timeout=5) as response:
+            existing = json.load(response)
+        if existing.get("exists"):
+            if existing.get("size_bytes") != size_bytes:
+                raise ValueError("Stored blob size differs from local file")
+            return
+
+        req = urllib.request.Request(
+            url,
+            data=stream,
+            headers={**headers, "Content-Type": "application/octet-stream", "Content-Length": str(size_bytes)},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                result = json.load(response)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"Blob upload failed (HTTP {exc.code})") from exc
+        if result.get("sha256") != sha256 or result.get("size_bytes") != size_bytes:
+            raise ValueError("Upload response does not match the local file")
 
     def upload_dir(self, dir_path: str) -> Dict[str, Any]:
         """Uploads an entire directory of model files (safetensors, configs, vocab)."""
@@ -83,7 +94,7 @@ class Artifact:
         for root, _, files in os.walk(dir_path):
             for file in files:
                 full_path = os.path.join(root, file)
-                rel_path = os.path.relpath(full_path, dir_path)
+                rel_path = Path(full_path).relative_to(dir_path).as_posix()
                 self.upload_file(full_path, remote_filename=rel_path)
 
         return self.manifest()
@@ -130,28 +141,54 @@ class Artifact:
         m = self.manifest()
         file_manifest = m.get("manifest", {})
 
+        # Validate the full manifest before creating files. Each file is committed
+        # atomically after its digest matches; an entire directory is not transactional.
+        entries = []
         for filename, meta in file_manifest.items():
+            path = _artifact_filename(filename)
             sha256 = meta["sha256"]
-            out_file = (destination / filename).resolve()
+            if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", sha256):
+                raise ValueError("Invalid artifact digest")
+            size = meta.get("size_bytes", meta.get("size"))
+            if size is not None and (type(size) is not int or size < 0):
+                raise ValueError("Invalid artifact size")
+            out_file = (destination / path).resolve()
             if out_file == destination or not out_file.is_relative_to(destination):
                 raise ValueError(f"Artifact path escapes the download destination: {filename}")
+            entries.append((out_file, sha256.lower(), size))
+        for out_file, sha256, size in entries:
             out_file.parent.mkdir(parents=True, exist_ok=True)
+            self._download_blob(out_file, sha256, size)
 
-            blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
-            req = urllib.request.Request(
-                blob_url,
-                headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
-            )
-            with urllib.request.urlopen(req, timeout=30) as res:
-                content = res.read()
-
-            actual_sha = hashlib.sha256(content).hexdigest()
-            if actual_sha != sha256:
-                raise ValueError(f"Checksum mismatch for '{filename}'! Expected {sha256}, got {actual_sha}")
-
-            with open(out_file, "wb") as f:
-                f.write(content)
-            print(f"[Downloaded] {filename} -> {out_file}")
+    def _download_blob(self, out_file, sha256, expected_size):
+        blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
+        req = urllib.request.Request(
+            blob_url, headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
+        )
+        staged = None
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                with tempfile.NamedTemporaryFile(dir=out_file.parent, delete=False) as stream:
+                    staged = Path(stream.name)
+                    while True:
+                        chunk = response.read(_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if expected_size is not None and size > expected_size:
+                            raise ValueError("Artifact exceeds recorded size")
+                        digest.update(chunk)
+                        stream.write(chunk)
+                    if digest.hexdigest() != sha256 or (expected_size is not None and size != expected_size):
+                        raise ValueError(f"Checksum or size mismatch for '{out_file.name}'")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            os.replace(staged, out_file)
+        finally:
+            if staged is not None:
+                staged.unlink(missing_ok=True)
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:
         """
