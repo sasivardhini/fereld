@@ -43,7 +43,7 @@ def collect_diagnostics(api_url: str = "http://127.0.0.1:8080") -> Dict[str, Any
         "os": platform.system().lower(),
         "arch": arch_norm,
         "python": sys.version.split()[0],
-        "python_ok": sys.version_info >= (3, 9),
+        "python_ok": sys.version_info >= (3, 10),
         "docker_installed": bool(docker_bin),
         "docker_daemon_ok": docker_ok,
         "gvisor_runsc_installed": runsc_ok,

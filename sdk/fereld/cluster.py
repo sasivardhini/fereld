@@ -1,5 +1,4 @@
-"""Start and stop the services owned by this checkout."""
-import argparse
+"""Manage the local Fereld control plane and Docker worker."""
 from contextlib import contextmanager
 import fcntl
 import json
@@ -17,14 +16,15 @@ import requests
 
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.getenv("FERELD_HOME", Path.home() / ".fereld" / "local")).expanduser().resolve()
 STATE = ROOT / ".fereld.pids"
 LOGS = ROOT / "logs"
 
 
 @contextmanager
 def cluster_lock():
-    LOGS.mkdir(exist_ok=True)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    LOGS.mkdir(mode=0o700, exist_ok=True)
     with (LOGS / "local-cluster.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
@@ -79,8 +79,10 @@ def start() -> None:
     if load_processes():
         raise RuntimeError("This checkout already has running Fereld services")
 
-    sys.path.insert(0, str(ROOT))
-    from control_plane import config
+    from fereld_server import config
+    from .onboarding import require_docker
+
+    require_docker()
 
     config.validate_startup_credentials()
     host = config.HOST
@@ -88,7 +90,9 @@ def start() -> None:
     if ":" in probe_host:
         probe_host = f"[{probe_host}]"
     worker_id = f"local-{secrets.token_hex(8)}"
-    env = {**os.environ, "FERELD_CLUSTER_TOKEN": config.CLUSTER_TOKEN}
+    env = {**os.environ, "FERELD_CLUSTER_TOKEN": config.CLUSTER_TOKEN,
+           "FERELD_API_KEY": config.ADMIN_API_KEY}
+    env.setdefault("FERELD_DB_PATH", str(ROOT / "fereld.db"))
     session = requests.Session()
     session.trust_env = False
     records = []
@@ -123,10 +127,11 @@ def start() -> None:
             base_url = f"http://{probe_host}:{port}"
             env["FERELD_PORT"] = str(port)
             fd = listener.fileno()
-            control = launch("control_plane", ["-m", "uvicorn", "control_plane.main:app",
+            control = launch("control_plane", ["-m", "uvicorn", "fereld_server.main:app",
                                               "--fd", str(fd)], pass_fds=(fd,))
         wait_until_ready(control, control_plane_ready, "Control plane")
-        worker = launch("agent", ["-u", "agent/worker.py", "--server", base_url, "--id", worker_id])
+        del env["FERELD_API_KEY"]
+        worker = launch("agent", ["-u", "-m", "fereld_agent.worker", "--server", base_url, "--id", worker_id])
         wait_until_ready(worker, worker_registered, "Worker")
         if control.poll() is not None:
             raise RuntimeError(f"Control plane exited during startup. See {LOGS}")
@@ -144,22 +149,21 @@ def start() -> None:
         session.close()
     print(f"Fereld control plane and worker ready at {base_url}")
     print(f"Dashboard at {base_url}/dashboard. Logs in {LOGS}")
+    print("Verify Docker execution with 'fereld worker verify'. Add another machine with 'fereld worker invite'.")
 
 
 def handle_interrupt(_signum, _frame) -> None:
     raise KeyboardInterrupt
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("up", "down"))
-    args = parser.parse_args()
+def manage(action):
     signal.signal(signal.SIGTERM, handle_interrupt)
     try:
         with cluster_lock():
-            if args.action == "up":
+            if action == "setup":
                 start()
             else:
                 stop()
+                print("Local Fereld services stopped. Data retained in", ROOT)
     except (RuntimeError, OSError, KeyboardInterrupt) as exc:
         raise SystemExit(str(exc) or "Fereld startup interrupted") from None

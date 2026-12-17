@@ -2,6 +2,9 @@
 
 ## 1.8.0
 
+- The Python distribution includes the control plane and agent and requires Python 3.10 or later. Start it with `fereld setup` and stop it with `fereld stop`.
+- Use `fereld worker invite` and `fereld worker join --ssh user@host` for single-use enrollment. CLI joins now use private per-worker credentials. The shared-token and simulated GPU options are removed from this command. Verify Docker execution with `fereld worker verify`.
+
 - Restore Git-backed Compose projects with PostgreSQL and named volumes. Rehearse encrypted Restic snapshots with an application check, cleanup, local signed history and handover instructions.
 
 - Application data recovery for `fereld host` projects: `fereld host db-backup` (Postgres, MySQL, MariaDB and MongoDB logical dumps with per-table row counts and SHA-256; `--volumes` archives named volumes), `fereld host db-backups`, `fereld host drill` (restores into a throwaway container with no network, compares row counts, times it and writes an HMAC-signed report) and `fereld host db-restore` (isolated by default; `--target live --yes` takes a safety backup first).

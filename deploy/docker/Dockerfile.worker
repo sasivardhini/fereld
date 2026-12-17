@@ -9,17 +9,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
-COPY agent/requirements.txt /app/agent/requirements.txt
+COPY pyproject.toml LICENSE /app/
 COPY sdk /app/sdk
-RUN pip install --no-cache-dir -r /app/agent/requirements.txt && \
-    pip install --no-cache-dir -e /app/sdk
-
-# Copy application code
 COPY agent /app/agent
+COPY control_plane /app/control_plane
+RUN pip install --no-cache-dir .
 
 ENV PYTHONUNBUFFERED=1
 
-ENTRYPOINT ["python", "-u", "agent/worker.py"]
+ENTRYPOINT ["python", "-u", "-m", "fereld_agent.worker"]
 CMD ["--server", "http://control-plane:8080", "--region", "cloud"]
 

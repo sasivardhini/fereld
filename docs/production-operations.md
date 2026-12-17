@@ -82,33 +82,37 @@ Serialized Python functions require a compatible Python interpreter in the clien
 
 ## Join and revoke a trusted worker
 
-Use a private network with HTTPS or an authenticated tunnel. Keep the operator API key on the control plane. Send only the short-lived enrollment token through a protected channel to the intended host. These commands use curl and jq. Disable shell tracing and use a private session.
+Start on Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) available. The following commands use the published package. For an installed CLI, use `fereld` in place of `uvx fereld@1.8.0`. Check your CLI profile first. A saved remote login or FERELD_CONTROL_PLANE_URL can point your CLI at a different control plane.
 
-On the control plane, set FERELD_CONTROL_PLANE_URL and the platform operator FERELD_API_KEY. Mint a five-minute token for one enrollment.
-
-```sh
-curl --fail --silent --show-error \
-  -H "Authorization: Bearer $FERELD_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"ttl_seconds":300,"max_uses":1}' \
-  "$FERELD_CONTROL_PLANE_URL/v1/security/workers/enroll-token" | jq -er .enrollment_token
-```
-
-On the second machine, use the same checkout with the agent dependencies and Docker installed. Set FERELD_CONTROL_PLANE_URL to the reachable private endpoint. In Bash, enter the token when prompted and use a unique worker ID. The per-worker credential is passed through the agent's token environment variable. Protect it as a secret and store it in the service manager for subsequent restarts.
-
-```bash
-set -eo pipefail
-read -rsp 'Enrollment token ' join_token
-worker_id=render-node-01
-credential=$(printf '%s' "$join_token" | jq -Rs --arg id "$worker_id" '{worker_id:$id,enrollment_token:.}' |
-  curl --fail --silent --show-error -H 'Content-Type: application/json' --data-binary @- \
-    "$FERELD_CONTROL_PLANE_URL/v1/security/workers/enroll" | jq -er .worker_credential)
-unset join_token
-FERELD_CLUSTER_TOKEN="$credential" python agent/worker.py --id "$worker_id" --server "$FERELD_CONTROL_PLANE_URL"
-```
-
-To revoke the identity on the control plane, run the following command. This disconnects the worker attached to that process and rejects reconnects. It cannot terminate code already executing on a remote host. Stop the agent there too. Cross-replica session invalidation is not qualified.
+### Machine A
 
 ```sh
-curl --fail --silent --show-error -X POST -H "Authorization: Bearer $FERELD_API_KEY" \
-  "$FERELD_CONTROL_PLANE_URL/v1/security/workers/render-node-01/revoke"
+uvx fereld@1.8.0 setup
+uvx fereld@1.8.0 worker verify
+uvx fereld@1.8.0 worker invite
 ```
+
+The local control plane binds to 127.0.0.1:8080 by default. Setup checks Docker and waits for database readiness and local worker registration. The verification task uses the client's Python minor version in Docker. Allow time for the first image pull. The invitation expires after five minutes and can be redeemed once. Share it privately. Only invite machines you trust with application code and data.
+
+### Machine B
+
+Use a trusted SSH account on A with TCP forwarding allowed. Check the host key independently and set up key-based SSH access first. Use a dedicated account restricted to forwarding to 127.0.0.1:8080 where possible. The worker requires Docker access and will execute code submitted to A.
+
+```sh
+uvx fereld@1.8.0 worker join --ssh user@machine-a --region remote
+```
+
+Paste the invitation at the hidden prompt. Never paste the administrator key. The worker runs in the foreground and uses local port 18080 for the tunnel. Keep it open. For a control plane already served over HTTPS use `--server https://your-host.example` instead of `--ssh`. Remote plaintext HTTP is rejected.
+
+The per-server identity file in ~/.fereld/workers is private to the worker user. Restart with the same join command and destination to reuse it. Protect the SSH configuration and do not repoint a saved alias at another server. After revocation, remove only that worker's credential file before enrolling with a fresh invitation.
+
+### Back on A
+
+```sh
+uvx fereld@1.8.0 status
+uvx fereld@1.8.0 worker verify --region remote
+```
+
+With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.8.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Cross-replica invalidation remains unqualified.
+
+Stop local services with `uvx fereld@1.8.0 stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.

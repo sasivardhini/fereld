@@ -67,7 +67,7 @@ if __name__ == "__main__":
         print(
             "To run this check on an NVIDIA host:\n"
             "  1. Start an NVIDIA Linux worker with Docker + NVIDIA Container Toolkit.\n"
-            "  2. Run `fereld worker join --server http://<control-plane>:8080 --token <cluster-token>`.\n"
+            "  2. Run `fereld worker join --ssh user@control-plane`.\n"
             "  3. Re-run `python examples/54_nvidia_gpu_verify.py` (or set FERELD_GPU_TYPE=any)."
         )
         sys.exit(1)

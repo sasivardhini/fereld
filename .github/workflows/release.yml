@@ -38,19 +38,19 @@ jobs:
         run: |
           pkg_version=$(python - <<'PY'
           import re, pathlib
-          text = pathlib.Path("sdk/pyproject.toml").read_text()
+          text = pathlib.Path("pyproject.toml").read_text()
           print(re.search(r'^version\s*=\s*"([^"]+)"', text, re.M).group(1))
           PY
           )
           if [ "v${pkg_version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match sdk/pyproject.toml version ${pkg_version}" >&2
+            echo "Tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${pkg_version}" >&2
             exit 1
           fi
 
       - name: Build sdist and wheel
         run: |
           python -m pip install --upgrade build twine
-          python -m build sdk/ --outdir dist/
+          python -m build . --outdir dist/
           twine check dist/*
 
       - name: Generate CycloneDX SBOM for the source tree

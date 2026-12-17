@@ -45,7 +45,7 @@ Blocking gaps for "passing" (MUST): none clearly unmet, but `version_unique` has
 | repo_track | MUST | Met | Git history |
 | repo_interim | MUST | Met | Work happens in public branches and pull requests |
 | repo_distributed | SUGGESTED | Met | Git |
-| version_unique | MUST | Unknown | Versions are set in `sdk/pyproject.toml` and listed in CHANGELOG.md, but no git tag or GitHub release exists yet. Becomes Met with the first tagged release via [release.yml](../.github/workflows/release.yml) |
+| version_unique | MUST | Unknown | Versions are set in `pyproject.toml` and listed in CHANGELOG.md, but no git tag or GitHub release exists yet. Becomes Met with the first tagged release via [release.yml](../.github/workflows/release.yml) |
 | version_semver | SUGGESTED | Met | `MAJOR.MINOR.PATCH` versions |
 | version_tags | SUGGESTED | Unmet | No release tags yet |
 | release_notes | MUST | Met | [CHANGELOG.md](../CHANGELOG.md), human-written |
@@ -68,7 +68,7 @@ Blocking gaps for "passing" (MUST): none clearly unmet, but `version_unique` has
 
 | Criterion | Level | Status | Evidence |
 | --- | --- | --- | --- |
-| build | MUST | Met | `python -m build sdk/`, `npm run build`, Dockerfiles in `deploy/docker/` |
+| build | MUST | Met | `python -m build .`, `npm run build`, Dockerfiles in `deploy/docker/` |
 | build_common_tools | SUGGESTED | Met | pip/setuptools, npm, Docker |
 | build_floss_tools | SHOULD | Met | All build tools are FLOSS |
 | test | MUST | Met | `tests/`, run with `python -m unittest`; documented in CONTRIBUTING.md |

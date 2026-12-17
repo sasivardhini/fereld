@@ -591,28 +591,6 @@ def task_cancel(task_id: str):
     else:
         print(f"Response: {res}")
 
-def run_worker_join(server: str, token: str, max_containers: int, gpus: str, region: str = "local"):
-    import subprocess
-    worker_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "agent", "worker.py"))
-    cmd = [
-        sys.executable, worker_script,
-        "--server", server,
-        "--max-containers", str(max_containers),
-        "--region", region
-    ]
-    if token:
-        cmd.extend(["--token", token])
-    env = os.environ.copy()
-    if gpus:
-        env["FERELD_GPUS"] = gpus
-    print(f"Joining Fereld Cluster at \033[36m{server}\033[0m [Region: \033[32m{region}\033[0m] (max containers: {max_containers})...")
-    try:
-        proc = subprocess.run(cmd, env=env)
-        if proc.returncode != 0:
-            sys.exit(proc.returncode)
-    except KeyboardInterrupt:
-        print("\n[Worker Stopped]")
-
 def run_tunnel(port: int, image: str = "python:3.10-slim", gpu: str = "false"):
     from .app import App
     app = App("cli-tunnel")
@@ -1060,14 +1038,20 @@ def main():
     vol_rm.add_argument("name", help="Volume name")
     vol_rm.add_argument("remote_path", help="Path in volume to delete")
 
-    # fereld worker join
-    worker_parser = subparsers.add_parser("worker", help="Worker agent cluster management")
-    worker_sub = worker_parser.add_subparsers(dest="worker_cmd")
-    w_join = worker_sub.add_parser("join", help="Connect this machine to a Fereld control plane as a worker node")
-    w_join.add_argument("--server", default=os.getenv("FERELD_CONTROL_PLANE_URL", "http://localhost:8080"), help="Control Plane URL")
-    w_join.add_argument("--token", default="", help="Cluster authentication token (or set FERELD_CLUSTER_TOKEN)")
+    subparsers.add_parser("setup", help="Start a private local control plane and Docker worker")
+    subparsers.add_parser("stop", help="Stop this user's local Fereld services without deleting data")
+    worker_parser = subparsers.add_parser("worker", help="Enroll and manage trusted Docker workers")
+    worker_sub = worker_parser.add_subparsers(dest="worker_cmd", required=True)
+    worker_sub.add_parser("invite", help="Mint one single-use worker invitation valid for five minutes")
+    verify = worker_sub.add_parser("verify", help="Run a small Docker workload in the selected region")
+    verify.add_argument("--region", default="local")
+    revoke = worker_sub.add_parser("revoke", help="Disconnect and revoke an enrolled worker")
+    revoke.add_argument("worker_id")
+    w_join = worker_sub.add_parser("join", help="Enroll or reconnect a worker in the foreground")
+    transport = w_join.add_mutually_exclusive_group(required=True)
+    transport.add_argument("--ssh", help="Trusted SSH destination running fereld setup on port 8080")
+    transport.add_argument("--server", help="HTTPS control plane origin or loopback URL")
     w_join.add_argument("--max-containers", type=int, default=4, help="Max concurrent container executions")
-    w_join.add_argument("--gpus", default="", help="Override GPU names (e.g. 'NVIDIA RTX 4090:24576')")
     w_join.add_argument("--region", default="local", help="Worker geographic region tag (e.g. 'local', 'us-east', 'eu-west')")
 
     # fereld shell
@@ -1416,11 +1400,15 @@ def main():
         else:
             vol_parser.print_help()
 
-    elif args.command == "worker":
-        if args.worker_cmd == "join":
-            run_worker_join(args.server, args.token, args.max_containers, args.gpus, args.region)
+    elif args.command in ("setup", "stop", "worker"):
+        if unknown:
+            parser.error("unrecognized arguments: " + " ".join(unknown))
+        if args.command == "worker":
+            from .onboarding import run_worker
+            run_worker(args, api_request)
         else:
-            worker_parser.print_help()
+            from .cluster import manage
+            manage(args.command)
 
     elif args.command == "shell":
         asyncio.run(run_interactive_shell(image=args.image, gpu=args.gpu))
@@ -1472,7 +1460,7 @@ def main():
             print(f"\033[33mSecret '{args.name}' deleted.\033[0m")
 
     elif args.command == "init":
-        from control_plane.manifest import STACK_TEMPLATES
+        from fereld_server.manifest import STACK_TEMPLATES
 
         if getattr(args, "list", False):
             for k, v in STACK_TEMPLATES.items():
