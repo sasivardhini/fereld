@@ -1,0 +1,64 @@
+# Reference private AI application for Fereld's application recovery profile.
+# See README.md. Every value below comes from the operator's environment file.
+services:
+  db:
+    image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: app
+    volumes:
+      - type: volume
+        source: db-data
+        target: /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --host=127.0.0.1 --username=postgres --dbname=app"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    image: postgrest/postgrest:v12.2.12@sha256:5f4ce744539bbba786b4e24dbbd95bdb2a956dcf568c5374995a0ff4a68f5bd2
+    environment:
+      PGRST_DB_URI: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/app
+      PGRST_DB_SCHEMAS: api
+      PGRST_DB_ANON_ROLE: postgres
+      PGRST_JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  model:
+    image: ollama/ollama:0.12.6@sha256:a61a8fd395dbb931cc8cb1b5da7a2510746575c87113fdc45b647ee59ef7f808
+    volumes:
+      - type: volume
+        source: models
+        target: /root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  checker:
+    image: curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69
+    entrypoint: ["sleep", "infinity"]
+    environment:
+      ALICE_TOKEN: ${ALICE_TOKEN:?set ALICE_TOKEN}
+      BOB_TOKEN: ${BOB_TOKEN:?set BOB_TOKEN}
+      EXPECTED_CODE: ${EXPECTED_CODE:?set EXPECTED_CODE}
+      EXPECTED_UPLOAD_SHA256: ${EXPECTED_UPLOAD_SHA256:?set EXPECTED_UPLOAD_SHA256}
+      EXPECTED_MODEL_DIGEST: ${EXPECTED_MODEL_DIGEST:?set EXPECTED_MODEL_DIGEST}
+    volumes:
+      - type: volume
+        source: uploads
+        target: /uploads
+    depends_on:
+      api:
+        condition: service_started
+      model:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  models:
+  uploads:
