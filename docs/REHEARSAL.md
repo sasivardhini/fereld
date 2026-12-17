@@ -48,6 +48,10 @@ systemctl --user list-timers fereld-rehearse.timer
 journalctl --user -u fereld-rehearse.service
 ```
 
+## Reproduce the CI recovery gate
+
+On a disposable Linux Docker host with Git, Compose v2, Restic and the SDK installed, run `python scripts/ci_application_recovery.py` from the checkout. It generates unique project names and disposable data, rehearses an encrypted restore, destroys its own source project, restores the same snapshot, checks exact PostgreSQL and file contents, and rejects a deliberately failed application check. It does not use production applications or qualify model recovery. It pulls the PostgreSQL image and uses temporary storage.
+
 ## Replacement machine
 
 For capture alone, run `fereld host backup --project shop --database db --allow-downtime --restic`. On the replacement machine supply the trusted repository, password file, pinned images, environment and check command. Use a new project name. Unlike the automatic rehearsal, a retained restore can make outbound connections. Isolate production endpoints before starting.

@@ -6,6 +6,8 @@ This page lists what has been tested and how. The earlier, longer qualification 
 
 GitHub Actions runs [ci.yml](../.github/workflows/ci.yml) on GitHub-hosted Ubuntu runners. All jobs must pass before a pull request is merged. The jobs are listed in the [README](../README.md#what-is-tested). They use real Docker, PostgreSQL 17, Caddy and gVisor (`runsc`) inside the runner. Nothing is mocked at the container level.
 
+The Compose hosting workflow also includes a disposable encrypted application recovery gate (`scripts/ci_application_recovery.py`). It checks exact database and file contents after source-project removal and rejects a deliberately failing verification command. This is a same-host CI exercise, not proof of physical-machine, GPU, model or database-host failover. Consult the workflow result for the release under test.
+
 ## Manual checks
 
 Each of these was a one-off run on the maintainer's own hardware. None is repeated automatically.

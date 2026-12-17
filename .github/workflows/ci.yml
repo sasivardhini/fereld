@@ -251,6 +251,12 @@ jobs:
         env:
           FERELD_LIVE_DOCKER: "1"
         run: python -m unittest tests.test_dbrecovery tests.test_handover -v
+      - name: Verify encrypted Git-backed application recovery after source removal
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y restic
+          restic version
+          python scripts/ci_application_recovery.py
 
   gvisor:
     name: Real gVisor sandbox smoke test
