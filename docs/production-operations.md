@@ -132,3 +132,9 @@ uvx fereld@1.8.0 worker verify --region remote
 With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.8.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Cross-replica invalidation remains unqualified.
 
 Stop local services with `uvx fereld@1.8.0 stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.
+
+## Manual wallet reconciliation
+
+Only the platform root administrator can call `POST /v1/billing/reconcile`. Supply the existing wallet's `org_id`, a positive `amount_usd`, a `kind` of `REFUND` or `CHARGEBACK` and a unique nonblank `idempotency_key` (at most 255 characters). If the organization is omitted the operation targets the caller's organization. Use a stable external transaction reference for retries.
+
+The ledger serializes updates per wallet. Repeating a key with the same operation and amount returns the current wallet without a second adjustment. Reusing the key with a different amount or kind, selecting an unknown wallet or attempting to debit more than the available balance fails. Resolve insufficient funds separately before resubmitting. This API adjusts the internal ledger only. It does not send money through Stripe.

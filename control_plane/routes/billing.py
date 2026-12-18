@@ -8,7 +8,7 @@ from typing import Optional, List, Dict, Any
 from .. import config
 from ..config import STRIPE_WEBHOOK_SECRET
 from ..database import Database
-from ..auth import require_role, enforce_org_ownership
+from ..auth import require_role, enforce_org_ownership, require_platform_operator
 
 router = APIRouter(prefix="/v1/billing", tags=["billing"])
 
@@ -81,15 +81,17 @@ async def export_billing_usage(
 
 
 class ReconcileRequest(BaseModel):
-    amount_usd: float = Field(gt=0.0)
+    org_id: Optional[str] = Field(default=None, min_length=1)
+    amount_usd: float = Field(gt=0.0, allow_inf_nan=False)
     kind: str = "REFUND"
-    idempotency_key: Optional[str] = None
+    idempotency_key: str = Field(min_length=1, max_length=255)
     description: str = "Manual reconciliation"
 
 
 @router.post("/reconcile")
 async def reconcile_billing(req: ReconcileRequest, auth: dict = Depends(require_role("admin"))):
-    org_id = auth.get("org_id", "default-org")
+    require_platform_operator(auth)
+    org_id = req.org_id or auth["org_id"]
     try:
         wallet = Database.reconcile_refund_or_chargeback(
             org_id,

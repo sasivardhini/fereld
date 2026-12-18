@@ -1597,7 +1597,7 @@ class Database:
         amount_usd: float,
         *,
         kind: str = "REFUND",
-        idempotency_key: Optional[str] = None,
+        idempotency_key: str,
         description: str = "Billing reconciliation",
     ) -> dict:
         import uuid
@@ -1607,41 +1607,41 @@ class Database:
         tx_type = kind.upper().strip()
         if tx_type not in ("REFUND", "CHARGEBACK"):
             raise ValueError("kind must be REFUND or CHARGEBACK")
+        if not idempotency_key or not idempotency_key.strip():
+            raise ValueError("A reconciliation idempotency key is required")
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
-            Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
-            if idempotency_key:
-                cursor.execute(
-                    "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
-                    (org_id, idempotency_key),
-                )
-                if cursor.fetchone():
-                    cursor.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
-                    return dict(cursor.fetchone())
+            # Serialize a wallet's ledger changes before looking up the request.
+            query = "SELECT * FROM billing_wallets WHERE org_id = ?"
+            if conn.is_postgres:
+                query += " FOR UPDATE"
+            cursor.execute(query, (org_id,))
+            wallet = cursor.fetchone()
+            if not wallet:
+                raise ValueError("Unknown billing wallet")
+            cursor.execute(
+                "SELECT type, amount_cents FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
+                (org_id, idempotency_key),
+            )
+            previous = cursor.fetchone()
+            if previous:
+                if previous["type"] != tx_type or previous["amount_cents"] != cents:
+                    raise ValueError("Reconciliation key already used for a different operation")
+                return dict(wallet)
+            if tx_type == "CHARGEBACK" and wallet["balance_cents"] < cents:
+                raise ValueError("Chargeback exceeds the available wallet balance")
 
-            # REFUND credits back wallet; CHARGEBACK debits wallet (clamped at 0)
-            if tx_type == "REFUND":
-                cursor.execute(
-                    """
-                    UPDATE billing_wallets
-                    SET balance_cents = balance_cents + ?,
-                        balance_usd = (balance_cents + ?) / 100.0,
-                        updated_at = ?
-                    WHERE org_id = ?
-                    """,
-                    (cents, cents, now, org_id),
-                )
-            else:
-                cursor.execute(
-                    """
-                    UPDATE billing_wallets
-                    SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                        balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
-                        updated_at = ?
-                    WHERE org_id = ?
-                    """,
-                    (cents, cents, cents, cents, now, org_id),
-                )
+            delta = cents if tx_type == "REFUND" else -cents
+            cursor.execute(
+                """
+                UPDATE billing_wallets
+                SET balance_cents = balance_cents + ?,
+                    balance_usd = (balance_cents + ?) / 100.0,
+                    updated_at = ?
+                WHERE org_id = ?
+                """,
+                (delta, delta, now, org_id),
+            )
 
             tx_id = f"tx_{uuid.uuid4().hex[:12]}"
             cursor.execute(

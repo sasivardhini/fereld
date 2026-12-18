@@ -17,6 +17,7 @@ import tempfile
 import time
 import uuid
 from contextlib import closing
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -1381,31 +1382,33 @@ class PersistentWorkflowEngine:
 
     @staticmethod
     def _validate_dag(steps: list[dict]) -> None:
-        ids = {s["step_id"] for s in steps}
-        if len(ids) != len(steps) or not ids:
-            raise ValueError("Workflow steps must have unique non-empty step_id values")
-        deps_map = {s["step_id"]: list(s.get("depends_on") or []) for s in steps}
-        for sid, deps in deps_map.items():
-            for d in deps:
-                if d not in ids:
-                    raise ValueError(f"Step '{sid}' depends on unknown step '{d}'")
-        # Cycle check via DFS
-        visiting: set[str] = set()
-        visited: set[str] = set()
-
-        def _visit(node: str) -> None:
-            if node in visited:
-                return
-            if node in visiting:
-                raise ValueError(f"Cycle detected in workflow DAG at step '{node}'")
-            visiting.add(node)
-            for dep in deps_map[node]:
-                _visit(dep)
-            visiting.remove(node)
-            visited.add(node)
-
-        for sid in ids:
-            _visit(sid)
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("A workflow requires a non-empty list of steps")
+        graph = {}
+        for step in steps:
+            if not isinstance(step, dict):
+                raise ValueError("Each workflow step must be an object")
+            sid = step.get("step_id")
+            if not isinstance(sid, str) or not sid.strip() or sid in graph:
+                raise ValueError("Workflow steps must have unique non-empty step_id values")
+            action = step.get("action")
+            if not isinstance(action, str) or not action.strip():
+                raise ValueError(f"Step '{sid}' requires an action")
+            deps = step.get("depends_on", [])
+            if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+                raise ValueError(f"Step '{sid}' requires a list of dependency IDs")
+            retries = step.get("max_retries", 2)
+            if type(retries) is not int or not 0 <= retries <= 2147483647:
+                raise ValueError(f"Step '{sid}' requires a non-negative integer retry limit")
+            graph[sid] = deps
+        for sid, deps in graph.items():
+            for dep in deps:
+                if dep not in graph:
+                    raise ValueError(f"Step '{sid}' depends on unknown step '{dep}'")
+        try:
+            TopologicalSorter(graph).prepare()
+        except CycleError as exc:
+            raise ValueError("Cycle detected in workflow DAG") from exc
 
     @classmethod
     def create_run(cls, org_id: str, workflow_name: str, steps: list[dict], payload: Optional[dict] = None) -> dict:
