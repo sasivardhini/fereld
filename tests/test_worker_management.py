@@ -29,7 +29,7 @@ class _FakeWebSocket:
         self.closed: list[tuple[int, str]] = []
         self.sent: list[dict] = []
 
-    async def accept(self):
+    async def accept(self, subprotocol=None):
         self.accepted = True
 
     async def close(self, code: int = 1000, reason: str = ""):

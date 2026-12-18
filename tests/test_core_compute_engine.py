@@ -98,7 +98,7 @@ class CoreComputeEngineTests(unittest.TestCase):
         img_b = (
             fereld.Image.debian_slim("3.11")
             .apt_install("git")
-            .pip_install("torch", "numpy")
+            .pip_install("numpy", "torch")
             .run_commands("mkdir -p /app")
             .env({"APP_ENV": "prod"})
         )
@@ -109,7 +109,7 @@ class CoreComputeEngineTests(unittest.TestCase):
         self.assertIn("FROM python:3.11-slim", dockerfile)
         self.assertIn("apt-get install -y --no-install-recommends git", dockerfile)
         self.assertIn("pip install --no-cache-dir numpy torch", dockerfile)
-        self.assertIn("ENV APP_ENV=prod", dockerfile)
+        self.assertIn('ENV APP_ENV="prod"', dockerfile)
 
         def _bake(val: int):
             return val
