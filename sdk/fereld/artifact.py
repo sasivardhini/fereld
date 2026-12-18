@@ -42,30 +42,28 @@ class Artifact:
 
     def upload_file(self, local_path: str, remote_filename: Optional[str] = None) -> Dict[str, Any]:
         """Uploads a single model file or weight checkpoint with SHA-256 deduplication."""
-        if not os.path.exists(local_path):
-            raise FileNotFoundError(f"Local file '{local_path}' not found")
-
         remote_name = remote_filename or os.path.basename(local_path)
+        entry = self._stage_file(Path(local_path), remote_name)
+        self._sync_manifest({**self._manifest, remote_name: entry})
+        return entry
+
+    def _stage_file(self, path: Path, remote_name: str):
         _artifact_filename(remote_name)
-        with open(local_path, "rb") as stream:
+        if not path.exists():
+            raise FileNotFoundError(path)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Artifact source must be a regular file: {path}")
+        with path.open("rb") as stream:
             sha256, size_bytes = _hash_stream(stream)
             stream.seek(0)
             self._upload_blob(stream, sha256, size_bytes)
-
-        previous = self._manifest.copy()
-        self._manifest[remote_name] = {"sha256": sha256, "size_bytes": size_bytes}
-        try:
-            self._sync_manifest()
-        except Exception:
-            self._manifest = previous
-            raise
-        return self._manifest[remote_name]
+        return {"sha256": sha256, "size_bytes": size_bytes}
 
     def _upload_blob(self, stream, sha256, size_bytes):
         headers = {"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"}
         url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
         check_req = urllib.request.Request(url + "/check", headers=headers)
-        with urllib.request.urlopen(check_req, timeout=5) as response:
+        with urllib.request.urlopen(check_req, timeout=120) as response:
             existing = json.load(response)
         if existing.get("exists"):
             if existing.get("size_bytes") != size_bytes:
@@ -79,7 +77,7 @@ class Artifact:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with urllib.request.urlopen(req, timeout=120) as response:
                 result = json.load(response)
         except urllib.error.HTTPError as exc:
             raise RuntimeError(f"Blob upload failed (HTTP {exc.code})") from exc
@@ -91,21 +89,34 @@ class Artifact:
         if not os.path.isdir(dir_path):
             raise NotADirectoryError(f"'{dir_path}' is not a directory")
 
-        for root, _, files in os.walk(dir_path):
-            for file in files:
-                full_path = os.path.join(root, file)
-                rel_path = Path(full_path).relative_to(dir_path).as_posix()
-                self.upload_file(full_path, remote_filename=rel_path)
+        root = Path(dir_path)
+        pending = {}
 
+        def visit(directory):
+            for path in sorted(directory.iterdir()):
+                if path.is_symlink():
+                    raise ValueError(f"Artifact source cannot contain symbolic links: {path}")
+                if path.is_dir():
+                    visit(path)
+                else:
+                    name = path.relative_to(root).as_posix()
+                    pending[name] = self._stage_file(path, name)
+
+        if root.is_symlink():
+            raise ValueError("Artifact source directory cannot be a symbolic link")
+        visit(root)
+        if not pending:
+            raise ValueError("Cannot publish an empty artifact directory")
+        self._sync_manifest(pending)
         return self.manifest()
 
-    def _sync_manifest(self):
-        total_bytes = sum(item["size_bytes"] for item in self._manifest.values())
+    def _sync_manifest(self, manifest):
+        total_bytes = sum(item["size_bytes"] for item in manifest.values())
         reg_url = f"{config.control_plane_url}/v1/artifacts/register"
         body = json.dumps({
             "name": self.name,
             "version": self.version,
-            "manifest": self._manifest,
+            "manifest": manifest,
             "total_bytes": total_bytes
         }).encode("utf-8")
 
@@ -119,8 +130,8 @@ class Artifact:
             },
             method="POST"
         )
-        with urllib.request.urlopen(req, timeout=10):
-            pass
+        with urllib.request.urlopen(req, timeout=300):
+            self._manifest = manifest
 
     def manifest(self) -> Dict[str, Any]:
         """Retrieves the full artifact manifest from the registry."""
@@ -133,6 +144,19 @@ class Artifact:
             data = json.loads(res.read().decode())
             self._manifest = data.get("manifest", {})
             return data
+
+    def restore(self, dest_dir: str):
+        """Publish one complete, verified artifact into a new directory."""
+        destination = Path(dest_dir).absolute()
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(f"Restore requires a new destination: {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+            self.download(staging)
+            if not self._manifest:
+                raise ValueError("Cannot restore an empty artifact")
+            os.rename(staging, destination)
+        return {"files": len(self._manifest), "destination": str(destination)}
 
     def download(self, dest_dir: str):
         """Downloads all artifact files to a local directory verifying checksums."""
@@ -169,7 +193,7 @@ class Artifact:
         digest = hashlib.sha256()
         size = 0
         try:
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with urllib.request.urlopen(req, timeout=120) as response:
                 with tempfile.NamedTemporaryFile(dir=out_file.parent, delete=False) as stream:
                     staged = Path(stream.name)
                     while True:

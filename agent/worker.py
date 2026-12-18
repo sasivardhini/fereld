@@ -435,19 +435,18 @@ def detect_hardware():
             smi = subprocess.run(
                 ["nvidia-smi", "--query-gpu=uuid,name,memory.total", "--format=csv,noheader,nounits"],
                 capture_output=True,
-                text=True
+                text=True,
+                timeout=10,
             )
             if smi.returncode == 0:
                 for line in smi.stdout.strip().split("\n"):
                     if line.strip():
                         parts = [p.strip() for p in line.split(",")]
-                        if len(parts) >= 3:
-                            gpus.append({"uuid": parts[0], "name": parts[1], "memory_mb": parts[2]})
-                        elif len(parts) == 2:
-                            gpus.append({"name": parts[0], "memory_mb": parts[1]})
-                        else:
-                            gpus.append({"name": parts[0], "memory_mb": "Unknown"})
-        except Exception:
+                        if len(parts) != 3 or not parts[0] or not parts[1]:
+                            continue
+                        memory = int(parts[2]) if parts[2].isdecimal() else None
+                        gpus.append({"uuid": parts[0], "name": parts[1], "memory_mb": memory})
+        except (OSError, subprocess.SubprocessError):
             pass
 
     # 3. Check for Apple Silicon GPU (Metal / MPS)

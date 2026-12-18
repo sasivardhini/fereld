@@ -10,7 +10,6 @@ from typing import Optional
 import urllib.request
 import urllib.error
 import urllib.parse
-import websockets
 from .config import config
 from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
@@ -1170,6 +1169,10 @@ def main():
     art_show_p = art_sub.add_parser("show", help="Show artifact files and metadata")
     art_show_p.add_argument("name", help="Artifact name")
     art_show_p.add_argument("--version", default="latest", help="Artifact version")
+    art_restore = art_sub.add_parser("restore", help="Verify and restore a complete artifact into a new directory")
+    art_restore.add_argument("name")
+    art_restore.add_argument("destination")
+    art_restore.add_argument("--version", required=True, help="Artifact version tag")
     art_up_p = art_sub.add_parser("upload", help="Upload a file or directory into artifact hub")
     art_up_p.add_argument("name", help="Artifact name")
     art_up_p.add_argument("path", help="Local file or directory path")
@@ -1293,8 +1296,18 @@ def main():
             artifact_list()
         elif args.art_cmd == "show":
             artifact_show(args.name, version=args.version)
+        elif args.art_cmd == "restore":
+            from .artifact import Artifact
+            try:
+                restored = Artifact(args.name, args.version).restore(args.destination)
+            except (OSError, ValueError) as exc:
+                art_parser.error(str(exc))
+            print(json.dumps(restored))
         elif args.art_cmd == "upload":
-            artifact_upload(args.name, args.path, version=args.version)
+            try:
+                artifact_upload(args.name, args.path, version=args.version)
+            except (OSError, ValueError, RuntimeError) as exc:
+                art_parser.error(str(exc))
         else:
             art_parser.print_help()
 

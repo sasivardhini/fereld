@@ -17,7 +17,7 @@ python scripts/qualify_fereld_gpu.py --worker-id WORKER_ID --region gpu-qualific
   --image YOUR_TRUSTED_CUDA_IMAGE --out gpu-dispatch.json
 ```
 
-Replace the placeholders with your own values. The script requires a completed GPU task on the specified worker, exactly one visible CUDA device, a correct matrix product and matching task metadata. Missing prerequisites, timeout or failed evidence exit nonzero. The report is not a multi-GPU, throughput, isolation or production reliability qualification. Inspect the task ID and stop any outstanding task after a timeout. Do not submit credentials or unreviewed logs.
+The default requests one GPU. Use `--devices 2` to request two physical NVIDIA GPUs on that worker. Choose a PyTorch build that exposes the CUDA device UUID through device properties. Each visible device must match the corresponding scheduler assignment and the registered inventory. The command checks a matrix product on every device and records device IDs and names. Missing prerequisites, timeout or failed evidence exit nonzero. This exercise covers single-worker dispatch only. It does not qualify interconnect throughput, distributed training or tenant isolation. Inspect the task ID and stop any outstanding task after a timeout. Do not submit credentials or unreviewed logs.
 
 ## 3. Environment Diagnostics
 ```bash

@@ -35,3 +35,21 @@ To recover to a specific timestamp, restore the base backup and set `recovery_ta
   curl -X POST http://localhost:8080/v1/cluster/ha/drain -H "Authorization: Bearer $FERELD_API_KEY"
   ```
   This marks the replica `DRAINING` and immediately releases `scheduler_leader` for zero-wait standby promotion.
+
+## 3. Recover a model directory
+
+Quiesce the writer and use a new version for every snapshot. Include tokenizer, model configuration, manifests and weight files. The artifact service requires a private, trusted deployment with enough storage and a request limit large enough for the largest individual file. The default 32 MiB request limit excludes many weight files. Raising FERELD_MAX_REQUEST_BYTES affects every endpoint. A local registry needs its own independent backup of both PostgreSQL or SQLite metadata and FERELD_ARTIFACTS_DIR.
+
+```sh
+fereld artifact upload private-models ./frozen-models --version release-42
+fereld artifact show private-models --version release-42
+fereld artifact restore private-models ./restored-models --version release-42
+```
+
+A directory upload replaces the version's complete manifest after all regular files have uploaded. Empty directories and symlinks cannot be published as a snapshot. Interrupted uploads can leave unreferenced blobs. Do not run concurrent writers against one version. Keep version names distinct because another upload can replace a version.
+
+The restore command requires a new destination. Files are staged in the same parent directory, checked against the registered sizes and SHA-256 digests, then published by directory rename. Keep the parent private to the operator. Point an isolated inference server at the new directory, issue a known request and compare outputs and usage before cutting traffic over. Retain the previous directory for rollback.
+
+## 4. Gateway health
+
+Use `/health/ready` for load balancer membership and `/health/live` for process liveness. A draining server or read-only PostgreSQL session returns HTTP 503 for readiness. Cluster drain requires the root administrator. The probe cannot promote a database replica or reroute an existing connection. Verify routing independently.
