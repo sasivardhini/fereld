@@ -432,5 +432,64 @@ class WorkflowAndSchedulerTests(IsolatedDatabaseTestCase):
             }))
 
 
+    def test_sdk_workflow_waits_out_control_plane_restart_without_rerunning_steps(self):
+        # Startup recovery marks a live run INTERRUPTED; its orchestrator's next step update resumes it.
+        Database.save_workflow({"workflow_id": "wf-resume", "org_id": "org-wf", "name": "w", "status": "RUNNING"})
+        Database.update_workflow_step("wf-resume", "a", None, "COMPLETED")
+        Database.prepare_startup_recovery()
+        self.assertEqual(Database.get_workflow("wf-resume")["status"], "INTERRUPTED")
+        Database.update_workflow_step("wf-resume", "b", None, "COMPLETED")
+        Database.finish_workflow("wf-resume", "org-wf", "COMPLETED", time.time())
+        self.assertEqual(Database.get_workflow("wf-resume")["status"], "COMPLETED")
+
+        sys.path.insert(0, str(ROOT / "sdk"))
+        import urllib.error
+        from fereld.function import ControlPlaneUnavailable
+        from fereld.workflow import StepNode, Workflow
+
+        class _App:
+            name = "app"
+
+        calls = {"a": 0, "b": 0}
+
+        class _Fn:
+            def __init__(self, key, outage_calls):
+                self.key, self.outage_calls, self.__name__ = key, outage_calls, key
+
+            def remote(self, *args):
+                calls[self.key] += 1
+                if calls[self.key] <= self.outage_calls:
+                    raise ControlPlaneUnavailable("[Fereld] Could not connect to Control Plane")
+                return (args[0] if args else 0) + 1
+
+        notify_attempts = []
+
+        def _urlopen(req, timeout=5):
+            notify_attempts.append(req.full_url)
+            if len(notify_attempts) in (3, 4):  # the control plane is down for two notifications
+                raise urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+
+            class _Resp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return b"{}"
+            return _Resp()
+
+        a = StepNode(_Fn("a", 0), name="a", retries=0)
+        b = StepNode(_Fn("b", 3), args=(a,), name="b", retries=0)
+        with patch("fereld.workflow.urllib.request.urlopen", side_effect=_urlopen), \
+                patch("fereld.workflow.time.sleep"), patch.dict(os.environ, {"FERELD_WORKFLOW_RECOVERY_SECONDS": "60"}):
+            result = Workflow(_App(), name="w").run_dag(b)
+        self.assertEqual(result, 2)
+        # Step a ran once; step b was not submitted during the outage and ran once after it, with
+        # retries=0, so the outage did not consume a step attempt.
+        self.assertEqual(calls, {"a": 1, "b": 4})
+
+
 if __name__ == "__main__":
     unittest.main()

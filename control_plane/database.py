@@ -1219,6 +1219,9 @@ class Database:
         cursor.execute("SELECT id FROM workflow_steps WHERE workflow_id = ? AND step_name = ?", (workflow_id, step_name))
         existing = cursor.fetchone()
         now = time.time()
+        # A run marked INTERRUPTED by a control-plane restart whose orchestrator is still alive
+        # and reporting steps has resumed: put it back to RUNNING so it can finish normally.
+        cursor.execute("UPDATE workflows SET status = 'RUNNING' WHERE workflow_id = ? AND status = 'INTERRUPTED'", (workflow_id,))
         if existing:
             cursor.execute("""
             UPDATE workflow_steps
