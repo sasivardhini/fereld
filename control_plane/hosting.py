@@ -1228,6 +1228,39 @@ class HostingPlatform:
         }
 
     @classmethod
+    def select_target_worker(cls, region: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Select the least-loaded ONLINE worker for multi-host application placement."""
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            if region:
+                cur.execute(
+                    """
+                    SELECT worker_id, hostname, region, cpu_count, ram_gb, max_containers, active_tasks
+                    FROM workers_state
+                    WHERE status = 'ONLINE' AND region = ?
+                    ORDER BY active_tasks ASC, ram_gb DESC, worker_id ASC
+                    LIMIT 1
+                    """,
+                    (region,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT worker_id, hostname, region, cpu_count, ram_gb, max_containers, active_tasks
+                    FROM workers_state
+                    WHERE status = 'ONLINE'
+                    ORDER BY active_tasks ASC, ram_gb DESC, worker_id ASC
+                    LIMIT 1
+                    """
+                )
+            row = cur.fetchone()
+            return dict(row) if row is not None else None
+        finally:
+            cur.close()
+            conn.close()
+
+    @classmethod
     def execute_webhook_deploy_task(
         cls,
         payload: Dict[str, Any],
