@@ -1,6 +1,5 @@
 import os
 import tempfile
-import threading
 import time
 import unittest
 import uuid
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from control_plane import config
 from control_plane.database import Database, init_db
-from control_plane.db_backend import close_all_pools, get_db, get_pool_stats, is_postgres
+from control_plane.db_backend import close_all_pools, get_db, get_pool_stats
 from control_plane.durable_scheduler import DurableScheduler
 from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
 
@@ -218,6 +217,33 @@ class _DurableSchedulerTestMixin:
         })
         expired = DurableScheduler.enforce_task_deadlines()
         self.assertTrue(any(x["task_id"] == t_exp for x in expired))
+
+        # A RUNNING task past its deadline gives back its GPU and closes its attempt, and the caller
+        # learns which worker still runs it so the container can be stopped.
+        t_run = f"t-exp-run-{uuid.uuid4().hex[:6]}"
+        DurableScheduler.enqueue_task({
+            "task_id": t_run, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+            "image": "py", "payload_b64": "eA==", "deadline_at": time.time() + 60.0,
+        })
+        claim = DurableScheduler.claim_next_task_for_worker("w-deadline", target_task_id=t_run)
+        dev = f"GPU-{uuid.uuid4().hex[:8]}"
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO gpu_devices (device_uuid, worker_id, name, allocated_task_id, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (dev, "w-deadline", "test-gpu", t_run, time.time()),
+            )
+            cur.execute("UPDATE tasks SET deadline_at = ? WHERE task_id = ?", (time.time() - 1.0, t_run))
+            conn.commit()
+        expired = {x["task_id"]: x for x in DurableScheduler.enforce_task_deadlines()}
+        self.assertEqual(expired[t_run]["previous_status"], "RUNNING")
+        self.assertEqual(expired[t_run]["previous_worker_id"], "w-deadline")
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT allocated_task_id FROM gpu_devices WHERE device_uuid = ?", (dev,))
+            self.assertIsNone(cur.fetchone()["allocated_task_id"])
+            cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (claim["attempt_id"],))
+            self.assertEqual(cur.fetchone()["status"], "FAILED")
 
         # Transactional outbox check
         pending_outbox = DurableScheduler.fetch_pending_outbox(limit=50)

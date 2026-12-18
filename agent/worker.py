@@ -517,6 +517,16 @@ class FereldWorker:
         }
 
     @staticmethod
+    def _kill_task_container(container) -> None:
+        """SIGKILLs a task container so the task and every child process in it stop at once."""
+        if container is None:
+            return
+        try:
+            container.kill()
+        except Exception:
+            pass
+
+    @staticmethod
     def _pid_alive(pid: int) -> bool:
         try:
             os.kill(pid, 0)
@@ -1378,9 +1388,30 @@ fn(*args, **kwargs)
 
                 stream_gen = _stream_logs()
 
+            if task_id in getattr(self, "_canceled_tasks", ()):
+                # CANCEL_TASK arrived while the container was still being prepared.
+                await loop.run_in_executor(None, self._kill_task_container, container)
+
+            task_timeout = float(task_data.get("timeout") or 0)
+            run_deadline = time.monotonic() + task_timeout if task_timeout > 0 else None
+            timed_out = False
+
             # Iterate stream lines and detect structured ASGI WS / Yield markers
             while True:
-                line = await loop.run_in_executor(None, lambda: next(stream_gen, None))
+                next_line = loop.run_in_executor(None, lambda: next(stream_gen, None))
+                if run_deadline is None:
+                    line = await next_line
+                else:
+                    try:
+                        line = await asyncio.wait_for(next_line, timeout=max(0.0, run_deadline - time.monotonic()))
+                    except asyncio.TimeoutError:
+                        # Killing the container ends every process in it and unblocks the log stream.
+                        timed_out = True
+                        await loop.run_in_executor(None, self._kill_task_container, container)
+                        if keep_warm > 0 and pool_key is not None:
+                            self.warm_pool.pop(pool_key, None)
+                            keep_warm = 0
+                        break
                 if line is None:
                     break
 
@@ -1436,7 +1467,7 @@ fn(*args, **kwargs)
 
             # Check completion result (with retry for host filesystem flush on macOS Docker VirtioFS)
             result_found = False
-            for _ in range(25):
+            for _ in range(0 if timed_out else 25):
                 if os.path.exists(result_file) and os.path.getsize(result_file) > 0:
                     result_found = True
                     break
@@ -1472,6 +1503,15 @@ fn(*args, **kwargs)
                     self.warm_pool[pool_key]["last_used"] = time.time()
             elif task_id in getattr(self, "_canceled_tasks", set()):
                 print(f"[Task Canceled Cleanly] {task_id[:8]}")
+            elif timed_out:
+                err_msg = f"Task timed out after {task_timeout:g}s; its container was killed"
+                timeout_payload = {"type": "TASK_FAILED", "task_id": task_id, "error": err_msg}
+                if task_data.get("attempt_id") is not None:
+                    timeout_payload["attempt_id"] = task_data.get("attempt_id")
+                if task_data.get("fencing_token") is not None:
+                    timeout_payload["fencing_token"] = task_data.get("fencing_token")
+                await ws.send(json.dumps(timeout_payload))
+                print(f"[Task Timed Out] {task_id[:8]} after {task_timeout:g}s")
             else:
                 dbg_ctx = None
                 err_msg = "Execution exited without writing result.pkl"

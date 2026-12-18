@@ -262,6 +262,12 @@ class CronScheduler:
 
                 for dt in DurableScheduler.enforce_task_deadlines(now=now):
                     tid = dt["task_id"]
+                    prev_worker = dt.get("previous_worker_id")
+                    if dt.get("previous_status") == "RUNNING" and prev_worker:
+                        # Stop the container (and every process in it) and give the slot back.
+                        if prev_worker in state.workers:
+                            state.workers[prev_worker].active_tasks = max(0, state.workers[prev_worker].active_tasks - 1)
+                        await state.send_to_worker(prev_worker, {"type": "CANCEL_TASK", "task_id": tid})
                     if tid in state.tasks:
                         state.tasks[tid].status = "FAILED"
                         state.tasks[tid].error = dt.get("error")

@@ -1133,10 +1133,20 @@ class DurableScheduler:
                     (ts, reason, reason, tid),
                 )
                 if cur.rowcount > 0:
+                    # Free what the running attempt held; the caller stops its container on the worker.
+                    cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (ts, tid))
+                    if t.get("attempt_id"):
+                        cur.execute(
+                            "UPDATE task_attempts SET status = 'FAILED', completed_at = ?, error = ? WHERE attempt_id = ? AND status = 'RUNNING'",
+                            (ts, reason, t["attempt_id"]),
+                        )
                     _record_dead_letter(cur, t, reason, ts)
                     _append_outbox(cur, tid, t.get("org_id") or "default-org", "TASK_DEADLINE_EXCEEDED", {"task_id": tid}, now=ts)
                     cur.execute("SELECT * FROM tasks WHERE task_id = ?", (tid,))
-                    expired_tasks.append(Database._hydrate_task_row(cur.fetchone()))
+                    hydrated = Database._hydrate_task_row(cur.fetchone())
+                    hydrated["previous_status"] = t["status"]
+                    hydrated["previous_worker_id"] = t.get("lease_owner") or t.get("worker_id")
+                    expired_tasks.append(hydrated)
         return expired_tasks
 
     @staticmethod
