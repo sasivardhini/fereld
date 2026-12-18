@@ -7,7 +7,7 @@ Use the [deployment profiles](DEPLOYMENT_PROFILES.md) to select a trusted previe
 - `GET /health/live`: process liveness.
 - `GET /health/ready`: verifies the configured database connection and tasks table; returns HTTP 503 if unavailable.
 - `GET /v1/cluster/ha/status`: HA lease and replica status.
-- `POST /v1/cluster/ha/drain`: gracefully release `scheduler_leader` before a rolling upgrade.
+- `POST /v1/cluster/ha/drain`: gracefully release `scheduler_leader` before a rolling upgrade. The drained replica keeps answering `/health/live` but `/health/ready` returns HTTP 503 `draining`, so a load balancer that health-checks `/health/ready` stops routing to it. Draining lasts until the process restarts; there is no undrain call.
 - `GET /v1/ops/diagnostics`: redacted diagnostic bundle.
 - Neither health probe verifies worker capacity, GPU health, or availability of every downstream service.
 

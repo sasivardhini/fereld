@@ -18,6 +18,23 @@ from tests._isolated_db import IsolatedDatabaseTestCase
 
 
 class HAAndDatabaseRecoveryTests(IsolatedDatabaseTestCase):
+    def test_drained_replica_stays_live_but_is_not_ready(self):
+        import asyncio
+        import control_plane.config as cp_config
+        from control_plane.ha_coordinator import HACoordinator
+        from control_plane.main import app
+        from tests.test_recovery_and_trust import _asgi_request
+
+        admin = {"Authorization": f"Bearer {cp_config.ADMIN_API_KEY}"}
+        self.addCleanup(HACoordinator.set_draining, False)
+        self.assertEqual(asyncio.run(_asgi_request(app, "GET", "/health/ready"))[0], 200)
+        status, _ = asyncio.run(_asgi_request(app, "POST", "/v1/cluster/ha/drain", headers=admin))
+        self.assertEqual(status, 200)
+        status, body = asyncio.run(_asgi_request(app, "GET", "/health/ready"))
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["status"], "draining")
+        self.assertEqual(asyncio.run(_asgi_request(app, "GET", "/health/live"))[0], 200)
+
     def test_ha_replica_ack_nack_and_stripe_reconciliation(self):
         import asyncio
         import hmac

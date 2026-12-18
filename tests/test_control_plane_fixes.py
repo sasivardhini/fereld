@@ -84,6 +84,22 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
         self.assertEqual(len(run_migrations()["applied"]), 2)
         self.assertEqual(get_schema_status()["current_version"], latest)
 
+    def test_schema_written_by_newer_release_is_not_reported_compatible(self):
+        import time
+        from control_plane.db_backend import db_transaction
+        from control_plane.migrations import get_schema_status
+
+        self.assertTrue(get_schema_status()["compatible"])
+        future = get_schema_status()["latest_version"] + 1
+        with db_transaction() as (conn, cur):
+            cur.execute(
+                "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                (future, "future_release", "0", time.time()),
+            )
+        status = get_schema_status()
+        self.assertEqual(status["unknown"], [future])
+        self.assertFalse(status["compatible"])
+
     def test_migration_17_adds_web_endpoint_columns_and_rolls_back(self):
         from control_plane.db_backend import get_db
         from control_plane.migrations import rollback_migration, run_migrations

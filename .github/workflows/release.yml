@@ -68,8 +68,11 @@ jobs:
           subject-path: dist/*
 
       - name: Write checksums
+        # Release assets are downloaded flat, so list bare file names: `sha256sum -c SHA256SUMS`
+        # must work in the download directory.
         run: |
-          sha256sum dist/* fereld-${GITHUB_REF_NAME}-sbom.cdx.json > SHA256SUMS
+          (cd dist && sha256sum -- *) > SHA256SUMS
+          sha256sum "fereld-${GITHUB_REF_NAME}-sbom.cdx.json" >> SHA256SUMS
 
       - name: Create GitHub release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6

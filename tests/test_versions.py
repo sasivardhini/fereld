@@ -53,5 +53,40 @@ class VersionConsistencyTest(unittest.TestCase):
         self.assertEqual(sorted(set(statuses) - allowed), [])
 
 
+class ReleaseChecksumsTest(unittest.TestCase):
+    def test_sha256sums_verify_in_flat_download_directory(self):
+        """Release assets download flat, so SHA256SUMS must not name the dist/ build directory."""
+        import hashlib
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+
+        if not shutil.which("sha256sum"):
+            self.skipTest("sha256sum not installed")
+        text = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+        step = text.split("- name: Write checksums", 1)[1].split("- name:", 1)[0]
+        script = "\n".join(line.strip() for line in step.split("run: |", 1)[1].splitlines() if line.strip())
+        with tempfile.TemporaryDirectory() as build, tempfile.TemporaryDirectory() as download:
+            os.mkdir(os.path.join(build, "dist"))
+            names = ["fereld-9.9.9-py3-none-any.whl", "fereld-9.9.9.tar.gz"]
+            for name in names:
+                pathlib.Path(build, "dist", name).write_bytes(name.encode())
+            sbom = "fereld-v9.9.9-sbom.cdx.json"
+            pathlib.Path(build, sbom).write_text("{}")
+            subprocess.run(["bash", "-ec", script], cwd=build, check=True, env={**os.environ, "GITHUB_REF_NAME": "v9.9.9"})
+            for name in names:
+                shutil.copy(os.path.join(build, "dist", name), download)
+            shutil.copy(os.path.join(build, sbom), download)
+            shutil.copy(os.path.join(build, "SHA256SUMS"), download)
+            listed = {}
+            for line in pathlib.Path(download, "SHA256SUMS").read_text().splitlines():
+                digest, name = line.split(maxsplit=1)
+                listed[name] = digest
+            self.assertEqual(sorted(listed), sorted(names + [sbom]))
+            for name, digest in listed.items():
+                self.assertEqual(hashlib.sha256(pathlib.Path(download, name).read_bytes()).hexdigest(), digest)
+
+
 if __name__ == "__main__":
     unittest.main()
