@@ -107,6 +107,40 @@ class BackupRestoreAndUpgradeTests(IsolatedDatabaseTestCase):
             cur.close()
             conn.close()
 
+    def test_ai_model_endpoint_recovery_verification(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from sdk.fereld.recovery import verify_model_endpoint
+
+        class _OllamaMock(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/tags":
+                    body = json.dumps({"models": [{"name": "qwen2.5:0.5b"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *args):
+                return
+
+        srv = HTTPServer(("127.0.0.1", 0), _OllamaMock)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            ok = verify_model_endpoint(url, expected_model="qwen2.5:0.5b")
+            self.assertTrue(ok["ok"])
+            self.assertIn("qwen2.5:0.5b", ok["models"])
+            with self.assertRaisesRegex(RuntimeError, "missing-model"):
+                verify_model_endpoint(url, expected_model="missing-model")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

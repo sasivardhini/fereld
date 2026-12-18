@@ -473,3 +473,38 @@ def run_recovery(args, directory, state):
         record["finished_at"] = time.time()
         sign_report(record)
         _save(directory, state)
+
+
+def verify_model_endpoint(endpoint_url: str, expected_model: str | None = None, timeout: float = 5.0) -> dict:
+    """Verify a local AI model endpoint (Ollama /api/tags or OpenAI /v1/models) is live and serves expected_model."""
+    import urllib.request
+    from urllib.parse import urlparse
+
+    base = str(endpoint_url or "").strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid model endpoint URL: {endpoint_url!r}")
+
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        else urllib.request.build_opener()
+    )
+
+    last_err: Exception | None = None
+    for suffix, key in (("/api/tags", "models"), ("/v1/models", "data")):
+        url = base + suffix
+        try:
+            with opener.open(url, timeout=timeout) as resp:
+                if int(resp.status) != 200:
+                    raise RuntimeError(f"Model endpoint {url} returned HTTP {resp.status}")
+                payload = json.loads(resp.read().decode("utf-8"))
+                items = payload.get(key) or []
+                names = [str(m.get("name") or m.get("id") or "") for m in items if isinstance(m, dict)]
+        except Exception as exc:
+            last_err = exc
+            continue
+        if expected_model and expected_model not in names:
+            raise RuntimeError(f"Expected model {expected_model!r} not found at {url}; available={names}")
+        return {"ok": True, "url": url, "models": names, "expected_model": expected_model}
+    raise RuntimeError(f"AI model endpoint verification failed for {base}: {last_err}")
