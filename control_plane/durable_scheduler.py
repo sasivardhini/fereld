@@ -1098,6 +1098,38 @@ class DurableScheduler:
         return {"requeued": requeued, "failed": failed}
 
     @staticmethod
+    def close_running_attempt(attempt_id: Optional[str], status: str, error: str) -> None:
+        """Closes an attempt row that ended without a report from its worker."""
+        if not attempt_id:
+            return
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE task_attempts SET status = ?, completed_at = ?, error = ? WHERE attempt_id = ? AND status = 'RUNNING'",
+                (status, time.time(), error, attempt_id),
+            )
+
+    @staticmethod
+    def release_unreported_worker_tasks(worker_id: str, live_task_ids, now: Optional[float] = None) -> dict:
+        """A (re)registering worker lists the tasks it still runs or still has to report. A RUNNING
+        task leased to it that it does not list was lost with an earlier worker process, and the new
+        process's heartbeats would otherwise renew that lease forever: expire it so the normal lease
+        reclaim requeues it (within its recovery budget) or dead-letters it right away."""
+        ts = now if now is not None else time.time()
+        live = set(live_task_ids or ())
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT task_id FROM tasks WHERE status = 'RUNNING' AND lease_owner = ?", (worker_id,))
+            owned = [r["task_id"] for r in cur.fetchall()]
+            lost = [tid for tid in owned if tid not in live]
+            for tid in lost:
+                cur.execute(
+                    "UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND status = 'RUNNING' AND lease_owner = ?",
+                    (ts - 1.0, tid, worker_id),
+                )
+        result = DurableScheduler.reclaim_expired_leases(now=ts) if lost else {"requeued": [], "failed": []}
+        result["kept"] = len(owned) - len(lost)
+        return result
+
+    @staticmethod
     def enforce_task_deadlines(now: Optional[float] = None) -> List[dict]:
         """Fails any QUEUED or RUNNING tasks that have exceeded their `deadline_at`."""
         from .database import Database

@@ -134,6 +134,26 @@ class TestWorkerErrorHandling(unittest.TestCase):
         self.assertEqual((failed[0]["attempt_id"], failed[0]["fencing_token"]), ("att-1", 3))
         self.assertFalse(any(m.get("type") == "TASK_COMPLETE" for m in sent))
 
+    def test_final_report_is_held_while_control_plane_is_down_and_sent_after_reconnect(self):
+        from agent.worker import FereldWorker
+
+        worker = object.__new__(FereldWorker)
+        dead = MagicMock()
+        dead.send = AsyncMock(side_effect=ConnectionError("no close frame received or sent"))
+        live = MagicMock()
+        live.send = AsyncMock()
+
+        async def _scenario():
+            await worker._send_report(dead, {"type": "LOG", "task_id": "t1", "data": "x"})
+            await worker._send_report(dead, {"type": "TASK_FAILED", "task_id": "t1", "fencing_token": 2}, terminal=True)
+            worker._current_ws = live
+            await worker._flush_pending_reports(live)
+
+        asyncio.run(_scenario())
+        sent = [json.loads(c.args[0]) for c in live.send.await_args_list]
+        self.assertEqual(sent, [{"type": "TASK_FAILED", "task_id": "t1", "fencing_token": 2}])
+        self.assertEqual(worker._pending_reports, [])
+
     def test_create_sandbox_applies_cpu_and_memory_limits(self):
         from agent.worker import FereldWorker
 

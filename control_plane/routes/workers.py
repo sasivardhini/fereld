@@ -49,6 +49,12 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             region=handshake.get("region", "local"),
             sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
+        if isinstance(handshake.get("active_task_ids"), list):
+            # Tasks still leased to this worker id that the connecting process does not hold were
+            # lost with a previous process: recover them now instead of renewing their leases.
+            reclaimed = DurableScheduler.release_unreported_worker_tasks(worker_id, handshake["active_task_ids"])
+            await state.apply_lease_reclaim(reclaimed)
+            worker_info.active_tasks = reclaimed["kept"]
         if not await state.register_worker(worker_info, websocket):
             AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
             await websocket.close(code=4003, reason="Worker identity revoked")

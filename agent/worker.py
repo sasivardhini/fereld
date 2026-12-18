@@ -516,6 +516,24 @@ class FereldWorker:
             "fereld.worker_pid": str(os.getpid()),
         }
 
+    async def _send_report(self, ws, payload: dict, terminal: bool = False) -> None:
+        """Sends a task message on the live control-plane connection. While the control plane is
+        unreachable, logs are dropped, but a task's final result is kept and re-sent after the
+        worker registers again, so a control-plane restart never loses (or re-runs) an attempt."""
+        target = getattr(self, "_current_ws", None) or ws
+        try:
+            await target.send(json.dumps(payload))
+        except Exception:
+            if not terminal:
+                return
+            self.__dict__.setdefault("_pending_reports", []).append(payload)
+            print(f"[Worker] Control plane unreachable; holding {payload.get('type')} for {str(payload.get('task_id'))[:8]} until reconnect")
+
+    async def _flush_pending_reports(self, ws) -> None:
+        pending, self._pending_reports = list(getattr(self, "_pending_reports", [])), []
+        for payload in pending:
+            await self._send_report(ws, payload, terminal=True)
+
     @staticmethod
     def _kill_task_container(container) -> None:
         """SIGKILLs a task container so the task and every child process in it stop at once."""
@@ -655,6 +673,11 @@ class FereldWorker:
                     # 1. Send Handshake
                     handshake = {
                         "type": "REGISTER",
+                        # Tasks this process still runs or still has to report; the control plane
+                        # recovers any other task leased to this worker id.
+                        "active_task_ids": sorted(
+                            set(self.active_tasks) | {p.get("task_id") for p in getattr(self, "_pending_reports", [])}
+                        ),
                         "worker_id": self.worker_id,
                         "hostname": self.specs["hostname"],
                         "cpu_count": self.specs["cpu_count"],
@@ -678,6 +701,8 @@ class FereldWorker:
                                     raise SystemExit("The control plane confirmed a different worker identity")
                                 print(f"Registered as available worker. ID: {self.worker_id}", flush=True)
                                 retry_delay = 2
+                                self._current_ws = ws
+                                await self._flush_pending_reports(ws)
                             elif msg_type == "RUN_TASK":
                                 asyncio.create_task(self._execute_task(ws, msg))
                             elif msg_type == "CANCEL_TASK":
@@ -787,6 +812,8 @@ class FereldWorker:
                                     shutil.rmtree(entry["workdir"], ignore_errors=True)
                     finally:
                         heartbeat_task.cancel()
+                        if getattr(self, "_current_ws", None) is ws:
+                            self._current_ws = None
 
             except websockets.exceptions.InvalidStatus as e:
                 if e.response.status_code in (401, 403):
@@ -1421,11 +1448,11 @@ fn(*args, **kwargs)
                     if end_idx != -1:
                         try:
                             ev = json.loads(line[start_idx:end_idx])
-                            await ws.send(json.dumps({
+                            await self._send_report(ws, {
                                 "type": "ASGI_WS_EVENT",
                                 "task_id": task_id,
                                 "event": ev,
-                            }))
+                            })
                         except Exception:
                             pass
                 elif "__OM_YIELD__" in line and "__OM_END__" in line:
@@ -1452,7 +1479,7 @@ fn(*args, **kwargs)
                         yield_payload["fencing_token"] = task_data.get("fencing_token")
                     if data_json_val is not None:
                         yield_payload["data_json"] = data_json_val
-                    await ws.send(json.dumps(yield_payload))
+                    await self._send_report(ws, yield_payload)
                 else:
                     log_payload = {
                         "type": "LOG",
@@ -1463,7 +1490,7 @@ fn(*args, **kwargs)
                         log_payload["attempt_id"] = task_data.get("attempt_id")
                     if task_data.get("fencing_token") is not None:
                         log_payload["fencing_token"] = task_data.get("fencing_token")
-                    await ws.send(json.dumps(log_payload))
+                    await self._send_report(ws, log_payload)
 
             # Check completion result (with retry for host filesystem flush on macOS Docker VirtioFS)
             result_found = False
@@ -1496,7 +1523,7 @@ fn(*args, **kwargs)
                     complete_msg["fencing_token"] = task_data.get("fencing_token")
                 if result_json_str is not None:
                     complete_msg["result_json"] = result_json_str
-                await ws.send(json.dumps(complete_msg))
+                await self._send_report(ws, complete_msg, terminal=True)
                 print(f"[Task Completed] {task_id[:8]}")
 
                 if keep_warm > 0 and pool_key in self.warm_pool:
@@ -1510,7 +1537,7 @@ fn(*args, **kwargs)
                     timeout_payload["attempt_id"] = task_data.get("attempt_id")
                 if task_data.get("fencing_token") is not None:
                     timeout_payload["fencing_token"] = task_data.get("fencing_token")
-                await ws.send(json.dumps(timeout_payload))
+                await self._send_report(ws, timeout_payload, terminal=True)
                 print(f"[Task Timed Out] {task_id[:8]} after {task_timeout:g}s")
             else:
                 dbg_ctx = None
@@ -1549,7 +1576,7 @@ fn(*args, **kwargs)
                 if dbg_ctx is not None:
                     fail_payload["debug_context"] = dbg_ctx
 
-                await ws.send(json.dumps(fail_payload))
+                await self._send_report(ws, fail_payload, terminal=True)
                 print(f"[Task Failed] {task_id[:8]} ({err_msg})")
 
         except Exception as e:
@@ -1571,7 +1598,7 @@ fn(*args, **kwargs)
                     err_payload["attempt_id"] = task_data.get("attempt_id")
                 if task_data.get("fencing_token") is not None:
                     err_payload["fencing_token"] = task_data.get("fencing_token")
-                await ws.send(json.dumps(err_payload))
+                await self._send_report(ws, err_payload, terminal=True)
             except Exception as send_err:
                 print(f"[Worker] Could not send TASK_FAILED for {task_id[:8]}: {send_err}")
             print(f"[Task Error] {task_id[:8]}: {e}")

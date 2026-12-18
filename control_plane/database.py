@@ -475,12 +475,19 @@ class Database:
             rec_count = int(t.get("worker_recovery_count") or 0)
             max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
             if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
+                # attempt_count is incremented by the next claim, not here.
                 cursor.execute(
                     "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-                    "started_at = NULL, worker_recovery_count = ?, attempt_count = ?, "
+                    "started_at = NULL, worker_recovery_count = ?, "
                     "error = NULL WHERE task_id = ?",
-                    (rec_count + 1, int(t.get("attempt_count") or 1) + 1, t["task_id"]),
+                    (rec_count + 1, t["task_id"]),
                 )
+                if t.get("attempt_id"):
+                    cursor.execute(
+                        "UPDATE task_attempts SET status = 'LEASE_EXPIRED', completed_at = ?, "
+                        "error = 'Control plane restarted while this attempt ran' WHERE attempt_id = ? AND status = 'RUNNING'",
+                        (now, t["attempt_id"]),
+                    )
                 requeued += 1
             else:
                 cursor.execute(

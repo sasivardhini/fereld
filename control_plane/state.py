@@ -237,15 +237,16 @@ class SystemState:
                 and (not task.invocation or task.invocation.get("mode") != "asgi_ws")
                 and task.worker_recovery_count < task.max_worker_recoveries
             )
+            DurableScheduler.close_running_attempt(task.attempt_id, "WORKER_LOST", f"Worker '{worker_id}' lost ({reason})")
             if can_recover:
+                # attempt_count is incremented by the next claim, not here.
                 task.worker_recovery_count += 1
-                task.attempt_count += 1
                 task.status = "QUEUED"
                 task.worker_id = None
                 task.started_at = None
                 rec_msg = (
                     f"\n[Recovery] Worker '{worker_id}' lost ({reason}). "
-                    f"Re-queuing task {task.task_id[:8]} (attempt {task.attempt_count}, "
+                    f"Re-queuing task {task.task_id[:8]} (attempt {task.attempt_count + 1}, "
                     f"recovery {task.worker_recovery_count}/{task.max_worker_recoveries})...\n"
                 )
                 task.logs.append(rec_msg)
@@ -494,6 +495,25 @@ class SystemState:
                 await ws.send_json(msg)
             except Exception as e:
                 await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}")
+
+    async def apply_lease_reclaim(self, reclaimed: dict) -> None:
+        """Mirrors durable lease reclaims (requeued / dead-lettered tasks) into in-memory state."""
+        failed = []
+        async with self.lock:
+            for rt in reclaimed.get("requeued", []):
+                t = self.tasks.get(rt["task_id"])
+                if t:
+                    t.status, t.worker_id, t.lease_owner, t.attempt_id = "QUEUED", None, None, None
+                    t.worker_recovery_count = rt.get("worker_recovery_count", t.worker_recovery_count)
+                if rt["task_id"] not in self.pending_queue:
+                    self.pending_queue.append(rt["task_id"])
+            for ft in reclaimed.get("failed", []):
+                t = self.tasks.get(ft["task_id"])
+                if t:
+                    t.status, t.error = "FAILED", ft.get("error")
+                    failed.append(t)
+        for t in failed:
+            await self._emit_terminal_failure(t, t.error or "Lease expired")
 
     async def note_remote_cancel(self, task_id: Optional[str], worker_id: str) -> None:
         """Mirrors a cancel committed by another replica into this replica's in-memory view."""
