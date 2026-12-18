@@ -1,6 +1,5 @@
 import os
 import tempfile
-import threading
 import time
 import unittest
 import uuid
@@ -209,6 +208,97 @@ class _DurableSchedulerTestMixin:
         cr2 = DurableScheduler.claim_next_task_for_worker("w-small", cpu_count=2, ram_gb=2.0, max_containers=4)
         self.assertIsNone(cr2)  # Must NOT oversubscribe w-small
 
+    def test_cancel_racing_completion_commit_has_exactly_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        for i in range(25):
+            tid = f"t-race-{i}-{uuid.uuid4().hex[:6]}"
+            DurableScheduler.enqueue_task({
+                "task_id": tid, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+                "image": "py", "payload_b64": "eA==",
+            })
+            c = DurableScheduler.claim_next_task_for_worker("w-race", target_task_id=tid)
+            barrier = threading.Barrier(2)
+
+            def _complete():
+                barrier.wait()
+                return DurableScheduler.complete_task_attempt(
+                    tid, "w-race", "cmVz", attempt_id=c["attempt_id"], fencing_token=c["fencing_token"])
+
+            def _cancel():
+                barrier.wait()
+                return DurableScheduler.cancel_task_durable(tid)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                done_f, cancel_f = pool.submit(_complete), pool.submit(_cancel)
+                done, cancel = done_f.result(), cancel_f.result()
+            self.assertNotEqual(done["accepted"], cancel["cancelled"], (done, cancel))
+            with get_db() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT status FROM tasks WHERE task_id = ?", (tid,))
+                status = cur.fetchone()["status"]
+                cur.execute("SELECT event_type FROM task_outbox WHERE task_id = ?", (tid,))
+                events = {r["event_type"] for r in cur.fetchall()}
+                cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (c["attempt_id"],))
+                attempt = cur.fetchone()["status"]
+            if done["accepted"]:
+                self.assertEqual((status, attempt), ("COMPLETED", "COMPLETED"))
+                self.assertNotIn("TASK_CANCELED", events)
+                self.assertEqual(cancel["status"], "COMPLETED")
+            else:
+                self.assertEqual((status, attempt), ("CANCELED", "CANCELED"))
+                self.assertNotIn("TASK_COMPLETED", events)
+                self.assertEqual(cancel["worker_id"], "w-race")
+
+    def test_reregistering_worker_releases_tasks_it_no_longer_holds(self):
+        ids = [f"t-rereg-{i}-{uuid.uuid4().hex[:6]}" for i in range(2)]
+        claims = {}
+        for tid in ids:
+            DurableScheduler.enqueue_task({
+                "task_id": tid, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+                "image": "py", "payload_b64": "eA==", "retries": 2,
+            })
+            claims[tid] = DurableScheduler.claim_next_task_for_worker("w-rereg", target_task_id=tid)
+        kept, lost = ids
+        # Heartbeats from the new process would renew both leases forever without this.
+        DurableScheduler.renew_worker_leases("w-rereg")
+        res = DurableScheduler.release_unreported_worker_tasks("w-rereg", [kept])
+        self.assertEqual([t["task_id"] for t in res["requeued"]], [lost])
+        self.assertEqual(res["kept"], 1)
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT status, retries_remaining, worker_recovery_count FROM tasks WHERE task_id = ?", (lost,))
+            r = dict(cur.fetchone())
+            self.assertEqual((r["status"], r["retries_remaining"], r["worker_recovery_count"]), ("QUEUED", 2, 1))
+            cur.execute("SELECT status FROM tasks WHERE task_id = ?", (kept,))
+            self.assertEqual(cur.fetchone()["status"], "RUNNING")
+            cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (claims[lost]["attempt_id"],))
+            self.assertEqual(cur.fetchone()["status"], "LEASE_EXPIRED")
+        # The kept task still completes with its original fence.
+        done = DurableScheduler.complete_task_attempt(
+            kept, "w-rereg", "cmVz", attempt_id=claims[kept]["attempt_id"], fencing_token=claims[kept]["fencing_token"])
+        self.assertTrue(done["accepted"])
+
+    def test_startup_recovery_counts_each_attempt_once(self):
+        tid = f"t-start-{uuid.uuid4().hex[:6]}"
+        DurableScheduler.enqueue_task({
+            "task_id": tid, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+            "image": "py", "payload_b64": "eA==",
+        })
+        c1 = DurableScheduler.claim_next_task_for_worker("w-start", target_task_id=tid)
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("UPDATE tasks SET lease_expires_at = ? WHERE task_id = ?", (time.time() - 1.0, tid))
+            conn.commit()
+        Database.prepare_startup_recovery()
+        c2 = DurableScheduler.claim_next_task_for_worker("w-start", target_task_id=tid)
+        self.assertEqual(c2["attempt_count"], 2)
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (c1["attempt_id"],))
+            self.assertEqual(cur.fetchone()["status"], "LEASE_EXPIRED")
+
     def test_retries_dlq_deadlines_outbox_and_backup(self):
         tid = f"t-dlq-{uuid.uuid4().hex[:6]}"
         DurableScheduler.enqueue_task({
@@ -253,6 +343,33 @@ class _DurableSchedulerTestMixin:
         })
         expired = DurableScheduler.enforce_task_deadlines()
         self.assertTrue(any(x["task_id"] == t_exp for x in expired))
+
+        # A RUNNING task past its deadline gives back its GPU and closes its attempt, and the caller
+        # learns which worker still runs it so the container can be stopped.
+        t_run = f"t-exp-run-{uuid.uuid4().hex[:6]}"
+        DurableScheduler.enqueue_task({
+            "task_id": t_run, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+            "image": "py", "payload_b64": "eA==", "deadline_at": time.time() + 60.0,
+        })
+        claim = DurableScheduler.claim_next_task_for_worker("w-deadline", target_task_id=t_run)
+        dev = f"GPU-{uuid.uuid4().hex[:8]}"
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO gpu_devices (device_uuid, worker_id, name, allocated_task_id, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (dev, "w-deadline", "test-gpu", t_run, time.time()),
+            )
+            cur.execute("UPDATE tasks SET deadline_at = ? WHERE task_id = ?", (time.time() - 1.0, t_run))
+            conn.commit()
+        expired = {x["task_id"]: x for x in DurableScheduler.enforce_task_deadlines()}
+        self.assertEqual(expired[t_run]["previous_status"], "RUNNING")
+        self.assertEqual(expired[t_run]["previous_worker_id"], "w-deadline")
+        with get_db() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT allocated_task_id FROM gpu_devices WHERE device_uuid = ?", (dev,))
+            self.assertIsNone(cur.fetchone()["allocated_task_id"])
+            cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (claim["attempt_id"],))
+            self.assertEqual(cur.fetchone()["status"], "FAILED")
 
         # Transactional outbox check
         pending_outbox = DurableScheduler.fetch_pending_outbox(limit=50)

@@ -354,27 +354,36 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
     if task.status in ("COMPLETED", "FAILED", "CANCELED"):
         return {"status": "already_finished", "task_id": task.task_id, "current_status": task.status}
 
+    cancel_worker = None
     async with state.lock:
-        if task.status == "QUEUED":
-            if task.task_id in state.pending_queue:
-                state.pending_queue.remove(task.task_id)
-            task.status = "CANCELED"
-            task.completed_at = time.time()
-            task.error = "Canceled by user"
-            Database.save_task(task.dict())
-        elif task.status == "RUNNING":
-            task.status = "CANCELED"
-            task.completed_at = time.time()
-            task.error = "Canceled by user"
-            if task.worker_id and task.worker_id in state.workers:
-                state.workers[task.worker_id].active_tasks = max(0, state.workers[task.worker_id].active_tasks - 1)
-                ws = state.worker_sockets.get(task.worker_id)
-                if ws:
-                    try:
-                        await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
-                    except Exception:
-                        log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], task.worker_id, exc_info=True)
-            Database.save_task(task.dict())
+        res = DurableScheduler.cancel_task_durable(task.task_id)
+        if not res["cancelled"] and res.get("reason") == "not_found":
+            # A task that only lives in memory (never persisted) is cancelled in memory.
+            res = {"cancelled": task.status in ("QUEUED", "RUNNING"), "previous_status": task.status,
+                   "worker_id": task.worker_id if task.status == "RUNNING" else None, "completed_at": time.time()}
+            if not res["cancelled"]:
+                res["status"] = task.status
+        if not res["cancelled"]:
+            # Completion (or failure) committed first, possibly on another replica: report it as is.
+            current = res.get("status") or task.status
+            if task.status in ("QUEUED", "RUNNING") and current != task.status:
+                task.status = current
+            return {"status": "already_finished", "task_id": task.task_id, "current_status": current}
+        if task.task_id in state.pending_queue:
+            state.pending_queue.remove(task.task_id)
+        task.status = "CANCELED"
+        task.completed_at = res.get("completed_at") or time.time()
+        task.error = "Canceled by user"
+        task.lease_owner = None
+        if res.get("previous_status") == "RUNNING" and res.get("worker_id"):
+            cancel_worker = res["worker_id"]
+            if cancel_worker in state.workers:
+                state.workers[cancel_worker].active_tasks = max(0, state.workers[cancel_worker].active_tasks - 1)
+
+    if cancel_worker:
+        # Routed through the replica that owns the worker's socket when it is not connected here.
+        if not await state.send_to_worker(cancel_worker, {"type": "CANCEL_TASK", "task_id": task.task_id}):
+            log.warning("Could not deliver CANCEL_TASK for task %s to worker %s", task.task_id[:8], cancel_worker)
 
     # Trigger wait event if any
     if task.task_id in state.task_wait_events:

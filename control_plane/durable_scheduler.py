@@ -1098,6 +1098,38 @@ class DurableScheduler:
         return {"requeued": requeued, "failed": failed}
 
     @staticmethod
+    def close_running_attempt(attempt_id: Optional[str], status: str, error: str) -> None:
+        """Closes an attempt row that ended without a report from its worker."""
+        if not attempt_id:
+            return
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE task_attempts SET status = ?, completed_at = ?, error = ? WHERE attempt_id = ? AND status = 'RUNNING'",
+                (status, time.time(), error, attempt_id),
+            )
+
+    @staticmethod
+    def release_unreported_worker_tasks(worker_id: str, live_task_ids, now: Optional[float] = None) -> dict:
+        """A (re)registering worker lists the tasks it still runs or still has to report. A RUNNING
+        task leased to it that it does not list was lost with an earlier worker process, and the new
+        process's heartbeats would otherwise renew that lease forever: expire it so the normal lease
+        reclaim requeues it (within its recovery budget) or dead-letters it right away."""
+        ts = now if now is not None else time.time()
+        live = set(live_task_ids or ())
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT task_id FROM tasks WHERE status = 'RUNNING' AND lease_owner = ?", (worker_id,))
+            owned = [r["task_id"] for r in cur.fetchall()]
+            lost = [tid for tid in owned if tid not in live]
+            for tid in lost:
+                cur.execute(
+                    "UPDATE tasks SET lease_expires_at = ? WHERE task_id = ? AND status = 'RUNNING' AND lease_owner = ?",
+                    (ts - 1.0, tid, worker_id),
+                )
+        result = DurableScheduler.reclaim_expired_leases(now=ts) if lost else {"requeued": [], "failed": []}
+        result["kept"] = len(owned) - len(lost)
+        return result
+
+    @staticmethod
     def enforce_task_deadlines(now: Optional[float] = None) -> List[dict]:
         """Fails any QUEUED or RUNNING tasks that have exceeded their `deadline_at`."""
         from .database import Database
@@ -1133,14 +1165,27 @@ class DurableScheduler:
                     (ts, reason, reason, tid),
                 )
                 if cur.rowcount > 0:
+                    # Free what the running attempt held; the caller stops its container on the worker.
+                    cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (ts, tid))
+                    if t.get("attempt_id"):
+                        cur.execute(
+                            "UPDATE task_attempts SET status = 'FAILED', completed_at = ?, error = ? WHERE attempt_id = ? AND status = 'RUNNING'",
+                            (ts, reason, t["attempt_id"]),
+                        )
                     _record_dead_letter(cur, t, reason, ts)
                     _append_outbox(cur, tid, t.get("org_id") or "default-org", "TASK_DEADLINE_EXCEEDED", {"task_id": tid}, now=ts)
                     cur.execute("SELECT * FROM tasks WHERE task_id = ?", (tid,))
-                    expired_tasks.append(Database._hydrate_task_row(cur.fetchone()))
+                    hydrated = Database._hydrate_task_row(cur.fetchone())
+                    hydrated["previous_status"] = t["status"]
+                    hydrated["previous_worker_id"] = t.get("lease_owner") or t.get("worker_id")
+                    expired_tasks.append(hydrated)
         return expired_tasks
 
     @staticmethod
     def cancel_task_durable(task_id: str, org_id: Optional[str] = None) -> dict:
+        """Cancels a QUEUED or RUNNING task with one conditional write, so a cancel racing the
+        task's completion (possibly committed by another replica) either wins outright or reports
+        the terminal state that beat it; it never overwrites a COMPLETED/FAILED row."""
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             query = "SELECT * FROM tasks WHERE task_id = ?"
@@ -1148,13 +1193,15 @@ class DurableScheduler:
             if org_id:
                 query += " AND org_id = ?"
                 params.append(org_id)
+            if conn.is_postgres:
+                query += " FOR UPDATE"
             cur.execute(query, tuple(params))
             row = cur.fetchone()
             if not row:
                 return {"cancelled": False, "reason": "not_found"}
             t = dict(row)
-            if t["status"] in ("COMPLETED", "FAILED", "CANCELED"):
-                return {"cancelled": False, "reason": f"already_{t['status']}"}
+            if t["status"] not in ("QUEUED", "RUNNING"):
+                return {"cancelled": False, "reason": f"already_{t['status']}", "status": t["status"]}
             cur.execute(
                 """
                 UPDATE tasks
@@ -1163,17 +1210,27 @@ class DurableScheduler:
                     error = 'Cancelled by user',
                     lease_owner = NULL,
                     lease_expires_at = NULL
-                WHERE task_id = ? AND status IN ('QUEUED', 'RUNNING')
+                WHERE task_id = ? AND status = ? AND fencing_token = ?
                 """,
-                (now, task_id),
+                (now, task_id, t["status"], int(t.get("fencing_token") or 0)),
             )
+            if cur.rowcount == 0:
+                cur.execute("SELECT status FROM tasks WHERE task_id = ?", (task_id,))
+                cur_status = (cur.fetchone() or {"status": "UNKNOWN"})["status"]
+                return {"cancelled": False, "reason": f"already_{cur_status}", "status": cur_status}
+            cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
             if t.get("attempt_id"):
                 cur.execute(
                     "UPDATE task_attempts SET status = 'CANCELED', completed_at = ? WHERE attempt_id = ? AND status = 'RUNNING'",
                     (now, t["attempt_id"]),
                 )
             _append_outbox(cur, task_id, t.get("org_id") or "default-org", "TASK_CANCELED", {"task_id": task_id}, now=now)
-            return {"cancelled": True, "worker_id": t.get("worker_id")}
+            return {
+                "cancelled": True,
+                "previous_status": t["status"],
+                "worker_id": (t.get("lease_owner") or t.get("worker_id")) if t["status"] == "RUNNING" else None,
+                "completed_at": now,
+            }
 
     @staticmethod
     def list_dead_letter_tasks(org_id: Optional[str] = None, limit: int = 100) -> List[dict]:

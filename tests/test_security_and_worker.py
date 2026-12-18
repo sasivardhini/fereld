@@ -80,6 +80,80 @@ class TestWorkerErrorHandling(unittest.TestCase):
         self.assertEqual(len(failed_msgs), 1)
         self.assertIn("Docker daemon socket dropped", failed_msgs[0]["error"])
 
+    def test_execute_task_kills_container_and_reports_failure_on_timeout(self):
+        import threading
+        from agent.worker import FereldWorker
+
+        killed = threading.Event()
+
+        class _HangingContainer:
+            id = "c-timeout"
+
+            def logs(self, stream=True, follow=True):
+                yield b"started\n"
+                killed.wait(30)  # blocks like a task that never finishes, until the container dies
+
+            def kill(self):
+                killed.set()
+
+            def remove(self, force=False):
+                pass
+
+        worker = object.__new__(FereldWorker)
+        worker.server_url = "http://localhost:8080"
+        worker.worker_id = "test-worker"
+        worker.specs = {"gpus": []}
+        worker.active_tasks = {}
+        worker.warm_pool = {}
+        worker._canceled_tasks = set()
+        worker.docker_client = MagicMock()
+        worker.docker_client.containers.run.return_value = _HangingContainer()
+
+        ws = MagicMock()
+        ws.send = AsyncMock()
+        task_data = {
+            "task_id": "task-timeout-1234",
+            "app_name": "test-app",
+            "function_name": "test_fn",
+            "image": "python:3.10-slim",
+            "payload_b64": "gAWVFwAAAAAAAAB9lIwEZnVuY5ROjARhcmdzlCljBH0u",
+            "timeout": 1,
+            "attempt_id": "att-1",
+            "fencing_token": 3,
+        }
+        started = time.monotonic()
+        asyncio.run(worker._execute_task(ws, task_data))
+
+        self.assertTrue(killed.is_set(), "the timed-out container was not killed")
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertNotIn("task-timeout-1234", worker.active_tasks)
+        sent = [json.loads(call.args[0]) for call in ws.send.await_args_list]
+        failed = [m for m in sent if m.get("type") == "TASK_FAILED"]
+        self.assertEqual(len(failed), 1)
+        self.assertIn("timed out after 1s", failed[0]["error"])
+        self.assertEqual((failed[0]["attempt_id"], failed[0]["fencing_token"]), ("att-1", 3))
+        self.assertFalse(any(m.get("type") == "TASK_COMPLETE" for m in sent))
+
+    def test_final_report_is_held_while_control_plane_is_down_and_sent_after_reconnect(self):
+        from agent.worker import FereldWorker
+
+        worker = object.__new__(FereldWorker)
+        dead = MagicMock()
+        dead.send = AsyncMock(side_effect=ConnectionError("no close frame received or sent"))
+        live = MagicMock()
+        live.send = AsyncMock()
+
+        async def _scenario():
+            await worker._send_report(dead, {"type": "LOG", "task_id": "t1", "data": "x"})
+            await worker._send_report(dead, {"type": "TASK_FAILED", "task_id": "t1", "fencing_token": 2}, terminal=True)
+            worker._current_ws = live
+            await worker._flush_pending_reports(live)
+
+        asyncio.run(_scenario())
+        sent = [json.loads(c.args[0]) for c in live.send.await_args_list]
+        self.assertEqual(sent, [{"type": "TASK_FAILED", "task_id": "t1", "fencing_token": 2}])
+        self.assertEqual(worker._pending_reports, [])
+
     def test_create_sandbox_applies_cpu_and_memory_limits(self):
         from agent.worker import FereldWorker
 
