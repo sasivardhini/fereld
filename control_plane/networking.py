@@ -20,12 +20,13 @@ def generate_caddyfile(routes: List[Dict[str, Any]], acme_email: str = "admin@fe
     ]
     for r in routes:
         domain = r["domain"]
-        upstream = r["upstream"]
+        upstreams = r.get("upstreams") or [u.strip() for u in str(r["upstream"]).split(",") if u.strip()]
+        upstream_str = " ".join(upstreams)
         health_uri = r.get("health_uri", "/health")
         lines.extend([
             f"{domain} {{",
             "    encode gzip",
-            f"    reverse_proxy {upstream} {{",
+            f"    reverse_proxy {upstream_str} {{",
             "        flush_interval -1",
             f"        health_uri {health_uri}",
             "        health_interval 10s",
@@ -49,9 +50,10 @@ def generate_traefik_dynamic_config(routes: List[Dict[str, Any]]) -> Dict[str, A
             "service": key,
             "tls": {"certResolver": "letsencrypt"},
         }
+        upstreams = r.get("upstreams") or [u.strip() for u in str(r["upstream"]).split(",") if u.strip()]
         services[key] = {
             "loadBalancer": {
-                "servers": [{"url": f"http://{r['upstream']}"}],
+                "servers": [{"url": f"http://{u}"} for u in upstreams],
                 "healthCheck": {"path": r.get("health_uri", "/health"), "interval": "10s"},
             }
         }
