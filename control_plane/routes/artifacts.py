@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath
 import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 from typing import Dict, Any
@@ -25,6 +26,23 @@ ARTIFACTS_DIR = os.getenv("FERELD_ARTIFACTS_DIR", "/tmp/fereld_artifacts")
 BLOBS_DIR = os.path.join(ARTIFACTS_DIR, "blobs")
 os.makedirs(BLOBS_DIR, exist_ok=True)
 
+def _verified_blob(sha: str, org_id: str):
+    """Only reuse owned content whose bytes still match its address."""
+    blob = Database.get_artifact_blob(sha, org_id)
+    if not blob:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with (Path(BLOBS_DIR) / sha).open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size != blob["size_bytes"]:
+                return None
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+    return blob if digest.hexdigest() == sha else None
+
+
 class ArtifactRegisterRequest(BaseModel):
     name: str
     version: str = "v1"
@@ -36,6 +54,7 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
     org_id = auth["org_id"]
     canonical_manifest = {}
     total_bytes = 0
+    verified = {}
     for filename, entry in req.manifest.items():
         path = PurePosixPath(filename)
         if not path.parts or path.is_absolute() or ".." in path.parts or '\\' in filename:
@@ -45,8 +64,10 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
         if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
             raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
         sha = _validate_sha256(entry["sha256"])
-        blob = Database.get_artifact_blob(sha, org_id)
-        if not blob or not os.path.isfile(os.path.join(BLOBS_DIR, sha)):
+        if sha not in verified:
+            verified[sha] = await run_in_threadpool(_verified_blob, sha, org_id)
+        blob = verified[sha]
+        if not blob:
             raise HTTPException(status_code=409, detail="Upload each referenced blob before registering the artifact")
         size = blob["size_bytes"]
         for field in ("size", "size_bytes"):
@@ -68,9 +89,8 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
 @router.get("/blobs/{sha256}/check")
 async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
-    blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
-    if existing and os.path.exists(blob_path):
+    existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
+    if existing:
         return {"exists": True, "sha256": sha_clean, "size_bytes": existing["size_bytes"]}
     return {"exists": False, "sha256": sha_clean}
 
@@ -98,8 +118,8 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
         if actual_sha != sha_clean:
             raise HTTPException(status_code=400, detail="SHA256 checksum mismatch")
 
-        existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
-        if existing and os.path.isfile(blob_path):
+        existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
+        if existing:
             return {
                 "status": "EXISTS",
                 "sha256": sha_clean,
@@ -125,7 +145,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
 async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    if not Database.get_artifact_blob(sha_clean, auth["org_id"]) or not os.path.isfile(blob_path):
+    if not await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"]):
         raise HTTPException(status_code=404, detail="Blob not found")
     return FileResponse(blob_path, media_type="application/octet-stream")
 
