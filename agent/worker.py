@@ -1316,8 +1316,6 @@ fn(*args, **kwargs)
         keep_warm = 0
         acquired_warm_lock = None
 
-        print(f"\n[Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
-
         loop = asyncio.get_running_loop()
         c_server_url = self._container_server_url()
         container = None
@@ -1334,6 +1332,7 @@ fn(*args, **kwargs)
                 await lock.acquire()
                 acquired_warm_lock = lock
                 keep_warm = task_data["keep_warm"]
+            print(f"\n[Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
             ctx["warm_key"] = pool_key
             await self._prepare_task_container(ws, task_data, loop, ctx)
             container = ctx["container"]

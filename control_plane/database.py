@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from . import config
 from .db_backend import db_transaction, get_db, is_postgres
-from .migrations import run_migrations
+from .migrations import apply_migrations, schema_transaction
 from .security import (
     decrypt_secret_payload,
     decrypt_task_env,
@@ -96,10 +96,9 @@ def init_db():
         cursor.close()
     conn.close()
 
-    run_migrations()
-
-    # Seed Default Organization, Root Admin Key, and Default Wallet idempotently
-    with db_transaction(immediate=True) as (conn, cursor):
+    # Keep the schema lock through seeding so concurrent starters see a complete database.
+    with schema_transaction() as (conn, cursor):
+        apply_migrations(conn, cursor)
         now = time.time()
         cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
         cursor.execute(
