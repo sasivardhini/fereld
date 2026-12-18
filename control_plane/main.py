@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
-from .security import SlidingWindowRateLimiter
+from .security import RequestBodyLimitMiddleware, SecretDecryptionError, SlidingWindowRateLimiter
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
 from .scheduler import scheduler
 from .autoscaler import autoscaler
@@ -31,6 +31,7 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     autoscaler.start()
     cluster_ha.start_membership()
+    workers.start_revocation_sweep()
     dev_note = ""
     if is_loopback_host(HOST) and (not os.getenv("FERELD_API_KEY") or not os.getenv("FERELD_CLUSTER_TOKEN")):
         dev_note = f"\n  local dev credentials: {DEV_SECRETS_FILE}"
@@ -47,6 +48,7 @@ async def lifespan(app: FastAPI):
         from .ha_coordinator import HACoordinator
         HACoordinator.set_draining(True)
         await cluster_ha.stop_membership()
+        await workers.stop_revocation_sweep()
         autoscaler.stop()
         await scheduler.drain(timeout=10.0)
 
@@ -86,11 +88,20 @@ class CustomDomainMiddleware:
 
 app.add_middleware(CustomDomainMiddleware)
 
+
+@app.exception_handler(SecretDecryptionError)
+async def secret_decryption_error_handler(request: Request, exc: SecretDecryptionError):
+    from fastapi.responses import JSONResponse
+
+    log.error("Encrypted value unreadable on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(status_code=500, content={"detail": str(exc), "error": "secret_decryption_failed"})
+
 _RATE_LIMITER = SlidingWindowRateLimiter(
     max_requests=int(os.getenv("FERELD_RATE_LIMIT_RPM", "600")),
     window_seconds=60.0,
 )
 _MAX_REQUEST_BYTES = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=_MAX_REQUEST_BYTES)
 
 
 @app.middleware("http")

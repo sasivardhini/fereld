@@ -1,6 +1,9 @@
+import asyncio
 import logging
 import json
+import os
 import time
+from contextlib import suppress
 from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
@@ -11,6 +14,47 @@ from ..security import AuditLog, WorkerIdentityManager
 log = logging.getLogger("fereld.workers")
 
 router = APIRouter()
+
+# A revocation committed by another replica is noticed within this many seconds.
+REVOCATION_POLL_SECONDS = float(os.getenv("FERELD_WORKER_REVOCATION_POLL_SECONDS", "2"))
+_revocation_task: Optional[asyncio.Task] = None
+
+
+async def close_revoked_workers() -> list:
+    """Disconnects locally connected workers whose identity was revoked on any replica."""
+    revoked = await asyncio.to_thread(WorkerIdentityManager.revoked_among, list(state.worker_sockets.keys()))
+    for worker_id in revoked:
+        socket = state.worker_sockets.get(worker_id)
+        if socket is None:
+            continue
+        await state.unregister_worker(worker_id, reason="Worker identity revoked")
+        with suppress(RuntimeError, OSError):
+            await socket.close(code=4003, reason="Worker identity revoked")
+    return revoked
+
+
+async def _revocation_loop(interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await close_revoked_workers()
+        except Exception:
+            log.warning("Worker revocation sweep failed", exc_info=True)
+
+
+def start_revocation_sweep(interval: float = REVOCATION_POLL_SECONDS) -> None:
+    global _revocation_task
+    if _revocation_task is None or _revocation_task.done():
+        _revocation_task = asyncio.create_task(_revocation_loop(interval))
+
+
+async def stop_revocation_sweep() -> None:
+    global _revocation_task
+    task, _revocation_task = _revocation_task, None
+    if task and not task.done():
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
 
 @router.websocket("/ws/worker")
 async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(None)):
