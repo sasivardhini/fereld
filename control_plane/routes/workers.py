@@ -33,6 +33,9 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             return
 
         worker_id = handshake.get("worker_id")
+        if not worker_id or not isinstance(worker_id, str):
+            await websocket.close(code=4002, reason="Missing worker_id")
+            return
         if enrolled_identity and enrolled_identity["worker_id"] != worker_id:
             await websocket.close(code=4003, reason="Worker credential mismatch")
             return
