@@ -13,8 +13,10 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -1297,35 +1299,44 @@ class DurableScheduler:
         now = time.time()
         backup_id = f"bkp_{uuid.uuid4().hex[:12]}"
 
-        if is_postgres(db_url):
-            pg_dump = shutil.which("pg_dump")
-            if not pg_dump:
-                raise RuntimeError("pg_dump binary not found on PATH")
-            res = subprocess.run(
-                [pg_dump, "--format=custom", f"--file={dest}", db_url],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"pg_dump failed: {res.stderr.strip()}")
-            backend = "postgres"
-        else:
-            src_conn = sqlite3.connect(str(config.DB_PATH))
-            dst_conn = sqlite3.connect(str(dest))
-            try:
-                src_conn.backup(dst_conn)
-            finally:
-                dst_conn.close()
-                src_conn.close()
-            backend = "sqlite"
+        # Keep the last complete snapshot intact until its replacement is durable.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+            staged = Path(directory) / "snapshot"
+            if is_postgres(db_url):
+                pg_dump = shutil.which("pg_dump")
+                if not pg_dump:
+                    raise RuntimeError("pg_dump binary not found on PATH")
+                res = subprocess.run(
+                    [pg_dump, "--format=custom", f"--file={staged}", db_url],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(f"pg_dump failed: {res.stderr.strip()}")
+                backend = "postgres"
+            else:
+                source = Path(config.DB_PATH).resolve()
+                if dest.resolve() == source:
+                    raise ValueError("Backup destination must differ from the running database")
+                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src_conn, \
+                        closing(sqlite3.connect(staged)) as dst_conn:
+                    src_conn.backup(dst_conn)
+                backend = "sqlite"
 
-        size_bytes = dest.stat().st_size if dest.exists() else 0
+            staged.chmod(0o600)
+            with staged.open("rb") as snapshot:
+                size_bytes = os.fstat(snapshot.fileno()).st_size
+                if size_bytes == 0:
+                    raise RuntimeError("Database backup is empty")
+                os.fsync(snapshot.fileno())
+            os.replace(staged, dest)
+
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
                 INSERT INTO backup_history (backup_id, backend, path, size_bytes, verified, created_at)
-                VALUES (?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, 0, ?)
                 """,
                 (backup_id, backend, str(dest), size_bytes, now),
             )
@@ -1337,13 +1348,15 @@ class DurableScheduler:
         src = Path(src_path)
         if not src.exists():
             raise FileNotFoundError(f"Backup file not found: {src}")
-        db_url = target_db_url or get_database_url()
+        if target_db_url is not None and not target_db_url.strip():
+            raise ValueError("Restore target must not be empty")
+        db_url = target_db_url if target_db_url is not None else get_database_url()
         if is_postgres(db_url):
             pg_restore = shutil.which("pg_restore")
             if not pg_restore:
                 raise RuntimeError("pg_restore binary not found on PATH")
             res = subprocess.run(
-                [pg_restore, "--clean", "--if-exists", "--no-owner", f"--dbname={db_url}", str(src)],
+                [pg_restore, "--single-transaction", "--exit-on-error", "--clean", "--if-exists", "--no-owner", f"--dbname={db_url}", str(src)],
                 capture_output=True,
                 text=True,
                 check=False,

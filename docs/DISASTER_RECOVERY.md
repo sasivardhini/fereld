@@ -7,10 +7,16 @@
 python -c "from control_plane.durable_scheduler import DurableScheduler; print(DurableScheduler.backup_database('/var/backups/fereld/backup.dump'))"
 ```
 
+Backup creation leaves `backup_history.verified` at zero. A successful dump alone cannot establish recoverability. Quiesce writers and copy the artifact directory separately. The database stores blob metadata and ownership, while the files live under `FERELD_ARTIFACTS_DIR`.
+
 ### Restore from Backup
+
+Use a fresh, isolated PostgreSQL target. The restore uses `--clean` and replaces matching objects in a single transaction. Keep the source offline during cutover. Set `FERELD_RESTORE_DATABASE_URL` to the destination connection string before running this command.
 ```bash
-python -c "from control_plane.durable_scheduler import DurableScheduler; print(DurableScheduler.restore_database('/var/backups/fereld/backup.dump'))"
+python -c "import os; from control_plane.durable_scheduler import DurableScheduler; print(DurableScheduler.restore_database('/var/backups/fereld/backup.dump', target_db_url=os.environ['FERELD_RESTORE_DATABASE_URL']))"
 ```
+
+Restore the matching artifact directory before connecting a control plane to the destination. Verify application records, download a known artifact, compare its SHA-256 with the original and perform a new write. Record the restore time and the most recent recovered write. Keep traffic off the destination until those checks pass.
 
 ### Continuous WAL Archiving (PITR)
 Configure PostgreSQL `postgresql.conf`:
