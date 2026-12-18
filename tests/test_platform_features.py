@@ -454,7 +454,7 @@ class TestPlatformFeatures(unittest.TestCase):
             await app(scope, receive, send)
             return next(m for m in sent if m["type"] == "http.response.start")["status"]
 
-        self.assertEqual(asyncio.run(interrupted_upload()), 500)
+        self.assertEqual(asyncio.run(interrupted_upload()), 400)  # client disconnect, not a server fault
         self.assertEqual((vol_root / "qsto-v" / "w.bin").read_bytes(), b"A" * 4096)
         self.assertEqual(os.listdir(vol_root / "qsto-v"), ["w.bin"])
 
