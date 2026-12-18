@@ -1550,6 +1550,19 @@ class Database:
         )
 
     @staticmethod
+    def _lock_wallet(cursor, org_id: str) -> int:
+        """Returns the wallet balance, holding the wallet row lock until the transaction ends.
+
+        On PostgreSQL this serializes every adjustment of one wallet across control-plane processes,
+        so an idempotency-key check sees adjustments committed by a concurrent request. SQLite already
+        serializes writers with BEGIN IMMEDIATE.
+        """
+        suffix = " FOR UPDATE" if is_postgres() else ""
+        cursor.execute(f"SELECT balance_cents FROM billing_wallets WHERE org_id = ?{suffix}", (org_id,))
+        row = cursor.fetchone()
+        return int(row["balance_cents"] or 0) if row else 0
+
+    @staticmethod
     def get_wallet(org_id: str = "default-org") -> dict:
         with db_transaction(immediate=True) as (conn, cursor):
             init_cents = 5000 if org_id == "default-org" else 0
@@ -1570,6 +1583,7 @@ class Database:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            Database._lock_wallet(cursor, org_id)
             if idempotency_key:
                 cursor.execute(
                     "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
@@ -1615,8 +1629,7 @@ class Database:
         with db_transaction(immediate=True) as (conn, cursor):
             init_cents = 5000 if org_id == "default-org" else 0
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
-            if is_postgres():
-                cursor.execute("SELECT balance_cents FROM billing_wallets WHERE org_id = ? FOR UPDATE", (org_id,))
+            Database._lock_wallet(cursor, org_id)
             if task_id is not None:
                 cursor.execute(
                     "SELECT amount_cents, amount_usd FROM billing_transactions WHERE org_id = ? AND task_id = ? AND type = 'TASK_DEDUCTION'",
@@ -1673,6 +1686,7 @@ class Database:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            balance_cents = Database._lock_wallet(cursor, org_id)
             if idempotency_key:
                 cursor.execute(
                     "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
@@ -1695,15 +1709,19 @@ class Database:
                     (cents, cents, now, org_id),
                 )
             else:
+                # The balance never goes below zero, so the ledger records the amount actually debited.
+                if cents > balance_cents:
+                    description = f"{description} (requested {cents} cents, debited {balance_cents})"
+                cents = min(cents, balance_cents)
                 cursor.execute(
                     """
                     UPDATE billing_wallets
-                    SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                        balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                    SET balance_cents = balance_cents - ?,
+                        balance_usd = (balance_cents - ?) / 100.0,
                         updated_at = ?
                     WHERE org_id = ?
                     """,
-                    (cents, cents, cents, cents, now, org_id),
+                    (cents, cents, now, org_id),
                 )
 
             tx_id = f"tx_{uuid.uuid4().hex[:12]}"
@@ -2291,24 +2309,30 @@ class Database:
                         (already_refunded + delta_cents, resolved_binding_id, already_refunded),
                     )
                     if cur.rowcount == 1:
+                        # The wallet never goes below zero, so the ledger records the amount actually debited.
+                        Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
+                        debit_cents = min(delta_cents, Database._lock_wallet(cur, org_id))
                         cur.execute(
                             """
                             UPDATE billing_wallets
-                            SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                                balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                            SET balance_cents = balance_cents - ?,
+                                balance_usd = (balance_cents - ?) / 100.0,
                                 updated_at = ?
                             WHERE org_id = ?
                             """,
-                            (delta_cents, delta_cents, delta_cents, delta_cents, now, org_id),
+                            (debit_cents, debit_cents, now, org_id),
                         )
                         kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
+                        desc = f"Stripe {event_type} {event_id}"
+                        if debit_cents != delta_cents:
+                            desc += f" (refunded {delta_cents} cents, debited {debit_cents})"
                         cur.execute(
                             """
                             INSERT INTO billing_transactions
                                 (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(delta_cents / 100.0), -delta_cents, kind, f"Stripe {event_type} {event_id}", idem_key, now),
+                            (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(debit_cents / 100.0), -debit_cents, kind, desc, idem_key, now),
                         )
                 cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
                 return {"status": "RECONCILED_REFUND", "delta_cents": delta_cents, "org_id": org_id, "wallet": dict(cur.fetchone())}

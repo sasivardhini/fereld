@@ -1,5 +1,5 @@
 # Fereld Control Plane Production Dockerfile
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 
@@ -13,7 +13,8 @@ COPY pyproject.toml LICENSE /app/
 COPY sdk /app/sdk
 COPY agent /app/agent
 COPY control_plane /app/control_plane
-RUN pip install --no-cache-dir .
+# Upgrade the base image packaging tools, which carry known advisories (docs/SECURITY_ADVISORIES.md).
+RUN pip install --no-cache-dir --upgrade "pip>=26.2" "setuptools>=84.1.0" && pip install --no-cache-dir .
 
 ENV FERELD_PORT=8080
 ENV FERELD_HOST=0.0.0.0
