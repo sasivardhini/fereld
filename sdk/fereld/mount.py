@@ -1,8 +1,17 @@
 import base64
 import io
 import os
+from pathlib import PurePosixPath
 import tarfile
 from typing import Callable, Optional, Dict, Any
+
+
+def _validate_remote_path(remote_path: str) -> str:
+    if not isinstance(remote_path, str) or not remote_path.strip() or "\0" in remote_path:
+        raise ValueError("Mount remote_path must be a non-empty string")
+    if ".." in PurePosixPath(remote_path).parts:
+        raise ValueError(f"Mount remote_path cannot contain '..': {remote_path!r}")
+    return remote_path
 
 class Mount:
     """
@@ -25,6 +34,7 @@ class Mount:
         """
         Packs a local directory into an in-memory tarball and maps it to remote_path.
         """
+        remote_path = _validate_remote_path(remote_path)
         local_path = os.path.abspath(os.path.expanduser(local_path))
         if not os.path.isdir(local_path):
             raise FileNotFoundError(f"[Fereld Mount] Directory does not exist: {local_path}")
@@ -33,8 +43,8 @@ class Mount:
         count = 0
         with tarfile.open(fileobj=tar_buf, mode="w:gz") as tar:
             for root, dirs, files in os.walk(local_path):
-                if not recursive and root != local_path:
-                    continue
+                if not recursive:
+                    dirs[:] = []
                 for file in files:
                     full_path = os.path.join(root, file)
                     rel_path = os.path.relpath(full_path, local_path)
@@ -52,6 +62,7 @@ class Mount:
         """
         Packs a single local file into an in-memory tarball mapped to remote_path.
         """
+        remote_path = _validate_remote_path(remote_path)
         local_path = os.path.abspath(os.path.expanduser(local_path))
         if not os.path.isfile(local_path):
             raise FileNotFoundError(f"[Fereld Mount] File does not exist: {local_path}")

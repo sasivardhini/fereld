@@ -72,6 +72,9 @@ class RemoteClassInstance:
         self.init_kwargs = init_kwargs
 
     def __getattr__(self, name: str):
+        if name.startswith("_") or not hasattr(self.wrapper.user_cls, name):
+            raise AttributeError(f"{self.wrapper.user_cls.__name__!r} has no attribute {name!r}")
+
         # Dynamically build a RemoteFunction that instantiates the class,
         # executes all @enter() methods, calls the target method, and runs @exit() hooks
         user_cls = self.wrapper.user_cls
@@ -80,15 +83,14 @@ class RemoteClassInstance:
 
         def runner_fn(*call_args, **call_kwargs):
             instance = user_cls(*init_args, **init_kwargs)
-
-            # Execute all methods decorated with @enter()
-            for attr_name in dir(instance):
-                attr = getattr(instance, attr_name)
-                if callable(attr) and (getattr(attr, "__fereld_enter__", False)):
-                    print(f"[Fereld @enter] Initializing lifecycle: {attr_name}()")
-                    attr()
-
             try:
+                # Execute all methods decorated with @enter()
+                for attr_name in dir(instance):
+                    attr = getattr(instance, attr_name)
+                    if callable(attr) and (getattr(attr, "__fereld_enter__", False) or getattr(attr, "__openmodal_enter__", False)):
+                        print(f"[Fereld @enter] Initializing lifecycle: {attr_name}()")
+                        attr()
+
                 # Execute target method
                 target_method = getattr(instance, name)
                 return target_method(*call_args, **call_kwargs)

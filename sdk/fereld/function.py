@@ -345,6 +345,13 @@ class RemoteFunction:
         else:
             self._batcher = None
 
+    def local(self, *args, **kwargs) -> Any:
+        """Executes the wrapped function synchronously in the local Python process."""
+        return self.fn(*args, **kwargs)
+
+    def __call__(self, *args, **kwargs) -> Any:
+        return self.local(*args, **kwargs)
+
     def remote(self, *args, **kwargs) -> Any:
         """
         Executes this function remotely on a Fereld worker node.
@@ -677,6 +684,9 @@ def gather(*calls: FunctionCall, timeout: Optional[float] = None) -> List[Any]:
     """
     Blocks until all given FunctionCall handles complete and returns their computed results in order.
     """
+    if not calls:
+        return []
+
     async def _gather_all():
         tasks = [c.get_async(timeout=timeout) for c in calls]
         return await asyncio.gather(*tasks)
