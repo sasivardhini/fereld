@@ -28,6 +28,10 @@ class UnitTests(unittest.TestCase):
             "postgres:17": "postgres", "pgvector/pgvector:pg17": "postgres", "postgis/postgis:16-3.4": "postgres",
             "timescale/timescaledb:latest-pg16": "postgres", "mariadb:11": "mariadb", "mysql:8.4": "mysql",
             "mongo:8.0": "mongo", "redis:7": None, "nginx:alpine": None, "myapp-web": None,
+            "bitnami/postgresql:16": "postgres", "public.ecr.aws/supabase/postgres:17.6.1.075": "postgres",
+            "postgres@sha256:" + "a" * 64: "postgres",
+            "postgrest/postgrest:v12.2.12": None, "prometheuscommunity/postgres-exporter:v0.15.0": None,
+            "supabase/postgres-meta:v0.84.2": None, "ollama/ollama:0.12.6": None,
         }
         for image, engine in cases.items():
             self.assertEqual(recovery.detect_engine(image), engine, image)

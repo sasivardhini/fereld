@@ -69,10 +69,15 @@ the recovery environment separately.
 The supported profile uses one container per service and project-owned local
 volumes and bridge networks with their default Compose names. Compose build
 instructions, bind mounts, external resources, Compose configs and secrets,
-and nonstandard PostgreSQL data paths are outside this profile. Backups include
-the selected application database and its files. PostgreSQL cluster-wide
-roles and grants, other databases, and live data on external systems require
-their own recovery procedures.
+nonstandard PostgreSQL data paths and symlinks in the Git repository are
+outside this profile. Backups include the selected application database and
+its files. The database is restored without owners or privileges, so
+PostgreSQL cluster-wide roles and grants, other databases, and live data on
+external systems require their own recovery procedures.
+
+For a complete worked example, including model weights, stored embeddings,
+signed-in users and document permissions checked after restore, see the
+[private AI recovery example](../examples/hosting/private-ai-recovery/README.md).
 
 For encrypted repository storage and scheduled verification, follow the [application rehearsal guide](REHEARSAL.md).
 
