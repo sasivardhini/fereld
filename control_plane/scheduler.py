@@ -213,6 +213,9 @@ class CronScheduler:
                     if ws:
                         try:
                             await ws.send_json(msg["payload"])
+                            if (msg["payload"] or {}).get("type") == "CANCEL_TASK":
+                                # Cancelled on another replica: free this replica's slot for the task too.
+                                await state.note_remote_cancel(msg["payload"].get("task_id"), msg["worker_id"])
                             HACoordinator.ack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
                         except Exception:
                             HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))

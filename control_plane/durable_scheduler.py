@@ -1151,6 +1151,9 @@ class DurableScheduler:
 
     @staticmethod
     def cancel_task_durable(task_id: str, org_id: Optional[str] = None) -> dict:
+        """Cancels a QUEUED or RUNNING task with one conditional write, so a cancel racing the
+        task's completion (possibly committed by another replica) either wins outright or reports
+        the terminal state that beat it; it never overwrites a COMPLETED/FAILED row."""
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             query = "SELECT * FROM tasks WHERE task_id = ?"
@@ -1158,13 +1161,15 @@ class DurableScheduler:
             if org_id:
                 query += " AND org_id = ?"
                 params.append(org_id)
+            if conn.is_postgres:
+                query += " FOR UPDATE"
             cur.execute(query, tuple(params))
             row = cur.fetchone()
             if not row:
                 return {"cancelled": False, "reason": "not_found"}
             t = dict(row)
-            if t["status"] in ("COMPLETED", "FAILED", "CANCELED"):
-                return {"cancelled": False, "reason": f"already_{t['status']}"}
+            if t["status"] not in ("QUEUED", "RUNNING"):
+                return {"cancelled": False, "reason": f"already_{t['status']}", "status": t["status"]}
             cur.execute(
                 """
                 UPDATE tasks
@@ -1173,17 +1178,27 @@ class DurableScheduler:
                     error = 'Cancelled by user',
                     lease_owner = NULL,
                     lease_expires_at = NULL
-                WHERE task_id = ? AND status IN ('QUEUED', 'RUNNING')
+                WHERE task_id = ? AND status = ? AND fencing_token = ?
                 """,
-                (now, task_id),
+                (now, task_id, t["status"], int(t.get("fencing_token") or 0)),
             )
+            if cur.rowcount == 0:
+                cur.execute("SELECT status FROM tasks WHERE task_id = ?", (task_id,))
+                cur_status = (cur.fetchone() or {"status": "UNKNOWN"})["status"]
+                return {"cancelled": False, "reason": f"already_{cur_status}", "status": cur_status}
+            cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
             if t.get("attempt_id"):
                 cur.execute(
                     "UPDATE task_attempts SET status = 'CANCELED', completed_at = ? WHERE attempt_id = ? AND status = 'RUNNING'",
                     (now, t["attempt_id"]),
                 )
             _append_outbox(cur, task_id, t.get("org_id") or "default-org", "TASK_CANCELED", {"task_id": task_id}, now=now)
-            return {"cancelled": True, "worker_id": t.get("worker_id")}
+            return {
+                "cancelled": True,
+                "previous_status": t["status"],
+                "worker_id": (t.get("lease_owner") or t.get("worker_id")) if t["status"] == "RUNNING" else None,
+                "completed_at": now,
+            }
 
     @staticmethod
     def list_dead_letter_tasks(org_id: Optional[str] = None, limit: int = 100) -> List[dict]:

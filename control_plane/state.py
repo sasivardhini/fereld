@@ -495,6 +495,22 @@ class SystemState:
             except Exception as e:
                 await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}")
 
+    async def note_remote_cancel(self, task_id: Optional[str], worker_id: str) -> None:
+        """Mirrors a cancel committed by another replica into this replica's in-memory view."""
+        async with self.lock:
+            task = self.tasks.get(task_id) if task_id else None
+            if task and task.status in ("QUEUED", "RUNNING"):
+                was_running = task.status == "RUNNING"
+                task.status = "CANCELED"
+                task.completed_at = time.time()
+                task.error = "Canceled by user"
+                if task_id in self.pending_queue:
+                    self.pending_queue.remove(task_id)
+                if was_running and worker_id in self.workers:
+                    self.workers[worker_id].active_tasks = max(0, self.workers[worker_id].active_tasks - 1)
+        if task_id and task_id in self.task_wait_events:
+            self.task_wait_events[task_id].set()
+
     async def send_to_worker(self, worker_id: str, payload: dict) -> bool:
         """Sends a command to a worker locally or routes it across control-plane replicas."""
         ws = self.worker_sockets.get(worker_id)

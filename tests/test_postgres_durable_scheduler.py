@@ -173,6 +173,49 @@ class _DurableSchedulerTestMixin:
         cr2 = DurableScheduler.claim_next_task_for_worker("w-small", cpu_count=2, ram_gb=2.0, max_containers=4)
         self.assertIsNone(cr2)  # Must NOT oversubscribe w-small
 
+    def test_cancel_racing_completion_commit_has_exactly_one_winner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        for i in range(25):
+            tid = f"t-race-{i}-{uuid.uuid4().hex[:6]}"
+            DurableScheduler.enqueue_task({
+                "task_id": tid, "org_id": "default-org", "app_name": "app", "function_name": "fn",
+                "image": "py", "payload_b64": "eA==",
+            })
+            c = DurableScheduler.claim_next_task_for_worker("w-race", target_task_id=tid)
+            barrier = threading.Barrier(2)
+
+            def _complete():
+                barrier.wait()
+                return DurableScheduler.complete_task_attempt(
+                    tid, "w-race", "cmVz", attempt_id=c["attempt_id"], fencing_token=c["fencing_token"])
+
+            def _cancel():
+                barrier.wait()
+                return DurableScheduler.cancel_task_durable(tid)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                done_f, cancel_f = pool.submit(_complete), pool.submit(_cancel)
+                done, cancel = done_f.result(), cancel_f.result()
+            self.assertNotEqual(done["accepted"], cancel["cancelled"], (done, cancel))
+            with get_db() as conn:
+                cur = conn.cursor()
+                cur.execute("SELECT status FROM tasks WHERE task_id = ?", (tid,))
+                status = cur.fetchone()["status"]
+                cur.execute("SELECT event_type FROM task_outbox WHERE task_id = ?", (tid,))
+                events = {r["event_type"] for r in cur.fetchall()}
+                cur.execute("SELECT status FROM task_attempts WHERE attempt_id = ?", (c["attempt_id"],))
+                attempt = cur.fetchone()["status"]
+            if done["accepted"]:
+                self.assertEqual((status, attempt), ("COMPLETED", "COMPLETED"))
+                self.assertNotIn("TASK_CANCELED", events)
+                self.assertEqual(cancel["status"], "COMPLETED")
+            else:
+                self.assertEqual((status, attempt), ("CANCELED", "CANCELED"))
+                self.assertNotIn("TASK_COMPLETED", events)
+                self.assertEqual(cancel["worker_id"], "w-race")
+
     def test_retries_dlq_deadlines_outbox_and_backup(self):
         tid = f"t-dlq-{uuid.uuid4().hex[:6]}"
         DurableScheduler.enqueue_task({
