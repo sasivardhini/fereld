@@ -82,6 +82,13 @@ def _resolve_token(token: str, required_role: str = "member") -> dict:
 
     key_info = Database.validate_token(token)
     if not key_info:
+        from .oidc import verify_oidc_jwt
+
+        try:
+            key_info = verify_oidc_jwt(token)
+        except ValueError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if not key_info:
         raise HTTPException(status_code=401, detail="Invalid API Key or Token")
 
     key_info["is_root_admin"] = False
