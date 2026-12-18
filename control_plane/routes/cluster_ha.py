@@ -155,6 +155,8 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
 
 @router.post("/drain")
 async def drain_node(auth: dict = Depends(require_role("admin"))):
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required")
     node_id = HACoordinator.get_node_id()
     HACoordinator.set_draining(True, node_id)
     released = HACoordinator.release_lease(LEASE_NAME, node_id)

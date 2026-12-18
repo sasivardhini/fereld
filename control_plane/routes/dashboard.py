@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import HTMLResponse
 import os
 from ..auth import require_role
-from ..state import state
+from ..state import public_task_view, state
 from ..database import Database
 
 router = APIRouter()
@@ -19,7 +19,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         if (ep.org_id or "default-org") == org_id
     ]
     org_tasks = [
-        t.dict() for t in state.tasks.values()
+        public_task_view(t) for t in state.tasks.values()
         if (t.org_id or "default-org") == org_id
     ]
 
@@ -67,7 +67,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
     return {
         "workers": [w.dict() for w in state.workers.values()],
         "tasks": org_tasks[-50:],
-        "endpoints": [ep.dict() for ep in org_endpoints],
+        "endpoints": [ep.dict(exclude={"secrets"}) for ep in org_endpoints],
         "cron_jobs": cron_jobs,
         "secrets": secrets,
         "apps": list(apps_map.values()),
@@ -207,7 +207,7 @@ async def dashboard_ui():
             <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-none">
                 <div class="flex items-center justify-between">
                     <span class="text-xs uppercase font-medium text-stone-900">Task Throughput</span>
-                    
+
                 </div>
                 <div class="text-3xl font-extrabold text-stone-900 mt-2" id="stat-recorded-tasks">0</div>
                 <div class="text-xs text-stone-600 mt-1">Persisted tasks recorded in database</div>

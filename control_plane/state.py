@@ -100,6 +100,18 @@ class TaskRecord(BaseModel):
     dead_lettered: bool = False
     dead_letter_reason: Optional[str] = None
 
+
+def public_task_view(task: "TaskRecord") -> Dict[str, Any]:
+    """A task as API clients see it: env values and inline secret values (resolved secrets, the task
+    store token) are only sent to the worker that runs the task, never returned over the API."""
+    data = task.model_dump()
+    data["env"] = {k: "[REDACTED]" for k in (data.get("env") or {})}
+    data["secrets"] = [
+        {**s, "env_vars": {k: "[REDACTED]" for k in s["env_vars"]}} if isinstance(s, dict) and isinstance(s.get("env_vars"), dict) else s
+        for s in (data.get("secrets") or [])
+    ]
+    return data
+
 class SystemState:
     def __init__(self):
         init_db()

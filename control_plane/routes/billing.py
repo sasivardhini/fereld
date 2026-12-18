@@ -82,6 +82,7 @@ async def export_billing_usage(
 
 class ReconcileRequest(BaseModel):
     amount_usd: float = Field(gt=0.0)
+    org_id: Optional[str] = None
     kind: str = "REFUND"
     idempotency_key: Optional[str] = None
     description: str = "Manual reconciliation"
@@ -89,7 +90,10 @@ class ReconcileRequest(BaseModel):
 
 @router.post("/reconcile")
 async def reconcile_billing(req: ReconcileRequest, auth: dict = Depends(require_role("admin"))):
-    org_id = auth.get("org_id", "default-org")
+    # A REFUND credits the wallet, so like manual top-ups it is reserved for the platform operator.
+    if not auth.get("is_root_admin"):
+        raise HTTPException(status_code=403, detail="Root administrator required for billing reconciliation")
+    org_id = req.org_id or auth.get("org_id", "default-org")
     try:
         wallet = Database.reconcile_refund_or_chargeback(
             org_id,
