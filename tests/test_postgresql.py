@@ -98,6 +98,15 @@ class PostgreSQLTests(unittest.TestCase):
         Database.save_sandbox(self.tag, "app", "worker", "python:3.10-slim", org_id=self.org, runtime="gvisor")
         self.assertEqual(Database.get_sandbox(self.tag)["runtime"], "gvisor")
 
+    def test_artifact_version_compare_and_set(self):
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(lambda i: Database.save_artifact(self.tag, "v1", {"writer": i}, i, self.org), range(8)))
+        self.assertEqual(outcomes.count("created"), 1)
+        self.assertEqual(outcomes.count("conflict"), 7)
+        winner = outcomes.index("created")
+        self.assertEqual(Database.save_artifact(self.tag, "v1", {"writer": winner}, winner, self.org), "unchanged")
+        self.assertEqual(Database.get_artifact(self.tag, "v1", self.org)["manifest"], {"writer": winner})
+
     def test_other_registry_upserts(self):
         ep = dict(app_name=self.tag, function_name="fn", method="POST", image="python:3.10-slim", payload_b64="opaque", org_id=self.org)
         Database.save_endpoint(ep)
