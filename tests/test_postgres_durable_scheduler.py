@@ -9,7 +9,7 @@ from pathlib import Path
 
 from control_plane import config
 from control_plane.database import Database, init_db
-from control_plane.db_backend import close_all_pools, get_db, get_pool_stats, is_postgres
+from control_plane.db_backend import close_all_pools, get_db, get_pool_stats
 from control_plane.durable_scheduler import DurableScheduler
 from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
 
@@ -62,6 +62,41 @@ class _DurableSchedulerTestMixin:
         self.assertEqual(sum(1 for r in results if r), 3)
         final_w = Database.get_wallet(org)
         self.assertEqual(int(final_w["balance_cents"]), 100)
+
+    def test_concurrent_idempotent_adjustments_apply_once_without_errors(self):
+        # Regression: on PostgreSQL a duplicate idempotency key racing another request raised a
+        # unique-index violation (HTTP 500) instead of returning the already-applied wallet.
+        org = f"org-idem-{uuid.uuid4().hex[:6]}"
+        Database.topup_wallet(org, 5.00)
+        kinds = ("TOPUP", "REFUND", "CHARGEBACK")
+        width = 8
+
+        def _adjust(kind, key, barrier):
+            barrier.wait()
+            if kind == "TOPUP":
+                return Database.topup_wallet(org, 1.00, idempotency_key=key)
+            return Database.reconcile_refund_or_chargeback(org, 0.50, kind=kind, idempotency_key=key)
+
+        with ThreadPoolExecutor(max_workers=width) as ex:
+            for round_no in range(4):
+                for kind in kinds:
+                    barrier = threading.Barrier(width)
+                    futures = [ex.submit(_adjust, kind, f"{kind}-{round_no}", barrier) for _ in range(width)]
+                    for fut in futures:
+                        fut.result()
+
+        conn = get_db()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT type, amount_cents FROM billing_transactions WHERE org_id = ?", (org,))
+            rows = [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+        signed = {"TOPUP": 1, "REFUND": 1, "CHARGEBACK": -1}
+        ledger = sum(signed[r["type"]] * int(r["amount_cents"]) for r in rows)
+        self.assertEqual(len(rows), 1 + 4 * len(kinds))
+        self.assertEqual(int(Database.get_wallet(org)["balance_cents"]), ledger)
+        self.assertEqual(ledger, 500 + 400 + 200 - 200)
 
     def test_atomic_claim_and_fencing_rejects_stale_worker(self):
         tid = f"task-fence-{uuid.uuid4().hex[:8]}"
