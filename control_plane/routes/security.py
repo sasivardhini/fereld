@@ -15,6 +15,10 @@ class EnrollmentTokenRequest(BaseModel):
     max_uses: int = 1
 
 
+class EnrollmentTokenRevokeRequest(BaseModel):
+    token_id: str
+
+
 class WorkerEnrollRequest(BaseModel):
     enrollment_token: str
     worker_id: str
@@ -51,6 +55,22 @@ async def create_worker_enrollment_token(req: EnrollmentTokenRequest, auth: dict
         status="ALLOWED",
     )
     return res
+
+
+@router.post("/workers/enroll-token/revoke")
+async def revoke_worker_enrollment_token(req: EnrollmentTokenRevokeRequest, auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
+    if not WorkerIdentityManager.revoke_enrollment_token(req.token_id):
+        raise HTTPException(status_code=404, detail="Enrollment token not found")
+    AuditLog.record(
+        org_id=auth.get("org_id", "default-org"),
+        actor_id=auth.get("key_id", "admin"),
+        actor_role=auth.get("role", "admin"),
+        action="REVOKE_WORKER_ENROLLMENT_TOKEN",
+        resource_type="worker_enrollment_token",
+        status="ALLOWED",
+    )
+    return {"status": "REVOKED", "token_id": req.token_id}
 
 
 @router.post("/workers/enroll")

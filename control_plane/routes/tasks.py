@@ -5,7 +5,7 @@ import time
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Depends, Query, Header
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, Union, List
-from ..state import state, TaskRecord
+from ..state import public_task_view, state, TaskRecord
 from ..database import Database
 from ..volume_access import authorize_volume_mounts
 from ..durable_scheduler import DurableScheduler, DEFAULT_LEASE_TTL_SECONDS, _gpu_matches
@@ -419,7 +419,7 @@ async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     enforce_org_ownership(task.org_id, auth, "Task")
-    return task
+    return public_task_view(task)
 
 class DebugEvalRequest(BaseModel):
     expression: str

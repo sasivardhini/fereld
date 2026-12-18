@@ -12,12 +12,14 @@ from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
 from .security import (
+    SecretDecryptionError,
     decrypt_secret_payload,
     decrypt_task_env,
     decrypt_task_secrets,
     encrypt_secret_payload,
     encrypt_task_env,
     encrypt_task_secrets,
+    needs_reencryption,
 )
 
 log = logging.getLogger("fereld.database")
@@ -73,6 +75,52 @@ def sync_request_owner_alive(task: dict, now: Optional[float] = None) -> bool:
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+# Columns holding values encrypted with the master key: (table, primary key columns, column).
+_ENCRYPTED_COLUMNS = (
+    ("secrets", ("org_id", "secret_name"), "env_vars_json"),
+    ("environments", ("env_id",), "variables_enc"),
+    ("managed_services", ("service_id",), "connection_uri_enc"),
+)
+
+
+def _upgrade_stored_credentials(cursor) -> dict:
+    """Hashes legacy plaintext API keys and (re-)encrypts stored secrets with the current master key.
+
+    Values readable only with a key listed in FERELD_MASTER_KEY_PREVIOUS are re-encrypted, so a retired
+    key can be dropped once every replica has restarted. Values no configured key can read are left
+    untouched (never overwritten) and reported.
+    """
+    cursor.execute("SELECT key_id, token FROM api_keys WHERE token NOT LIKE ?", ("sha256:%",))
+    legacy = [(r["key_id"], r["token"]) for r in cursor.fetchall()]
+    for key_id, token in legacy:
+        cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = ?", (_api_key_digest(token), key_id))
+    reencrypted = unreadable = 0
+    for table, pks, col in _ENCRYPTED_COLUMNS:
+        cursor.execute(f"SELECT {', '.join(pks)}, {col} FROM {table}")
+        for r in cursor.fetchall():
+            raw = r[col]
+            if not needs_reencryption(raw):
+                continue
+            try:
+                data = decrypt_secret_payload(raw)
+            except (SecretDecryptionError, ValueError):
+                unreadable += 1
+                continue
+            where = " AND ".join(f"{pk} = ?" for pk in pks)
+            cursor.execute(
+                f"UPDATE {table} SET {col} = ? WHERE {where}",
+                (encrypt_secret_payload(data), *(r[pk] for pk in pks)),
+            )
+            reencrypted += 1
+    if unreadable:
+        log.error(
+            "%d stored secret value(s) cannot be decrypted with FERELD_MASTER_KEY or FERELD_MASTER_KEY_PREVIOUS; "
+            "they were left unchanged and reads of them will fail until the original key is configured",
+            unreadable,
+        )
+    return {"hashed_api_keys": len(legacy), "reencrypted": reencrypted, "unreadable": unreadable}
+
 
 def _begin_serialized_write(conn, key: int):
     """Serialize read/modify/write transactions across database connections."""
@@ -132,6 +180,7 @@ def init_db():
             """,
             ("default-org", 50.0, 0.0, 0, now, now, 5000, 0),
         )
+        _upgrade_stored_credentials(cursor)
 
 
 # Database helper functions
@@ -903,14 +952,16 @@ class Database:
         rows = cursor.fetchall()
         res = []
         for r in rows:
-            env_vars = json.loads(r["env_vars_json"])
-            res.append({
-                "org_id": r["org_id"],
-                "secret_name": r["secret_name"],
-                "keys": list(env_vars.keys()),
-                "created_at": r["created_at"],
-                "updated_at": r["updated_at"]
-            })
+            item = {"org_id": r["org_id"], "secret_name": r["secret_name"]}
+            try:
+                item["keys"] = list(decrypt_secret_payload(r["env_vars_json"]).keys())
+            except SecretDecryptionError:
+                # Listed, but flagged: the configured master key cannot read this value.
+                item["keys"] = None
+                item["error"] = "undecryptable with the configured master key"
+            item["created_at"] = r["created_at"]
+            item["updated_at"] = r["updated_at"]
+            res.append(item)
         conn.close()
         return res
 

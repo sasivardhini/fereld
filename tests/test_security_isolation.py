@@ -12,7 +12,6 @@ from control_plane.security import (
     SlidingWindowRateLimiter,
     WorkerIdentityManager,
     decrypt_secret_payload,
-    encrypt_secret_payload,
     safe_join_path,
     validate_outbound_url,
 )
@@ -161,3 +160,87 @@ class TestSecurityAndIsolation(unittest.TestCase):
             self.assertEqual(st5, 403)
 
         asyncio.run(_run())
+
+
+class TestOrgAdminCannotRunPlatformOperations(unittest.TestCase):
+    setUp = TestSecurityAndIsolation.setUp
+    tearDown = TestSecurityAndIsolation.tearDown
+
+    def test_org_admin_cannot_drain_replica_or_credit_wallet_via_reconcile(self):
+        import json
+        from control_plane.ha_coordinator import HACoordinator
+        from control_plane.main import app
+
+        admin = Database.create_api_key("org-admin", org_id="default-org", role="admin")["token"]
+        headers = {"Authorization": f"Bearer {admin}", "content-type": "application/json"}
+        before = Database.get_wallet("default-org")["balance_cents"]
+
+        async def _run():
+            drain, _ = await _asgi_request(app, "POST", "/v1/cluster/ha/drain", headers=headers)
+            refund, _ = await _asgi_request(app, "POST", "/v1/billing/reconcile", headers=headers,
+                                            body=json.dumps({"amount_usd": 1000.0, "kind": "REFUND"}).encode("utf-8"))
+            return drain, refund
+
+        drain, refund = asyncio.run(_run())
+        self.assertEqual(drain, 403)
+        self.assertEqual(refund, 403)
+        self.assertFalse(HACoordinator.is_draining())
+        self.assertEqual(Database.get_wallet("default-org")["balance_cents"], before)
+
+
+class TestRequestBodyLimit(unittest.TestCase):
+    def _call(self, chunks, content_length=None, limit=10):
+        from control_plane.security import RequestBodyLimitMiddleware
+
+        seen = {}
+
+        async def app(scope, receive, send):
+            body = b""
+            while True:
+                msg = await receive()
+                if msg["type"] == "http.disconnect":
+                    seen["disconnected"] = True
+                    break
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            seen["body"] = body
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+        headers = [(b"content-length", str(content_length).encode())] if content_length is not None else []
+        msgs = [{"type": "http.request", "body": c, "more_body": i < len(chunks) - 1} for i, c in enumerate(chunks)]
+        sent = []
+
+        async def receive():
+            return msgs.pop(0) if msgs else {"type": "http.disconnect"}
+
+        async def send(m):
+            sent.append(m)
+
+        asyncio.run(RequestBodyLimitMiddleware(app, max_bytes=limit)({"type": "http", "headers": headers}, receive, send))
+        starts = [m["status"] for m in sent if m["type"] == "http.response.start"]
+        return starts, seen
+
+    def test_declared_length_boundaries(self):
+        self.assertEqual(self._call([b"x" * 10], content_length=10)[0], [200])
+        self.assertEqual(self._call([b"x" * 11], content_length=11)[0], [413])
+
+    def test_chunked_body_without_content_length_is_capped(self):
+        self.assertEqual(self._call([b"x" * 5, b"x" * 5])[0], [200])
+        starts, seen = self._call([b"x" * 6, b"x" * 5, b"x" * 100])
+        self.assertEqual(starts, [413])  # only the 413: the app's own response is suppressed
+        self.assertTrue(seen.get("disconnected"))
+
+
+class TestTaskApiRedactsSecretValues(unittest.TestCase):
+    def test_public_task_view_hides_env_and_inline_secret_values(self):
+        from control_plane.state import TaskRecord, public_task_view
+
+        task = TaskRecord(task_id="t1", app_name="a", function_name="f", image="i",
+                          env={"DB_PASSWORD": "pw", "FERELD_STORE_TOKEN": "tok"},
+                          secrets=[{"name": "db"}, {"env_vars": {"INLINE": "v"}}])
+        view = public_task_view(task)
+        self.assertEqual(view["env"], {"DB_PASSWORD": "[REDACTED]", "FERELD_STORE_TOKEN": "[REDACTED]"})
+        self.assertEqual(view["secrets"], [{"name": "db"}, {"env_vars": {"INLINE": "[REDACTED]"}}])
+        self.assertEqual(task.env["DB_PASSWORD"], "pw")  # the worker still gets the real values

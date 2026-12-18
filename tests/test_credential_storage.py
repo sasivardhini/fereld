@@ -38,6 +38,56 @@ class CredentialStorageTests(unittest.TestCase):
         with closing(get_db()) as conn:
             self.assertNotEqual(conn.execute("SELECT token FROM api_keys WHERE key_id = 'legacy-key'").fetchone()["token"], token)
 
+    def test_legacy_plaintext_token_hashed_at_startup_before_first_use(self):
+        token = "om-legacy-unused-value"
+        with closing(get_db()) as conn, conn:
+            conn.execute("INSERT INTO api_keys VALUES (?, ?, ?, ?, ?, ?)", ("legacy-unused", "default-org", "legacy", token, "member", 1))
+        init_db()
+        with closing(get_db()) as conn:
+            stored = conn.execute("SELECT token FROM api_keys WHERE key_id = 'legacy-unused'").fetchone()["token"]
+        self.assertTrue(stored.startswith("sha256:"))
+        self.assertEqual(Database.validate_token(token)["key_id"], "legacy-unused")
+
+    def test_list_secrets_reads_encrypted_rows(self):
+        Database.save_secret("db", {"PASSWORD": "pw-value"})
+        listed = Database.list_secrets("default-org")
+        self.assertEqual(listed[0]["keys"], ["PASSWORD"])
+        self.assertNotIn("pw-value", repr(listed))
+
+    def test_master_key_rotation_with_previous_key_and_startup_reencryption(self):
+        import os
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "old-master"}):
+            Database.save_secret("db", {"PASSWORD": "pw-value"})
+        with closing(get_db()) as conn, conn:
+            conn.execute("INSERT INTO secrets VALUES ('default-org', 'legacy', '{\"K\": \"plain\"}', 0, 0)")
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "new-master", "FERELD_MASTER_KEY_PREVIOUS": "old-master"}):
+            self.assertEqual(Database.get_secret("db"), {"PASSWORD": "pw-value"})
+            init_db()
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "new-master", "FERELD_MASTER_KEY_PREVIOUS": ""}):
+            self.assertEqual(Database.get_secret("db"), {"PASSWORD": "pw-value"})
+            self.assertEqual(Database.get_secret("legacy"), {"K": "plain"})
+        with closing(get_db()) as conn:
+            rows = [r["env_vars_json"] for r in conn.execute("SELECT env_vars_json FROM secrets")]
+        self.assertTrue(all(r.startswith("enc_v1:") for r in rows))
+
+    def test_lost_master_key_is_a_clear_error_and_leaves_ciphertext_untouched(self):
+        import os
+        from control_plane.security import SecretDecryptionError
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "real-master"}):
+            Database.save_secret("db", {"PASSWORD": "pw-value"})
+        with closing(get_db()) as conn:
+            before = conn.execute("SELECT env_vars_json FROM secrets").fetchone()["env_vars_json"]
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "wrong-master"}):
+            init_db()
+            with self.assertRaises(SecretDecryptionError) as ctx:
+                Database.get_secret("db")
+            self.assertIn("FERELD_MASTER_KEY", str(ctx.exception))
+            self.assertIsNone(Database.list_secrets("default-org")[0]["keys"])
+        with closing(get_db()) as conn:
+            self.assertEqual(conn.execute("SELECT env_vars_json FROM secrets").fetchone()["env_vars_json"], before)
+        with patch.dict(os.environ, {"FERELD_MASTER_KEY": "real-master"}):
+            self.assertEqual(Database.get_secret("db"), {"PASSWORD": "pw-value"})
+
     def test_revocation_by_id_and_token(self):
         for by_token in (False, True):
             key = Database.create_api_key("temporary")

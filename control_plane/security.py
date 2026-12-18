@@ -28,6 +28,10 @@ from . import config
 from .db_backend import db_transaction, get_db
 
 
+def _derive_master_key(raw: str) -> bytes:
+    return hashlib.sha256(f"fereld-secrets-v1:{raw}".encode("utf-8")).digest()
+
+
 def _master_key_bytes() -> bytes:
     raw = (
         os.getenv("FERELD_MASTER_KEY", "").strip()
@@ -35,7 +39,17 @@ def _master_key_bytes() -> bytes:
         or getattr(config, "CLUSTER_TOKEN", "")
         or "fereld-ephemeral-master-key"
     )
-    return hashlib.sha256(f"fereld-secrets-v1:{raw}".encode("utf-8")).digest()
+    return _derive_master_key(raw)
+
+
+def _previous_master_keys() -> List[bytes]:
+    """Retired keys from FERELD_MASTER_KEY_PREVIOUS (comma-separated), accepted for decryption only."""
+    raw = os.getenv("FERELD_MASTER_KEY_PREVIOUS", "")
+    return [_derive_master_key(k.strip()) for k in raw.split(",") if k.strip()]
+
+
+class SecretDecryptionError(ValueError):
+    """Stored encrypted data cannot be read with the configured master key(s)."""
 
 
 def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
@@ -70,8 +84,23 @@ def encrypt_secret_payload(data: Dict[str, str]) -> str:
     )
 
 
+def _decrypt_with_key(key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes) -> Optional[Dict[str, str]]:
+    enc_key = hashlib.sha256(key + b":enc").digest()
+    mac_key = hashlib.sha256(key + b":mac").digest()
+    expected_tag = hmac.new(mac_key, b"enc_v1:" + nonce + ciphertext, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected_tag):
+        return None
+    stream = _keystream(enc_key, nonce, len(ciphertext))
+    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream))
+    return json.loads(plaintext.decode("utf-8"))
+
+
 def decrypt_secret_payload(raw: str) -> Dict[str, str]:
-    """Decrypts an `enc_v1:...` payload or parses legacy plaintext JSON."""
+    """Decrypts an `enc_v1:...` payload or parses legacy plaintext JSON.
+
+    The current master key is tried first, then each key in FERELD_MASTER_KEY_PREVIOUS.
+    Raises SecretDecryptionError when no configured key authenticates the payload.
+    """
     if not raw:
         return {}
     if not raw.startswith("enc_v1:"):
@@ -80,23 +109,34 @@ def decrypt_secret_payload(raw: str) -> Dict[str, str]:
     body = raw[len("enc_v1:"):]
     parts = body.split(".", 2)
     if len(parts) != 3:
-        raise ValueError("Malformed encrypted secret envelope")
+        raise SecretDecryptionError("Malformed encrypted secret envelope")
 
     nonce = base64.urlsafe_b64decode(parts[0])
     ciphertext = base64.urlsafe_b64decode(parts[1])
     tag = base64.urlsafe_b64decode(parts[2])
 
-    key = _master_key_bytes()
-    enc_key = hashlib.sha256(key + b":enc").digest()
-    mac_key = hashlib.sha256(key + b":mac").digest()
+    for key in [_master_key_bytes(), *_previous_master_keys()]:
+        data = _decrypt_with_key(key, nonce, ciphertext, tag)
+        if data is not None:
+            return data
+    raise SecretDecryptionError(
+        "Secret integrity verification failed (MAC mismatch): the stored value was encrypted with a "
+        "master key that is not configured. Set FERELD_MASTER_KEY to the key in use when it was written, "
+        "or list it in FERELD_MASTER_KEY_PREVIOUS."
+    )
 
-    expected_tag = hmac.new(mac_key, b"enc_v1:" + nonce + ciphertext, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected_tag):
-        raise ValueError("Secret integrity verification failed (MAC mismatch)")
 
-    stream = _keystream(enc_key, nonce, len(ciphertext))
-    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream))
-    return json.loads(plaintext.decode("utf-8"))
+def needs_reencryption(raw: Optional[str]) -> bool:
+    """True when `raw` is legacy plaintext or readable only with a retired master key."""
+    if not raw:
+        return False
+    if not raw.startswith("enc_v1:"):
+        return True
+    parts = raw[len("enc_v1:"):].split(".", 2)
+    if len(parts) != 3:
+        return False
+    nonce, ciphertext, tag = (base64.urlsafe_b64decode(p) for p in parts)
+    return _decrypt_with_key(_master_key_bytes(), nonce, ciphertext, tag) is None
 
 
 class AuditLog:
@@ -218,7 +258,17 @@ class WorkerIdentityManager:
                 """,
                 (tok_hash, org_id or "default-org", created_by, int(max_uses), expires_at, now),
             )
-        return {"enrollment_token": raw, "org_id": org_id or "default-org", "expires_at": expires_at, "max_uses": max_uses}
+        return {"enrollment_token": raw, "token_id": tok_hash, "org_id": org_id or "default-org", "expires_at": expires_at, "max_uses": max_uses}
+
+    @staticmethod
+    def revoke_enrollment_token(token_id: str) -> bool:
+        """Exhausts an unused enrollment token (by its `token_id`) so no replica will accept it again."""
+        with db_transaction(immediate=True) as (conn, cur):
+            cur.execute(
+                "UPDATE worker_enrollment_tokens SET max_uses = uses_count WHERE token_hash = ?",
+                (token_id or "",),
+            )
+            return cur.rowcount > 0
 
     @staticmethod
     def enroll_worker(enrollment_token: str, worker_id: str, cert_fingerprint: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -294,6 +344,22 @@ class WorkerIdentityManager:
             conn.close()
 
     @staticmethod
+    def revoked_among(worker_ids: List[str]) -> List[str]:
+        """Returns the subset of `worker_ids` whose identity is REVOKED (one query for the sweep)."""
+        ids = [w for w in worker_ids if w]
+        if not ids:
+            return []
+        conn = get_db()
+        cur = conn.cursor()
+        try:
+            marks = ",".join("?" for _ in ids)
+            cur.execute(f"SELECT worker_id FROM worker_identities WHERE status = 'REVOKED' AND worker_id IN ({marks})", tuple(ids))
+            return [r["worker_id"] for r in cur.fetchall()]
+        finally:
+            cur.close()
+            conn.close()
+
+    @staticmethod
     def revoke_worker(worker_id: str) -> bool:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
@@ -355,6 +421,65 @@ class SlidingWindowRateLimiter:
                 return False, 0
             q.append(now)
             return True, self.max_requests - len(q)
+
+
+class RequestBodyLimitMiddleware:
+    """ASGI middleware capping request bodies, including chunked bodies with no Content-Length.
+
+    A declared Content-Length over the limit is refused before the body is read. Otherwise bytes are
+    counted as the app reads them; once the limit is passed the app sees a client disconnect and the
+    caller gets 413 (unless the app already started its response).
+    """
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = int(max_bytes)
+
+    async def _reject(self, send) -> None:
+        body = b'{"detail":"Request payload too large"}'
+        await send({"type": "http.response.start", "status": 413, "headers": [
+            (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), (b"connection", b"close"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        for name, value in scope.get("headers") or []:
+            if name == b"content-length":
+                try:
+                    if int(value) > self.max_bytes:
+                        return await self._reject(send)
+                except ValueError:
+                    pass
+        received = 0
+        exceeded = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, exceeded, response_started
+            if exceeded:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > self.max_bytes:
+                    exceeded = True
+                    if not response_started:
+                        response_started = True
+                        await self._reject(send)
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if exceeded:
+                return  # the 413 (or the app's earlier response) already owns the connection
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        await self.app(scope, limited_receive, guarded_send)
 
 
 def encrypt_task_env(env: Optional[Dict[str, str]]) -> str:

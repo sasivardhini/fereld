@@ -1,7 +1,9 @@
 import os
 import shutil
+import uuid
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
 from fastapi.responses import FileResponse
+from starlette.requests import ClientDisconnect
 from ..auth import verify_api_key, require_role
 from ..volume_access import authorize_volume, volume_path
 
@@ -49,18 +51,27 @@ async def upload_volume_file(
     authorize_volume(name, auth["org_id"], claim=True, is_root=auth.get("is_root_admin") is True)
     os.makedirs(os.path.dirname(target_file), exist_ok=True)
 
+    # Stage next to the target and rename on success, so an aborted or oversized upload never
+    # leaves a truncated file (or clobbers the previous version) at the requested path.
+    staged = f"{target_file}.upload-{uuid.uuid4().hex[:12]}"
     try:
-        with open(target_file, "wb") as f:
+        with open(staged, "wb") as f:
             async for chunk in request.stream():
                 f.write(chunk)
+        os.replace(staged, target_file)
         return {
             "status": "success",
             "volume": name,
             "path": path,
             "size_bytes": os.path.getsize(target_file)
         }
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="Upload aborted before the body was complete")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to write file to volume: {e}")
+    finally:
+        if os.path.exists(staged):
+            os.remove(staged)
 
 @router.get("/v1/volumes/{name}/download")
 async def download_volume_file(name: str, path: str = Query(...), auth: dict = Depends(require_role("read_only"))):
