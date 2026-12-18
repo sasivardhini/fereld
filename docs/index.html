@@ -26,7 +26,8 @@
     main { max-width: 760px; margin: 0 auto; padding: 48px 24px 80px; }
     nav {
       display: flex;
-      gap: 20px;
+      gap: 12px 20px;
+      flex-wrap: wrap;
       padding-bottom: 24px;
       margin-bottom: 40px;
       border-bottom: 1px solid var(--border);
@@ -60,20 +61,14 @@
     }
     code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Monaco, monospace; }
     a { color: var(--accent); }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 14px;
-      margin: 16px 0 24px;
-    }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 14px 16px;
-    }
-    .card strong { display: block; margin-bottom: 4px; font-size: 0.98rem; }
-    .card span { color: var(--muted); font-size: 0.9rem; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .capabilities { margin: 16px 0 24px; }
+    .capabilities > div { border-top: 1px solid var(--border); padding: 14px 0; }
+    .capabilities dt { font-weight: 600; }
+    .capabilities dd { margin: 4px 0 0; color: var(--muted); }
+    .evidence { border-left: 3px solid var(--accent); padding-left: 16px; margin: 24px 0; }
+    .evidence img { width: 100%; height: auto; border: 1px solid var(--border); }
+    .evidence figcaption { font-size: .85rem; color: var(--muted); margin-top: 8px; }
     footer {
       margin-top: 56px;
       padding-top: 24px;
@@ -85,7 +80,7 @@
 </head>
 <body>
 <main>
-  <nav>
+  <nav aria-label="Main navigation">
     <a href="https://github.com/sasivardhini/fereld">GitHub</a>
     <a href="https://github.com/sasivardhini/fereld#readme">Docs</a>
     <a href="https://github.com/sasivardhini/fereld/tree/main/examples/projects">Examples</a>
@@ -93,8 +88,9 @@
   </nav>
 
   <span class="badge">Developer preview · Apache 2.0</span>
-  <h1>Your machines. One cloud.</h1>
-  <p class="lead">Fereld is an open-source, self-hosted control plane for deploying applications, managed databases, distributed Python tasks, and AI inference across hardware you own.</p>
+  <p>Run only code you trust. <a href="https://github.com/sasivardhini/fereld/releases/tag/v1.8.0">Release 1.8.0</a>.</p>
+  <h1>Run your apps on your own machines.</h1>
+  <p class="lead">Start a control plane on one machine. Connect another over SSH or HTTPS, run Python functions in Docker, and deploy Git or Compose applications.</p>
 
   <h2>Quickstart</h2>
   <p>On Linux or macOS, install uv and start Docker.</p>
@@ -115,25 +111,34 @@ if __name__ == "__main__":
 
   <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.8.0 stop</code>.</p>
 
-  <h2>Core capabilities</h2>
-  <div class="grid">
-    <div class="card">
-      <strong>Manifest deployments</strong>
-      <span>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</span>
+  <figure class="evidence">
+    <img src="images/dashboard.png" alt="Fereld dashboard from a local run with one worker" loading="lazy">
+    <figcaption>Dashboard from a previous Mac run of the quickstart and parallel-map example. The current interface may differ.</figcaption>
+  </figure>
+
+  <h2>What you can try</h2>
+  <dl class="capabilities">
+    <div>
+      <dt>Manifest deployments</dt>
+      <dd>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</dd>
     </div>
-    <div class="card">
-      <strong>GPU &amp; CPU scheduling</strong>
-      <span>UUID-pinned NVIDIA GPU reservations, lease-fenced workers, and Docker/gVisor isolation.</span>
+    <div>
+      <dt>GPU &amp; CPU scheduling</dt>
+      <dd>Run trusted CPU workloads in Docker. NVIDIA worker dispatch is experimental.</dd>
     </div>
-    <div class="card">
-      <strong>Local AI inference</strong>
-      <span>OpenAI-compatible routing to Ollama, llama.cpp, vLLM, and SGLang endpoints.</span>
+    <div>
+      <dt>Local AI inference</dt>
+      <dd>Forward OpenAI-compatible requests to local model servers. Ollama has been tested; GPU-backed vLLM and SGLang are not yet qualified.</dd>
     </div>
-    <div class="card">
-      <strong>Agent-native MCP</strong>
-      <span>Plan infrastructure changes over MCP with server-issued, action-bound human approvals.</span>
+    <div>
+      <dt>Deployment approval over MCP</dt>
+      <dd>Let a coding agent inspect the cluster and plan a deployment or rollback. An administrator must approve the exact action before execution.</dd>
     </div>
-  </div>
+  </dl>
+
+  <h2>Restore an application on another host</h2>
+  <p>For supported Git-backed Compose projects with PostgreSQL and named volumes, Fereld can capture the application, store an encrypted Restic snapshot and run an application-specific check after restore. Capture requires a writer outage. Model weights, external credentials and production cutover are not recovered automatically.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/REHEARSAL.md">Run a recovery rehearsal</a> · <a href="https://github.com/sasivardhini/fereld/blob/main/docs/RELEASE_QUALIFICATION.md">Read the test evidence</a></p>
 
   <h2>Example projects</h2>
   <ul>

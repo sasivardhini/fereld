@@ -43,9 +43,25 @@ Manual wallet credits are root-admin only. Usage debits with a task ID are idemp
 
 Only real joined workers provide capacity. Setting a cloud provider name alone does not enable provisioning.
 
+The control plane rejects HTTP requests whose declared Content-Length exceeds FERELD_MAX_REQUEST_BYTES and also counts bytes consumed by request handlers, including chunked requests. It does not read unused request bodies just to count them, and it does not limit WebSocket messages or decompressed data. Keep ingress request and connection limits configured separately.
+
+Artifact blob uploads are streamed to a temporary file and verified before publication. The existing FERELD_MAX_REQUEST_BYTES limit (32 MiB by default) also applies to uploads without Content-Length. Increase the limit deliberately if needed; this is not resumable or multipart model storage. SDK transfers also use bounded reads and verify the blob before replacing an existing destination file. Registration derives byte counts from stored blobs. A directory download is not transactional; deploy only after every required file passes verification.
+
+## Storage and monitoring boundaries
+
+Volume uploads replace individual files atomically after the request completes. This does not make concurrent writes to the same file transactional. The S3/MinIO volume integration uses operator-configured synchronization around tasks; explicit SDK reload/commit methods raise NotImplementedError rather than silently succeeding. Configured S3 downloads refresh even same-size objects and replace files only after a completed transfer with matching size. Successful task results are acknowledged only after required volume uploads finish; failed or canceled tasks do not intentionally publish their volume changes. Transfers are not a multi-file transaction, do not synchronize deletions, and can leave partial remote updates on a later failure. Use a single writer per volume and do not rely on this preview for simultaneous writers or transactional shared storage.
+
+Snapshot.create serializes trusted Python objects to a local file with a checksum and atomic replacement. Snapshot.restore verifies new-format checksums before deserialization; older trusted snapshots remain readable without checksum protection. A checksum detects accidental corruption, not malicious modification. Never load untrusted pickle data. Snapshots are not process checkpoints, cross-worker replication, or a guaranteed cold-start speedup.
+
+The /metrics endpoint is intended for private network scraping. Task and workflow status counts are gauges (workflow counts cover up to 100 recent records). Empty duration populations report NaN and a zero sample count. Worker heartbeat age is measured on the control plane and replaces the misleading ping metric; it is not network RTT. GPU metrics include a device index to distinguish identical cards. Update monitoring queries when upgrading.
+
 ## Release gates
 
 Before calling the platform production-ready, validate security boundaries, end-to-end NVIDIA GPU execution, multi-worker loss recovery, backup/restore, real HTTPS, queue throughput, latency under representative concurrent workloads, and recovery after control-plane failure. The unit suite is necessary but not sufficient.
+
+## Status and task response boundaries
+
+The polling endpoint `/api/status` returns task, endpoint and schedule summaries rather than execution inputs or outputs. Fetch task results from `/v1/tasks/{task_id}` and logs from the dedicated logs endpoint. Task detail no longer returns resolved environment variables, inline secrets, original serialized function payloads, invocation bodies or image build recipes. Results, logs and debug contexts may still contain workload-supplied sensitive data; grant inspection access only to trusted users. The trusted-worker requirement is unchanged.
 
 ## API credential storage and upgrade
 
@@ -116,3 +132,9 @@ uvx fereld@1.8.0 worker verify --region remote
 With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.8.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Cross-replica invalidation remains unqualified.
 
 Stop local services with `uvx fereld@1.8.0 stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.
+
+## Manual wallet reconciliation
+
+Only the platform root administrator can call `POST /v1/billing/reconcile`. Supply the existing wallet's `org_id`, a positive `amount_usd`, a `kind` of `REFUND` or `CHARGEBACK` and a unique nonblank `idempotency_key` (at most 255 characters). If the organization is omitted the operation targets the caller's organization. Use a stable external transaction reference for retries.
+
+The ledger serializes updates per wallet. Repeating a key with the same operation and amount returns the current wallet without a second adjustment. Reusing the key with a different amount or kind, selecting an unknown wallet or attempting to debit more than the available balance fails. Resolve insufficient funds separately before resubmitting. This API adjusts the internal ledger only. It does not send money through Stripe.

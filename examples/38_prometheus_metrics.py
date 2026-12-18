@@ -51,8 +51,7 @@ if __name__ == "__main__":
         "fereld_tasks_total",
         "fereld_task_duration_seconds",
         "fereld_workers_active",
-        "fereld_worker_active_containers",
-        "fereld_worker_max_containers",
+        "fereld_task_duration_samples",
         "fereld_workflows_total"
     ]
 

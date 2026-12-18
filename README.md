@@ -15,7 +15,7 @@ Governance and continuity: [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAIN
 
 ![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
 
-The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
+Dashboard captured after running the source quickstart and `examples/02_parallel_map.py` on one Mac; the current interface may differ.
 
 ## Application recovery
 
@@ -71,14 +71,14 @@ Stop everything with `./fereld_down.sh`.
 
 On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `fereld_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
 
-## What it does
+## Supported workflows and experiments
 
 - Remote Python functions: decorate a function with `@app.function` and call `.remote()`, `.map()` or `.spawn()`. Examples are in [examples/](examples/).
 - Workers: connect another machine with `fereld worker join`. Workers open an outbound WebSocket to the control plane, so they can sit behind NAT.
 - Application hosting: deploy a Git repository or Docker Compose project, keep a release history, and roll back to an earlier image digest. See the [hosting guide](docs/hosting.md).
 - Managed services: Postgres, Redis and other templates run as containers next to your apps.
-- Sandboxes: run trusted workloads with additional gVisor (`runsc`) isolation and restricted networking. Hostile multi-tenant workloads are not qualified. See [sandbox runtimes](docs/sandbox-runtimes.md).
-- Inference forwarding: an OpenAI-compatible `/v1/inference/chat/completions` route that forwards to a local Ollama, llama.cpp, vLLM or SGLang server and records token usage per organization.
+- Trusted-workload sandboxes: run trusted workloads with additional gVisor (`runsc`) isolation and restricted networking. Hostile multi-tenant workloads are not qualified. See [sandbox runtimes](docs/sandbox-runtimes.md).
+- Experimental inference forwarding: an OpenAI-compatible `/v1/inference/chat/completions` route that forwards to a local Ollama, llama.cpp, vLLM or SGLang server and records token usage per organization.
 - Coding agents: an MCP server (`fereld-mcp`) that lets an agent plan deployments, with a human approval required before changes run. See [agent integrations](docs/AGENT_INTEGRATIONS.md).
 - Access control: API keys stored hashed, organizations, roles and an audit log.
 
@@ -96,7 +96,7 @@ Every push to `main` runs [CI](.github/workflows/ci.yml) on GitHub-hosted Ubuntu
 | TypeScript SDK and dashboard | Build, plus a Playwright test of the dashboard against a live backend |
 | Docker images | Control plane and worker images build |
 
-Tested by hand, not in CI: Ollama inference forwarding on a Mac, and CUDA on one NVIDIA Tesla T4 (Google Colab). See [benchmark results](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
+Manual checks include Ollama forwarding, worker enrollment and revocation between two Ubuntu VMs, scheduler leadership transfer between VMs, and an encrypted application restore after the source VM stopped. A standalone CUDA test on a Tesla T4 did not execute through a Fereld worker. See [test evidence](docs/RELEASE_QUALIFICATION.md), [benchmarks](docs/BENCHMARK_RESULTS.md) and [hardware compatibility](docs/HARDWARE_COMPATIBILITY.md).
 
 Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, Firecracker and Kata, SkyPilot cloud provisioning, Temporal beyond timer workflows, public ACME certificates, clusters with more than a few workers, and long-running soak tests.
 

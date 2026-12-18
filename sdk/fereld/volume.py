@@ -3,7 +3,7 @@ from typing import Optional
 class Volume:
     """
     Fereld Volume: Persistent storage for files, model weights, and datasets.
-    Supports local persistent caching and cross-machine S3/MinIO cloud sync.
+    Worker-managed S3/MinIO synchronization is an operator-configured preview.
     """
     def __init__(
         self,
@@ -50,11 +50,11 @@ class Volume:
         }
 
     def reload(self):
-        """Forces volume re-sync from cloud backing."""
-        pass
+        """Manual mid-task synchronization is not supported."""
+        raise NotImplementedError("Volume.reload() is unsupported; worker-managed sync runs before task execution")
 
     def commit(self):
-        """Forces volume snapshot sync to cloud backing."""
-        pass
+        """Manual mid-task synchronization is not supported."""
+        raise NotImplementedError("Volume.commit() is unsupported; worker-managed sync runs after task execution")
 
 

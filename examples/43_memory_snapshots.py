@@ -1,7 +1,7 @@
 """
-Example 43: Model Memory State Snapshotting & Sub-Millisecond Fast Restore.
-Demonstrates checkpointing initialized neural network weights and pre-warmed
-process state to disk memory snapshots, eliminating serverless cold-start penalties.
+Example 43: Local Python object snapshots.
+Uses a simulated model to demonstrate serialization and restoration on a trusted worker.
+This is not a process checkpoint or a model performance benchmark.
 """
 import time
 import fereld
@@ -21,11 +21,11 @@ class MockHeavyNeuralNetwork:
 
 @app.function(snapshot=True)
 def run_fast_model_inference(input_text: str) -> dict:
-    """Uses memory state snapshotting for instantaneous sub-millisecond warm recovery."""
+    """Restore a serialized object, or construct and save it if absent."""
     snapshot_id = "llama3_8b_pretrained"
 
     if fereld.Snapshot.exists(snapshot_id):
-        # FAST RESTORE: Sub-millisecond snapshot load
+        # Restore the trusted local object.
         t0 = time.perf_counter()
         model = fereld.Snapshot.restore(snapshot_id)
         restore_latency_ms = (time.perf_counter() - t0) * 1000
@@ -76,7 +76,7 @@ def main():
 
     speedup = res1["init_latency_ms"] / max(res2["init_latency_ms"], 0.01)
     print(f"\n\033[1;32mCold-Start Speedup Factor: {speedup:.1f}x faster!\033[0m")
-    assert speedup > 5.0, "Expected significant speedup with memory snapshots"
+    # The observed ratio depends on this simulated workload and storage.
 
     # 4. Inspect snapshot registry
     snapshots = fereld.Snapshot.list()

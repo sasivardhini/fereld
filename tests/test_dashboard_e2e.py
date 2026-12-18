@@ -157,6 +157,10 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.goto(f"http://127.0.0.1:{ui_port}/", wait_until="networkidle", timeout=15000)
 
                         self.assertIn("Fereld Control Plane", page.text_content("h1"))
+                        self.assertIn("Enter an API key to view data.", page.text_content("main"))
+                        self.assertNotIn("Connected Workers: 0", page.text_content("main"))
+                        page.fill('input[aria-label="API Key"]', "invalid-key")
+                        page.wait_for_function("document.body.innerText.includes('Cluster unavailable: HTTP')", timeout=10000)
                         page.fill('input[aria-label="API Key"]', api_key)
                         page.wait_for_function("document.body.innerText.includes('Connected Workers: 0')", timeout=10000)
 
@@ -164,7 +168,7 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         self.assertIn("Theme: light", page.text_content("header"))
 
                         page.click("button:has-text('WORKERS')")
-                        self.assertIn("Registered GPUs: 0", page.text_content("main"))
+                        page.wait_for_function("document.body.innerText.includes('Registered GPUs: 0')", timeout=10000)
 
                         page.click("button:has-text('HOSTING')")
                         page.wait_for_function("document.body.innerText.includes('postgres')", timeout=10000)
@@ -175,6 +179,41 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.click("button:has-text('PLAYGROUND')")
                         page.click("button:has-text('Send GET')")
                         page.wait_for_function("document.body.innerText.includes('node_id')", timeout=10000)
+                        page.fill('input[aria-label="Endpoint path"]', "https://example.invalid/v1/test")
+                        page.click("button:has-text('Send GET')")
+                        page.wait_for_function("document.body.innerText.includes('Enter a local /api/ or /v1/ endpoint.')", timeout=10000)
+                        self.assertEqual(page_errors, [])
+
+                        # Exercise the default server-rendered dashboard, not just the React preview.
+                        external_requests = []
+                        def block_external(route):
+                            if route.request.url.startswith(f'http://127.0.0.1:{cp_port}/'):
+                                route.continue_()
+                            else:
+                                external_requests.append(route.request.url)
+                                route.abort()
+                        page.route('**/*', block_external)
+                        page.goto(f'http://127.0.0.1:{cp_port}/dashboard', wait_until='domcontentloaded')
+                        self.assertTrue(page.locator('#dashboard-data').is_hidden())
+                        self.assertEqual(page.locator('#shell-status-badge').inner_text(), 'Disconnected')
+                        page.evaluate("localStorage.setItem('fereld_api_key', 'legacy-test-key')")
+                        page.reload(wait_until='domcontentloaded')
+                        self.assertIsNone(page.evaluate("localStorage.getItem('fereld_api_key')"))
+                        page.fill('#api-key-input', 'invalid-key')
+                        page.get_by_role('button', name='Unlock', exact=True).click()
+                        page.wait_for_function("document.getElementById('dashboard-message').textContent.includes('Access denied')")
+                        self.assertTrue(page.locator('#dashboard-data').is_hidden())
+                        page.fill('#api-key-input', api_key)
+                        page.get_by_role('button', name='Unlock', exact=True).click()
+                        page.wait_for_function("!document.getElementById('dashboard-data').hidden")
+                        self.assertEqual(page.locator('#stat-workers').inner_text(), '0')
+                        self.assertIsNone(page.evaluate("localStorage.getItem('fereld_api_key')"))
+                        page.get_by_role('button', name='Lock', exact=True).click()
+                        self.assertTrue(page.locator('#dashboard-data').is_hidden())
+                        self.assertEqual(page.locator('#auth-indicator').inner_text(), 'Locked')
+                        self.assertEqual(page.locator('#stat-workers').text_content(), '—')
+                        self.assertEqual(page.locator('#dashboard-data tbody tr').count(), 0)
+                        self.assertEqual(external_requests, [])
                         self.assertEqual(page_errors, [])
                     finally:
                         browser.close()

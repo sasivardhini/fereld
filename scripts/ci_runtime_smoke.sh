@@ -77,6 +77,10 @@ assert result == {"answer": 49, "container": True}, result
 print("Verified real Docker task result:", result)
 PY
 
+if [ "${FERELD_CI_WORKER_RECOVERY:-0}" = "1" ]; then
+    timeout 180s python scripts/ci_worker_recovery.py
+fi
+
 if [ "${FERELD_TEST_GVISOR:-0}" = "1" ]; then
 timeout 120s python - <<'PY'
 import json

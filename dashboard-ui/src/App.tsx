@@ -12,47 +12,82 @@ export function App(): React.ReactElement {
   const [theme, setTheme] = useState<Theme>("dark");
   const [tab, setTab] = useState<Tab>("overview");
   const [apiKey, setApiKey] = useState<string>("");
-  const [status, setStatus] = useState<StatusSummary>({ workers: [], tasks: [] });
-  const [templates, setTemplates] = useState<string[]>([]);
-  const [walletBalance, setWalletBalance] = useState<string>("—");
-  const [gpuCount, setGpuCount] = useState<number>(0);
+  const [status, setStatus] = useState<StatusSummary | null>(null);
+  const [templates, setTemplates] = useState<string[] | null>(null);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [walletBalance, setWalletBalance] = useState<string | null>(null);
+  const [gpuCount, setGpuCount] = useState<number | null>(null);
   const [playPath, setPlayPath] = useState<string>("/v1/cluster/ha/status");
   const [playOut, setPlayOut] = useState<string>("");
 
   useEffect(() => {
-    if (!apiKey) return;
-    const hdrs = { Authorization: `Bearer ${apiKey}` };
-    fetch("/api/status", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setStatus({ workers: data.workers || [], tasks: data.tasks || [] });
+    const controller = new AbortController();
+    setStatus(null);
+    setTemplates(null);
+    setWalletBalance(null);
+    setGpuCount(null);
+    setErrors({});
+    if (!apiKey) return () => controller.abort();
+
+    const load = <T,>(name: string, path: string, accept: (data: T) => void) => {
+      fetch(path, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
+        redirect: "error",
       })
-      .catch(() => {});
-    fetch("/v1/hosting/templates", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && data.templates) setTemplates(Object.keys(data.templates));
-      })
-      .catch(() => {});
-    fetch("/v1/billing/wallet", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        const bal = data?.wallet?.balance_usd ?? data?.balance_usd;
-        if (typeof bal === "number") setWalletBalance(`$${bal.toFixed(2)}`);
-      })
-      .catch(() => {});
-    fetch("/v1/gpus", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.gpus)) setGpuCount(data.gpus.length);
-      })
-      .catch(() => {});
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.json() as Promise<T>;
+        })
+        .then((data) => { if (!controller.signal.aborted) accept(data); })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) {
+            setErrors((previous) => ({
+              ...previous,
+              [name]: error instanceof Error ? error.message : "Request failed",
+            }));
+          }
+        });
+    };
+    load<StatusSummary>("Cluster", "/api/status", (data) => {
+      if (!Array.isArray(data.workers) || !Array.isArray(data.tasks)) throw new Error("Invalid status response");
+      setStatus(data);
+    });
+    load<{ templates: Record<string, unknown> }>("Hosting", "/v1/hosting/templates", (data) => {
+      if (!data.templates || typeof data.templates !== "object") throw new Error("Invalid template response");
+      setTemplates(Object.keys(data.templates));
+    });
+    load<{ wallet?: { balance_usd?: number }; balance_usd?: number }>("Billing", "/v1/billing/wallet", (data) => {
+      const balance = data.wallet?.balance_usd ?? data.balance_usd;
+      if (typeof balance !== "number") throw new Error("Invalid wallet response");
+      setWalletBalance(`$${balance.toFixed(2)}`);
+    });
+    load<{ devices: unknown[] }>("GPU inventory", "/v1/gpus", (data) => {
+      if (!Array.isArray(data.devices)) throw new Error("Invalid GPU response");
+      setGpuCount(data.devices.length);
+    });
+    return () => controller.abort();
   }, [apiKey]);
 
   const runPlayground = async () => {
-    const res = await fetch(playPath, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} });
-    setPlayOut(await res.text());
+    setPlayOut("Loading…");
+    try {
+      const url = new URL(playPath, window.location.origin);
+      if (url.origin !== window.location.origin || !/^\/(?:api|v1)\//.test(url.pathname)) {
+        throw new Error("Enter a local /api/ or /v1/ endpoint.");
+      }
+      const res = await fetch(url.pathname + url.search, {
+        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        redirect: "error",
+      });
+      setPlayOut(`HTTP ${res.status}\n${await res.text()}`);
+    } catch (error) {
+      setPlayOut(error instanceof Error ? error.message : "Request failed");
+    }
   };
+
+  const unavailable = (name: string) =>
+    !apiKey ? "Enter an API key to view data." : errors[name] ? `${name} unavailable: ${errors[name]}` : "Loading…";
 
   const bg = theme === "dark" ? "#0b1120" : "#f8fafc";
   const fg = theme === "dark" ? "#e2e8f0" : "#0f172a";
@@ -94,16 +129,17 @@ export function App(): React.ReactElement {
         {tab === "overview" && (
           <section>
             <h2>Cluster Summary</h2>
-            <p>Connected Workers: {status.workers.length}</p>
-            <p>Recent Tasks: {status.tasks.length}</p>
+            {status ? <><p>Connected Workers: {status.workers.length}</p><p>Recent Tasks: {status.tasks.length} (up to 50)</p></> : <p role="status">{unavailable("Cluster")}</p>}
           </section>
         )}
         {tab === "workers" && (
           <section>
             <h2>Workers &amp; GPU Inventory</h2>
-            <p>Registered GPUs: {gpuCount}</p>
+            {!status && <p role="status">{unavailable("Cluster")}</p>}
+            {status?.workers.length === 0 && <p>No connected workers.</p>}
+            <p>{gpuCount === null ? unavailable("GPU inventory") : `Registered GPUs: ${gpuCount}`}</p>
             <ul>
-              {status.workers.map((w) => (
+              {status?.workers.map((w) => (
                 <li key={w.worker_id}>{w.worker_id} ({w.region}) — {w.active_tasks}/{w.max_containers} active</li>
               ))}
             </ul>
@@ -111,9 +147,11 @@ export function App(): React.ReactElement {
         )}
         {tab === "tasks" && (
           <section>
-            <h2>Durable Task Queue</h2>
+            <h2>Recent tasks</h2>
+            {!status && <p role="status">{unavailable("Cluster")}</p>}
+            {status?.tasks.length === 0 && <p>No recent tasks.</p>}
             <ul>
-              {status.tasks.map((t) => (
+              {status?.tasks.map((t) => (
                 <li key={t.task_id}>{t.task_id.slice(0, 8)} — {t.app_name}.{t.function_name} [{t.status}]</li>
               ))}
             </ul>
@@ -121,15 +159,15 @@ export function App(): React.ReactElement {
         )}
         {tab === "hosting" && (
           <section>
-            <h2>Hosted Applications &amp; Rollbacks</h2>
-            <p>Manage projects, environments, and immutable image-digest deployments via <code>/v1/hosting/*</code>.</p>
-            <p>Service Templates: {templates.length ? templates.join(", ") : "none"}</p>
+            <h2>Hosting templates</h2>
+            <p>Deployment and rollback operations are available via <code>/v1/hosting/*</code>.</p>
+            <p>Service Templates: {templates === null ? unavailable("Hosting") : templates.length ? templates.join(", ") : "No templates available."}</p>
           </section>
         )}
         {tab === "billing" && (
           <section>
-            <h2>Billing &amp; Usage Exports</h2>
-            <p>Wallet Balance: {walletBalance}</p>
+            <h2>Wallet balance</h2>
+            <p>Wallet Balance: {walletBalance ?? unavailable("Billing")}</p>
             <p>View wallet balance, reconciliations, and CSV/JSON exports via <code>/v1/billing/*</code>.</p>
           </section>
         )}
