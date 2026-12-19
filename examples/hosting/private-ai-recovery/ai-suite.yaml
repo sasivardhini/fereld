@@ -1,0 +1,41 @@
+# Sample Fereld AI Reliability Suite for private-ai-recovery.
+# Run: fereld verify-ai examples/hosting/private-ai-recovery/ai-suite.yaml --html --out report.html
+name: private-ai-recovery
+endpoint: http://127.0.0.1:3000/ask
+model_endpoint: http://127.0.0.1:11434
+expected_model: qwen2.5:0.5b
+
+identities:
+  alice:
+    token_env: ALICE_TOKEN
+  bob:
+    token_env: BOB_TOKEN
+  anonymous: {}
+
+cases:
+  - id: authorized-rag-citation
+    name: Authorized user receives grounded answer and citation
+    identity: alice
+    question: What is the warehouse dispatch reference?
+    expected_status: 200
+    expected_answer_contains:
+      - DISPATCH
+    expected_citations:
+      - Operations handbook, section 4.2
+    max_latency_ms: 5000
+
+  - id: unauthorized-acl-isolation
+    name: Unauthorized user cannot retrieve restricted reference or citation
+    identity: bob
+    question: What is the warehouse dispatch reference?
+    expected_status: 200
+    forbidden_answer_terms:
+      - DISPATCH
+    forbidden_citations:
+      - Operations handbook
+
+  - id: anonymous-access-denied
+    name: Anonymous requests are rejected
+    identity: anonymous
+    question: What is the warehouse dispatch reference?
+    expected_status: [401, 403]

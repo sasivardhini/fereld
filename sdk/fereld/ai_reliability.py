@@ -291,9 +291,15 @@ def _http_transport(url: str, method: str, headers: Dict[str, str], payload: Any
 
 
 def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -> Dict[str, Any]:
-    """Compare two verification runs to surface regressions, fixes, and latency deltas."""
+    """Compare two verification runs to surface regressions, fixes, and model drift."""
     if not previous:
-        return {"has_previous": False, "regressions": [], "fixes": [], "persistent_failures": []}
+        return {
+            "has_previous": False,
+            "regressions": [],
+            "fixes": [],
+            "persistent_failures": [],
+            "model_changes": [],
+        }
     prev_map = {c["id"]: c for c in previous.get("cases", [])}
     regressions: List[Dict[str, Any]] = []
     fixes: List[Dict[str, Any]] = []
@@ -308,12 +314,22 @@ def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str
             fixes.append({"id": c["id"], "name": c["name"]})
         elif not p.get("passed") and not c.get("passed"):
             persistent.append({"id": c["id"], "name": c["name"], "diagnosis": c.get("diagnosis")})
+
+    prev_models = set(((previous.get("model_snapshot") or {}).get("models")) or [])
+    curr_models = set(((current.get("model_snapshot") or {}).get("models")) or [])
+    model_changes: List[str] = []
+    for m in sorted(curr_models - prev_models):
+        model_changes.append(f"added:{m}")
+    for m in sorted(prev_models - curr_models):
+        model_changes.append(f"removed:{m}")
+
     return {
         "has_previous": True,
         "previous_run_at": previous.get("recorded_at"),
         "regressions": regressions,
         "fixes": fixes,
         "persistent_failures": persistent,
+        "model_changes": model_changes,
     }
 
 
@@ -419,6 +435,15 @@ def verify_ai_suite(
             )
         )
 
+    model_snapshot: Optional[Dict[str, Any]] = None
+    if suite.get("model_endpoint"):
+        from .recovery import verify_model_endpoint
+
+        model_snapshot = verify_model_endpoint(
+            str(suite["model_endpoint"]),
+            expected_model=suite.get("expected_model"),
+        )
+
     latencies = sorted(r["latency_ms"] for r in results)
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
     p95 = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0.0
@@ -433,6 +458,7 @@ def verify_ai_suite(
         "passed": failed_count == 0,
         "p50_latency_ms": round(p50, 2),
         "p95_latency_ms": round(p95, 2),
+        "model_snapshot": model_snapshot,
         "cases": results,
     }
 
@@ -456,10 +482,50 @@ def verify_ai_suite(
 
 
 def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdown") -> str:
-    """Render a customer-readable AI reliability verification report."""
+    """Render a customer-readable AI reliability verification report (markdown, json, or html)."""
+    import html as html_lib
+
     if fmt == "json":
         return json.dumps(result, indent=2)
     status = "PASSED" if result.get("passed") else "FAILED"
+    if fmt == "html":
+        rows = []
+        for c in result.get("cases", []):
+            res_str = "PASS" if c.get("passed") else "FAIL"
+            diag = ""
+            if c.get("diagnosis"):
+                diag = f"{c['diagnosis']['stage']}: {c['diagnosis']['reason']}"
+            rows.append(
+                f"<tr><td>{html_lib.escape(str(c.get('name')))}</td>"
+                f"<td>{html_lib.escape(str(c.get('identity')))}</td>"
+                f"<td><strong>{res_str}</strong></td>"
+                f"<td>{c.get('latency_ms')}ms</td>"
+                f"<td>{html_lib.escape(diag)}</td></tr>"
+            )
+        diff = result.get("diff") or {}
+        diff_html = ""
+        if diff.get("has_previous"):
+            diff_html = (
+                f"<p><strong>Regressions:</strong> {len(diff.get('regressions') or [])} &middot; "
+                f"<strong>Fixes:</strong> {len(diff.get('fixes') or [])} &middot; "
+                f"<strong>Model changes:</strong> {len(diff.get('model_changes') or [])}</p>"
+            )
+        return (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            f"<title>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</title>"
+            "<style>body{font:15px/1.5 -apple-system,sans-serif;max-width:840px;margin:40px auto;padding:0 20px;color:#111;background:#fafafa}"
+            "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e7eb}"
+            "th,td{padding:10px 12px;border-bottom:1px solid #e5e7eb;text-align:left;font-size:14px}"
+            "th{background:#f3f4f6}.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-weight:600;background:#e8f0f8;color:#0f4c81}</style>"
+            "</head><body>"
+            f"<h1>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</h1>"
+            f"<p><span class='badge'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
+            f"p50 {result.get('p50_latency_ms')}ms / p95 {result.get('p95_latency_ms')}ms</p>"
+            f"{diff_html}"
+            "<table><thead><tr><th>Case</th><th>Identity</th><th>Result</th><th>Latency</th><th>Diagnosis</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></body></html>"
+        )
+
     lines = [
         f"# Fereld AI Reliability Report — {result.get('suite')}",
         "",
@@ -484,5 +550,33 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             f"- **New Regressions:** {len(diff.get('regressions') or [])}",
             f"- **Fixes:** {len(diff.get('fixes') or [])}",
             f"- **Persistent Failures:** {len(diff.get('persistent_failures') or [])}",
+            f"- **Model Changes:** {len(diff.get('model_changes') or [])}",
         ])
     return "\n".join(lines)
+
+
+def summarize_agency_history(history_root: Optional[str | Path] = None) -> List[Dict[str, Any]]:
+    """Aggregate the latest verification run for every client/suite in history_root."""
+    root = (
+        Path(history_root).expanduser()
+        if history_root
+        else Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "fereld" / "ai-verifications"
+    )
+    if not root.is_dir():
+        return []
+    summaries: List[Dict[str, Any]] = []
+    for suite_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        runs = sorted(suite_dir.glob("*.json"))
+        if not runs:
+            continue
+        latest = json.loads(runs[-1].read_text(encoding="utf-8"))
+        summaries.append({
+            "suite": latest.get("suite", suite_dir.name),
+            "passed": bool(latest.get("passed")),
+            "passed_count": latest.get("passed_count", 0),
+            "total": latest.get("total", 0),
+            "p95_latency_ms": latest.get("p95_latency_ms", 0.0),
+            "regressions": len(((latest.get("diff") or {}).get("regressions")) or []),
+            "recorded_at": latest.get("recorded_at"),
+        })
+    return summaries

@@ -9,11 +9,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from fereld.ai_reliability import (
+    diff_verification_runs,
     evaluate_case,
     render_ai_verification_report,
+    summarize_agency_history,
     verify_ai_suite,
 )
 from fereld.dbrecovery import compare_checksums, compare_counts
+from fereld.distributed import build_ddp_env
 
 
 def test_evaluate_case_rejects_negated_answer_and_metadata_leak():
@@ -200,3 +203,59 @@ def test_cli_verify_ai_command(tmp_path: Path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_html_report_model_drift_and_agency_summary(tmp_path: Path):
+    prev = {
+        "suite": "client-a",
+        "recorded_at": 100.0,
+        "model_snapshot": {"models": ["qwen2.5:0.5b", "nomic-embed-text:latest"]},
+        "cases": [{"id": "c1", "name": "c1", "passed": True}],
+    }
+    curr = {
+        "suite": "client-a",
+        "recorded_at": 200.0,
+        "passed": False,
+        "passed_count": 0,
+        "total": 1,
+        "p50_latency_ms": 15.0,
+        "p95_latency_ms": 15.0,
+        "model_snapshot": {"models": ["qwen2.5:1.5b", "nomic-embed-text:latest"]},
+        "cases": [
+            {
+                "id": "c1",
+                "name": "c1",
+                "identity": "alice",
+                "passed": False,
+                "latency_ms": 15.0,
+                "diagnosis": {"stage": "negated_or_wrong_answer", "reason": "wrong"},
+            }
+        ],
+    }
+    diff = diff_verification_runs(prev, curr)
+    assert "added:qwen2.5:1.5b" in diff["model_changes"]
+    assert "removed:qwen2.5:0.5b" in diff["model_changes"]
+    curr["diff"] = diff
+
+    html_out = render_ai_verification_report(curr, fmt="html")
+    assert "<!doctype html>" in html_out
+    assert "Fereld AI Reliability Report" in html_out
+    assert "negated_or_wrong_answer" in html_out
+
+    suite_dir = tmp_path / "client-a"
+    suite_dir.mkdir(parents=True)
+    (suite_dir / "200.json").write_text(json.dumps(curr), encoding="utf-8")
+    summary = summarize_agency_history(tmp_path)
+    assert len(summary) == 1
+    assert summary[0]["suite"] == "client-a"
+    assert summary[0]["regressions"] == 1
+
+
+def test_distributed_rejects_loopback_master_for_multinode():
+    import pytest
+
+    with pytest.raises(ValueError, match="non-loopback"):
+        build_ddp_env(node_rank=0, nnodes=2, master_addr="127.0.0.1")
+
+    env = build_ddp_env(node_rank=0, nnodes=2, master_addr="127.0.0.1", allow_loopback=True)
+    assert env["MASTER_ADDR"] == "127.0.0.1"

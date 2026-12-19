@@ -1113,10 +1113,15 @@ def main():
     vai_parser = subparsers.add_parser("verify-ai", help="Run AI quality, permission, citation, and regression checks")
     vai_parser.add_argument("suite", help="Path to AI verification suite YAML/JSON file")
     vai_parser.add_argument("--json", action="store_true", help="Output report as JSON")
+    vai_parser.add_argument("--html", action="store_true", help="Output customer-ready HTML report")
     vai_parser.add_argument("--out", default="", help="Optional output file path")
     vai_parser.add_argument("--history-dir", default="", help="Directory for historical verification runs")
     vai_parser.add_argument("--webhook", default="", help="Webhook URL to alert when verification fails")
     vai_parser.add_argument("--no-history", action="store_true", help="Do not persist run history")
+
+    agency_parser = subparsers.add_parser("agency-summary", help="Summarize latest AI verification runs across all client suites")
+    agency_parser.add_argument("--history-dir", default="", help="Root directory for AI verification history")
+    agency_parser.add_argument("--json", action="store_true", help="Output summary as JSON")
     plan_parser = subparsers.add_parser("plan", help="Dry-run plan a fereld.yaml manifest")
     plan_parser.add_argument("manifest", help="Path to fereld.yaml")
 
@@ -1511,7 +1516,8 @@ def main():
             webhook_url=getattr(args, "webhook", "") or None,
             save_history=not getattr(args, "no_history", False),
         )
-        out_txt = render_ai_verification_report(res, fmt="json" if getattr(args, "json", False) else "markdown")
+        fmt = "json" if getattr(args, "json", False) else ("html" if getattr(args, "html", False) else "markdown")
+        out_txt = render_ai_verification_report(res, fmt=fmt)
         if getattr(args, "out", ""):
             with open(args.out, "w", encoding="utf-8") as fh:
                 fh.write(out_txt + "\n")
@@ -1520,6 +1526,21 @@ def main():
             print(out_txt)
         if not res.get("passed"):
             sys.exit(1)
+
+    elif args.command == "agency-summary":
+        from .ai_reliability import summarize_agency_history
+
+        rows = summarize_agency_history(getattr(args, "history_dir", "") or None)
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2))
+        elif not rows:
+            print("No AI verification history found.")
+        else:
+            print("| Suite | Status | Passed | p95 Latency | Regressions |")
+            print("| --- | --- | --- | --- | --- |")
+            for r in rows:
+                st = "PASS" if r["passed"] else "FAIL"
+                print(f"| {r['suite']} | {st} | {r['passed_count']}/{r['total']} | {r['p95_latency_ms']}ms | {r['regressions']} |")
 
     elif args.command == "init":
         from fereld_server.manifest import STACK_TEMPLATES

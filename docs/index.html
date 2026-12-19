@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Fereld — Your machines. One cloud.</title>
-  <meta name="description" content="Self-hosted control plane for deploying applications, databases, Python workloads, and AI inference on machines you control.">
+  <title>Fereld — AI Application Reliability Platform</title>
+  <meta name="description" content="Find out what broke in your AI application before your customers do. Connect existing AI apps, verify answers, citations, permissions, and recovery.">
   <style>
     :root {
       --bg: #fafafa;
@@ -92,14 +92,15 @@
     <a href="https://github.com/sasivardhini/fereld/blob/main/docs/LIMITATIONS.md">Limitations</a>
   </nav>
 
-  <span class="badge">Developer preview · Apache 2.0</span>
-  <h1>Your machines. One cloud.</h1>
-  <p class="lead">Fereld is an open-source, self-hosted control plane for deploying applications, managed databases, distributed Python tasks, and AI inference across hardware you own.</p>
+  <span class="badge">AI Reliability &amp; Recovery · Apache 2.0</span>
+  <h1>Find out what broke in your AI application before your customers do.</h1>
+  <p class="lead">Fereld connects to your existing AI applications without migration — testing answer accuracy, citations, document permissions, model drift, and backup recovery before and after every change.</p>
 
   <h2>Quickstart</h2>
-  <p>On Linux or macOS, install uv and start Docker.</p>
-<pre>uvx fereld@1.8.0 setup
-uvx fereld@1.8.0 worker verify</pre>
+  <p>Scan an existing Docker Compose AI stack or run an AI reliability verification suite.</p>
+<pre>uvx fereld@1.8.0 scan .
+uvx fereld@1.8.0 verify-ai examples/hosting/private-ai-recovery/ai-suite.yaml --html --out report.html
+uvx fereld@1.8.0 agency-summary</pre>
 
   <p>With the Python SDK installed, run a function on a connected worker.</p>
 <pre>import fereld
@@ -118,20 +119,20 @@ if __name__ == "__main__":
   <h2>Core capabilities</h2>
   <div class="grid">
     <div class="card">
-      <strong>Manifest deployments</strong>
-      <span>Declarative <code>fereld.yaml</code> stacks with dependency ordering, lease fencing, and rollback.</span>
+      <strong>Answer &amp; citation verification</strong>
+      <span>Structured field assertions, negation detection, and source citation checks on live AI endpoints.</span>
     </div>
     <div class="card">
-      <strong>GPU &amp; CPU scheduling</strong>
-      <span>UUID-pinned NVIDIA GPU reservations, lease-fenced workers, and Docker/gVisor isolation.</span>
+      <strong>Permission regression tests</strong>
+      <span>Verify unauthorized identities never retrieve restricted documents or leaked references.</span>
     </div>
     <div class="card">
-      <strong>Local AI inference</strong>
-      <span>OpenAI-compatible routing to Ollama, llama.cpp, vLLM, and SGLang endpoints.</span>
+      <strong>Before/after diff &amp; model drift</strong>
+      <span>Compare verification runs, catch model/embedding changes, and send webhook alerts on failure.</span>
     </div>
     <div class="card">
-      <strong>Agent-native MCP</strong>
-      <span>Plan infrastructure changes over MCP with server-issued, action-bound human approvals.</span>
+      <strong>Verified backup recovery</strong>
+      <span>Isolated database restore drills with row counts, table content checksums, and signed reports.</span>
     </div>
   </div>
 
