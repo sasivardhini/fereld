@@ -1109,6 +1109,14 @@ def main():
     rep_parser.add_argument("target", nargs="?", default=".", help="Compose file or project directory")
     rep_parser.add_argument("--json", action="store_true", help="Output report as JSON")
     rep_parser.add_argument("--out", default="", help="Optional output file path")
+
+    vai_parser = subparsers.add_parser("verify-ai", help="Run AI quality, permission, citation, and regression checks")
+    vai_parser.add_argument("suite", help="Path to AI verification suite YAML/JSON file")
+    vai_parser.add_argument("--json", action="store_true", help="Output report as JSON")
+    vai_parser.add_argument("--out", default="", help="Optional output file path")
+    vai_parser.add_argument("--history-dir", default="", help="Directory for historical verification runs")
+    vai_parser.add_argument("--webhook", default="", help="Webhook URL to alert when verification fails")
+    vai_parser.add_argument("--no-history", action="store_true", help="Do not persist run history")
     plan_parser = subparsers.add_parser("plan", help="Dry-run plan a fereld.yaml manifest")
     plan_parser.add_argument("manifest", help="Path to fereld.yaml")
 
@@ -1493,6 +1501,25 @@ def main():
             print(f"Wrote recovery report to {args.out}")
         else:
             print(out_txt)
+
+    elif args.command == "verify-ai":
+        from .ai_reliability import render_ai_verification_report, verify_ai_suite
+
+        res = verify_ai_suite(
+            args.suite,
+            history_dir=getattr(args, "history_dir", "") or None,
+            webhook_url=getattr(args, "webhook", "") or None,
+            save_history=not getattr(args, "no_history", False),
+        )
+        out_txt = render_ai_verification_report(res, fmt="json" if getattr(args, "json", False) else "markdown")
+        if getattr(args, "out", ""):
+            with open(args.out, "w", encoding="utf-8") as fh:
+                fh.write(out_txt + "\n")
+            print(f"Wrote AI reliability report to {args.out}")
+        else:
+            print(out_txt)
+        if not res.get("passed"):
+            sys.exit(1)
 
     elif args.command == "init":
         from fereld_server.manifest import STACK_TEMPLATES

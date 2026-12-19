@@ -1,0 +1,488 @@
+"""AI application quality, permission, citation, and regression verification."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import time
+from typing import Any, Callable, Dict, List, Optional
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse
+
+import yaml
+
+_NEGATION_RE = re.compile(
+    r"(?:^|[^a-z])(not|isn't|is not|never|incorrect|wrong|cannot|can't|unable|denied|false|no)(?:[^a-z]|$)",
+    re.I,
+)
+
+
+def _slug(name: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-")
+    return cleaned or "default-suite"
+
+
+def _default_history_dir(suite_name: str) -> Path:
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+    return base / "fereld" / "ai-verifications" / _slug(suite_name)
+
+
+def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
+    """Load an AI verification suite from a dict or YAML/JSON file."""
+    if isinstance(suite_or_path, dict):
+        data = dict(suite_or_path)
+    else:
+        p = Path(suite_or_path).expanduser().resolve()
+        raw = p.read_text(encoding="utf-8")
+        data = yaml.safe_load(raw)
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
+        raise ValueError("AI verification suite must be a mapping with a non-empty 'cases' list")
+    return data
+
+
+def _extract_dotted(obj: Any, path: str) -> tuple[bool, Any]:
+    cur = obj
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            return False, None
+    return True, cur
+
+
+def _extract_answer(parsed: Any, raw_text: str, answer_field: Optional[str]) -> str:
+    if answer_field and parsed is not None:
+        ok, val = _extract_dotted(parsed, answer_field)
+        if ok and val is not None:
+            return str(val)
+    if isinstance(parsed, dict):
+        for key in ("answer", "response", "output", "text"):
+            if key in parsed and parsed[key] is not None:
+                return str(parsed[key])
+        choices = parsed.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            msg = choices[0].get("message") or {}
+            if isinstance(msg, dict) and msg.get("content") is not None:
+                return str(msg["content"])
+            if choices[0].get("text") is not None:
+                return str(choices[0]["text"])
+    return raw_text if parsed is None else ""
+
+
+def _extract_citations(parsed: Any, citations_field: Optional[str]) -> List[str]:
+    raw_items: Any = None
+    if citations_field and parsed is not None:
+        _, raw_items = _extract_dotted(parsed, citations_field)
+    elif isinstance(parsed, dict):
+        for key in ("citations", "sources", "documents"):
+            if key in parsed:
+                raw_items = parsed[key]
+                break
+    if not isinstance(raw_items, list):
+        return []
+    out: List[str] = []
+    for item in raw_items:
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            for k in ("citation", "source", "title", "doc_id", "id", "url", "name"):
+                if item.get(k) is not None:
+                    out.append(str(item[k]))
+    return out
+
+
+def _contains_negated_term(text: str, term: str) -> bool:
+    idx = text.lower().find(term.lower())
+    if idx < 0:
+        return False
+    window = text[max(0, idx - 40):idx]
+    return bool(_NEGATION_RE.search(window))
+
+
+def _diagnose(stage: str, reason: str) -> Dict[str, str]:
+    remediations = {
+        "endpoint_error": "Verify the target AI service is running, reachable, and returning valid JSON.",
+        "auth_or_permission_leak": "Check document ACLs/RLS policies and ensure identity tokens are enforced before retrieval.",
+        "retrieval_missing": "Check vector index population, embedding model consistency, and chunking parameters.",
+        "citation_mismatch": "Verify citation formatting and ensure source metadata is preserved through reranking.",
+        "negated_or_wrong_answer": "Inspect prompt grounding, retrieved context window, and model temperature/version.",
+        "schema_error": "Verify the application response JSON structure and expected field paths.",
+        "latency_sla_breach": "Profile embedding/retrieval/LLM latency and check model warm-up or index configuration.",
+    }
+    return {
+        "stage": stage,
+        "reason": reason,
+        "remediation": remediations.get(stage, "Inspect application logs and rerun verification."),
+    }
+
+
+def evaluate_case(
+    case: Dict[str, Any],
+    status_code: int,
+    raw_body: str,
+    latency_ms: float,
+    *,
+    default_answer_field: Optional[str] = None,
+    default_citations_field: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Evaluate a single AI verification case using structured field assertions."""
+    cid = str(case.get("id") or case.get("name") or "case")
+    expected_status = case.get("expected_status", 200)
+    allowed_statuses = expected_status if isinstance(expected_status, list) else [expected_status]
+    if status_code not in allowed_statuses:
+        stage = "auth_or_permission_leak" if any(s in (401, 403) for s in allowed_statuses) else "endpoint_error"
+        return {
+            "id": cid,
+            "name": str(case.get("name") or cid),
+            "identity": case.get("identity", "default"),
+            "passed": False,
+            "status_code": status_code,
+            "latency_ms": round(latency_ms, 2),
+            "diagnosis": _diagnose(stage, f"Expected HTTP {allowed_statuses}, got {status_code}"),
+        }
+
+    try:
+        parsed = json.loads(raw_body) if raw_body.strip() else None
+    except json.JSONDecodeError:
+        parsed = None
+
+    answer_field = case.get("answer_field") or default_answer_field
+    citations_field = case.get("citations_field") or default_citations_field
+    answer = _extract_answer(parsed, raw_body, answer_field)
+    citations = _extract_citations(parsed, citations_field)
+
+    # 1. Exact structured JSON field assertions (whitespace-independent).
+    for field_path, expected_val in (case.get("expected_json_fields") or {}).items():
+        if parsed is None:
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("schema_error", f"Response is not valid JSON for field {field_path!r}"),
+            }
+        ok, actual_val = _extract_dotted(parsed, str(field_path))
+        if not ok or actual_val != expected_val:
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("schema_error", f"Field {field_path!r}: expected {expected_val!r}, got {actual_val!r}"),
+            }
+
+    # 2. Forbidden terms (permission / secret leak checks in answer or citations).
+    for term in case.get("forbidden_answer_terms") or []:
+        t = str(term)
+        if t.lower() in answer.lower() or any(t.lower() in c.lower() for c in citations):
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("auth_or_permission_leak", f"Restricted term {t!r} leaked in response"),
+            }
+
+    # 3. Forbidden citations.
+    for cit in case.get("forbidden_citations") or []:
+        c_str = str(cit)
+        if any(c_str.lower() in c.lower() for c in citations):
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("auth_or_permission_leak", f"Forbidden citation {c_str!r} returned"),
+            }
+
+    # 4. Expected citations (parsed from citations/sources field only, never unrelated metadata).
+    for cit in case.get("expected_citations") or []:
+        c_str = str(cit)
+        if not any(c_str.lower() in c.lower() for c in citations):
+            stage = "retrieval_missing" if not citations else "citation_mismatch"
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose(stage, f"Expected citation {c_str!r} not found in {citations!r}"),
+            }
+
+    # 5. Expected answer substrings with negation guard.
+    for term in case.get("expected_answer_contains") or []:
+        t = str(term)
+        if t.lower() not in answer.lower():
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer missing expected term {t!r}"),
+            }
+        if _contains_negated_term(answer, t):
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer negated expected term {t!r}: {answer[:160]!r}"),
+            }
+
+    # 6. Latency SLA check.
+    max_lat = case.get("max_latency_ms")
+    if max_lat is not None and latency_ms > float(max_lat):
+        return {
+            "id": cid,
+            "name": str(case.get("name") or cid),
+            "identity": case.get("identity", "default"),
+            "passed": False,
+            "status_code": status_code,
+            "latency_ms": round(latency_ms, 2),
+            "diagnosis": _diagnose("latency_sla_breach", f"Latency {latency_ms:.1f}ms exceeded SLA {max_lat}ms"),
+        }
+
+    return {
+        "id": cid,
+        "name": str(case.get("name") or cid),
+        "identity": case.get("identity", "default"),
+        "passed": True,
+        "status_code": status_code,
+        "latency_ms": round(latency_ms, 2),
+        "diagnosis": None,
+    }
+
+
+def _http_transport(url: str, method: str, headers: Dict[str, str], payload: Any, timeout: float = 15.0) -> tuple[int, str]:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid verification endpoint URL: {url!r}")
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req_headers = {"Content-Type": "application/json", **headers}
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method.upper())
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        else urllib.request.build_opener()
+    )
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        return int(exc.code), body
+
+
+def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare two verification runs to surface regressions, fixes, and latency deltas."""
+    if not previous:
+        return {"has_previous": False, "regressions": [], "fixes": [], "persistent_failures": []}
+    prev_map = {c["id"]: c for c in previous.get("cases", [])}
+    regressions: List[Dict[str, Any]] = []
+    fixes: List[Dict[str, Any]] = []
+    persistent: List[Dict[str, Any]] = []
+    for c in current.get("cases", []):
+        p = prev_map.get(c["id"])
+        if not p:
+            continue
+        if p.get("passed") and not c.get("passed"):
+            regressions.append({"id": c["id"], "name": c["name"], "diagnosis": c.get("diagnosis")})
+        elif not p.get("passed") and c.get("passed"):
+            fixes.append({"id": c["id"], "name": c["name"]})
+        elif not p.get("passed") and not c.get("passed"):
+            persistent.append({"id": c["id"], "name": c["name"], "diagnosis": c.get("diagnosis")})
+    return {
+        "has_previous": True,
+        "previous_run_at": previous.get("recorded_at"),
+        "regressions": regressions,
+        "fixes": fixes,
+        "persistent_failures": persistent,
+    }
+
+
+def send_verification_alert(
+    webhook_url: str,
+    result: Dict[str, Any],
+    diff: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: float = 5.0,
+) -> Dict[str, Any]:
+    """Send a Slack/generic JSON webhook alert for a failed AI verification run."""
+    parsed = urlparse(webhook_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid webhook URL: {webhook_url!r}")
+    failures = [c for c in result.get("cases", []) if not c.get("passed")]
+    reg_count = len((diff or {}).get("regressions") or [])
+    summary_text = (
+        f"[Fereld AI Verification] Suite '{result['suite']}': "
+        f"{result['failed_count']}/{result['total']} failed"
+        + (f" ({reg_count} new regression(s))" if reg_count else "")
+    )
+    payload = {
+        "text": summary_text,
+        "suite": result["suite"],
+        "passed": result["passed"],
+        "total": result["total"],
+        "failed_count": result["failed_count"],
+        "regressions": (diff or {}).get("regressions", []),
+        "failures": [{"id": f["id"], "diagnosis": f.get("diagnosis")} for f in failures],
+    }
+    req = urllib.request.Request(
+        webhook_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return {"ok": 200 <= int(resp.status) < 300, "status": int(resp.status)}
+
+
+def verify_ai_suite(
+    suite_or_path: str | Path | Dict[str, Any],
+    *,
+    transport: Optional[Callable[[str, str, Dict[str, str], Any], tuple[int, str]]] = None,
+    history_dir: Optional[str | Path] = None,
+    webhook_url: Optional[str] = None,
+    save_history: bool = True,
+) -> Dict[str, Any]:
+    """Execute an AI verification suite, compare with previous history, and optionally alert."""
+    suite = load_ai_suite(suite_or_path)
+    suite_name = str(suite.get("name") or "ai-suite")
+    base_endpoint = str(suite.get("endpoint") or "").strip()
+    identities = suite.get("identities") or {}
+    default_answer_field = suite.get("answer_field")
+    default_citations_field = suite.get("citations_field")
+    call_fn = transport or _http_transport
+
+    results: List[Dict[str, Any]] = []
+    for case in suite["cases"]:
+        url = str(case.get("endpoint") or base_endpoint)
+        if not url and transport is None:
+            raise ValueError(f"Case {case.get('id')!r} has no 'endpoint' and suite has no default 'endpoint'")
+        method = str(case.get("method") or suite.get("method") or "POST")
+        ident_key = str(case.get("identity") or "default")
+        ident_cfg = identities.get(ident_key) or {}
+        headers: Dict[str, str] = {}
+        if isinstance(ident_cfg, dict):
+            token = ident_cfg.get("token")
+            if not token and ident_cfg.get("token_env"):
+                token = os.environ.get(str(ident_cfg["token_env"]), "")
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            for hk, hv in (ident_cfg.get("headers") or {}).items():
+                headers[str(hk)] = str(hv)
+        payload = case.get("payload")
+        if payload is None and "question" in case:
+            payload = {"question": case["question"]}
+
+        t0 = time.monotonic()
+        try:
+            status_code, body = call_fn(url, method, headers, payload)
+        except Exception as exc:  # noqa: BLE001
+            elapsed = (time.monotonic() - t0) * 1000.0
+            results.append({
+                "id": str(case.get("id") or case.get("name") or "case"),
+                "name": str(case.get("name") or case.get("id") or "case"),
+                "identity": ident_key,
+                "passed": False,
+                "status_code": 0,
+                "latency_ms": round(elapsed, 2),
+                "diagnosis": _diagnose("endpoint_error", str(exc)),
+            })
+            continue
+        elapsed = (time.monotonic() - t0) * 1000.0
+        results.append(
+            evaluate_case(
+                case,
+                status_code,
+                body,
+                elapsed,
+                default_answer_field=default_answer_field,
+                default_citations_field=default_citations_field,
+            )
+        )
+
+    latencies = sorted(r["latency_ms"] for r in results)
+    p50 = latencies[len(latencies) // 2] if latencies else 0.0
+    p95 = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0.0
+    passed_count = sum(1 for r in results if r["passed"])
+    failed_count = len(results) - passed_count
+    run_record: Dict[str, Any] = {
+        "suite": suite_name,
+        "recorded_at": time.time(),
+        "total": len(results),
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "passed": failed_count == 0,
+        "p50_latency_ms": round(p50, 2),
+        "p95_latency_ms": round(p95, 2),
+        "cases": results,
+    }
+
+    hdir = Path(history_dir).expanduser() if history_dir else _default_history_dir(suite_name)
+    previous: Optional[Dict[str, Any]] = None
+    if hdir.is_dir():
+        existing = sorted(hdir.glob("*.json"))
+        if existing:
+            previous = json.loads(existing[-1].read_text(encoding="utf-8"))
+    diff = diff_verification_runs(previous, run_record)
+    run_record["diff"] = diff
+
+    if save_history:
+        hdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fname = f"{int(run_record['recorded_at'] * 1000)}.json"
+        (hdir / fname).write_text(json.dumps(run_record, indent=2), encoding="utf-8")
+
+    if webhook_url and not run_record["passed"]:
+        run_record["alert"] = send_verification_alert(webhook_url, run_record, diff)
+    return run_record
+
+
+def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdown") -> str:
+    """Render a customer-readable AI reliability verification report."""
+    if fmt == "json":
+        return json.dumps(result, indent=2)
+    status = "PASSED" if result.get("passed") else "FAILED"
+    lines = [
+        f"# Fereld AI Reliability Report — {result.get('suite')}",
+        "",
+        f"- **Overall Status:** `{status}` ({result.get('passed_count')}/{result.get('total')} passed)",
+        f"- **Latency (p50 / p95):** `{result.get('p50_latency_ms')}ms` / `{result.get('p95_latency_ms')}ms`",
+        "",
+        "| Case | Identity | Result | Latency | Diagnosis |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for c in result.get("cases", []):
+        res_str = "PASS" if c.get("passed") else "FAIL"
+        diag = ""
+        if c.get("diagnosis"):
+            diag = f"{c['diagnosis']['stage']}: {c['diagnosis']['reason']}"
+        lines.append(f"| {c.get('name')} | {c.get('identity')} | {res_str} | {c.get('latency_ms')}ms | {diag} |")
+
+    diff = result.get("diff") or {}
+    if diff.get("has_previous"):
+        lines.extend([
+            "",
+            "## Regression Comparison",
+            f"- **New Regressions:** {len(diff.get('regressions') or [])}",
+            f"- **Fixes:** {len(diff.get('fixes') or [])}",
+            f"- **Persistent Failures:** {len(diff.get('persistent_failures') or [])}",
+        ])
+    return "\n".join(lines)

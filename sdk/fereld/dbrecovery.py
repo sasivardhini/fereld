@@ -159,6 +159,14 @@ PG_COUNTS = (
     " (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, relname), false, true, '')))[1]::text::bigint as n"
     " from pg_stat_user_tables) s"
 )
+PG_CHECKSUMS = (
+    "select coalesce(json_object_agg(t, h), '{}'::json) from ("
+    " select format('%I.%I', schemaname, relname) as t,"
+    " (xpath('/row/h/text()', query_to_xml("
+    "   format('select coalesce(md5(string_agg(r_hash, '''' order by r_hash)), ''empty'') as h from (select md5(t::text) as r_hash from %I.%I as t) sub', schemaname, relname),"
+    "   false, true, '')))[1]::text as h"
+    " from pg_stat_user_tables) s"
+)
 # MYSQL_PWD keeps the root password out of the container's process list.
 MY_CLIENT = ('c=$(command -v mariadb || command -v mysql); '
              'export MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}"')
@@ -219,6 +227,44 @@ def row_counts(engine, cid):
         return _mysql_counts(cid)
     if engine == "mongo":
         out = _text(_sh(cid, f'{MONGO_AUTH}; mongosh --quiet $a --eval "{MONGO_COUNTS}"'))
+        return json.loads(out.splitlines()[-1] if out else "{}")
+    raise ValueError(f"Unsupported engine {engine}")
+
+
+def table_checksums(engine, cid):
+    """Order-independent per-table content checksums inside a database container."""
+    if engine == "postgres":
+        checksums = {}
+        for db in _text(_sh(cid, PG_DBS)).split():
+            raw = _text(_sh(cid, f'psql -U {PG_USER} -d "{db}" -tAc "{PG_CHECKSUMS}"')) or "{}"
+            for table, h in json.loads(raw).items():
+                checksums[f"{db}:{table}"] = str(h)
+        return checksums
+    if engine in ("mysql", "mariadb"):
+        tables = _text(_sh(cid, f'{MY_CLIENT}; "$c" -uroot -N -B -e "{MY_TABLES}"'))
+        names = [t for t in tables.splitlines() if t.strip()]
+        if not names:
+            return {}
+        def ident(name):
+            return "`" + name.replace("`", "``") + "`"
+        stmt = "checksum table " + ", ".join(".".join(map(ident, t.split(".", 1))) for t in names) + ";"
+        out = _text(["docker", "exec", "-i", cid, "sh", "-c", f'{MY_CLIENT}; "$c" -uroot -N -B'], input_bytes=stmt.encode())
+        checksums = {}
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2:
+                checksums[parts[0]] = parts[1]
+        return checksums
+    if engine == "mongo":
+        script = (
+            "const o={};db.adminCommand({listDatabases:1}).databases.map(d=>d.name)"
+            ".filter(n=>!['admin','local','config'].includes(n)).forEach(n=>{const d=db.getSiblingDB(n);"
+            "d.getCollectionNames().forEach(c=>{const rows=d.getCollection(c).find().toArray()"
+            ".map(r=>JSON.stringify(r)).sort();o[n+'.'+c]=rows.join('|').length+':'+"
+            "rows.reduce((a,s)=>{for(let i=0;i<s.length;i++)a=((a<<5)-a+s.charCodeAt(i))|0;return a},0)})});"
+            "print(JSON.stringify(o))"
+        )
+        out = _text(_sh(cid, f'{MONGO_AUTH}; mongosh --quiet $a --eval "{script}"'))
         return json.loads(out.splitlines()[-1] if out else "{}")
     raise ValueError(f"Unsupported engine {engine}")
 
@@ -307,6 +353,7 @@ def backup_service(project, manifest, service, engine=None, reason="manual", con
     directory.mkdir(parents=True, mode=0o700)
     started = time.time()
     counts = row_counts(engine, cid)
+    checksums = table_checksums(engine, cid)
     path = directory / f"{service}.{engine}.dump"
     try:
         dump(engine, cid, path)
@@ -326,6 +373,7 @@ def backup_service(project, manifest, service, engine=None, reason="manual", con
         "sha256": _sha256(path),
         "size_bytes": path.stat().st_size,
         "row_counts": counts,
+        "table_checksums": checksums,
         "reason": reason,
     }
     _write_json(directory / "meta.json", meta)
@@ -462,6 +510,15 @@ def compare_counts(expected, actual):
     return checks
 
 
+def compare_checksums(expected, actual):
+    checks = []
+    for name in sorted(set(expected) | set(actual)):
+        e, a = expected.get(name), actual.get(name)
+        checks.append({"name": f"checksum:{name}", "passed": e == a,
+                       "detail": f"expected {e}, restored {a}"})
+    return checks
+
+
 def restore_isolated(meta, *, keep=False):
     """Restore a backup into a throwaway container with no network. Returns (checks, seconds)."""
     engine = meta["engine"]
@@ -487,6 +544,9 @@ def restore_isolated(meta, *, keep=False):
         actual = row_counts(engine, name)
         expected = meta.get("row_counts") or {}
         checks += compare_counts(expected, actual)
+        if meta.get("table_checksums"):
+            actual_ck = table_checksums(engine, name)
+            checks += compare_checksums(meta["table_checksums"], actual_ck)
         if not expected and not actual:
             checks.append({"name": "rows:none", "passed": True, "detail": "database has no user tables"})
     finally:
@@ -570,6 +630,9 @@ def restore_live(project, manifest, backup_id):
     load(meta["engine"], cid, meta["file"], clean=True)
     actual = row_counts(meta["engine"], cid)
     checks = compare_counts(meta.get("row_counts") or {}, actual)
+    if meta.get("table_checksums"):
+        actual_ck = table_checksums(meta["engine"], cid)
+        checks += compare_checksums(meta["table_checksums"], actual_ck)
     return {"restored": meta["id"], "safety_backup": safety["id"], "checks": checks,
             "passed": all(c["passed"] for c in checks)}
 
