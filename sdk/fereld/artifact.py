@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import hashlib
+import http.client
 import json
 import urllib.request
 import urllib.error
@@ -18,8 +19,12 @@ class Artifact:
         self.version = version
         self._manifest: Dict[str, Dict[str, Any]] = {}
 
-    def upload_file(self, local_path: str, remote_filename: Optional[str] = None) -> Dict[str, Any]:
-        """Uploads a single model file or weight checkpoint with SHA-256 deduplication."""
+    def upload_file(self, local_path: str, remote_filename: Optional[str] = None, publish: bool = True) -> Dict[str, Any]:
+        """Uploads a single model file or weight checkpoint with SHA-256 deduplication.
+
+        Published versions are immutable. Pass ``publish=False`` to stage several files and
+        call :meth:`publish` once all of them are uploaded.
+        """
         if not os.path.exists(local_path):
             raise FileNotFoundError(f"Local file '{local_path}' not found")
 
@@ -71,8 +76,8 @@ class Artifact:
             "size_bytes": size_bytes
         }
 
-        # Update registry manifest
-        self._sync_manifest()
+        if publish:
+            self.publish()
         return self._manifest[remote_name]
 
     def upload_dir(self, dir_path: str) -> Dict[str, Any]:
@@ -84,9 +89,22 @@ class Artifact:
             for file in files:
                 full_path = os.path.join(root, file)
                 rel_path = os.path.relpath(full_path, dir_path)
-                self.upload_file(full_path, remote_filename=rel_path)
+                self.upload_file(full_path, remote_filename=rel_path, publish=False)
 
+        self.publish()
         return self.manifest()
+
+    def publish(self) -> None:
+        """Registers the staged files as this immutable version (409 if it exists with other content)."""
+        try:
+            self._sync_manifest()
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                raise RuntimeError(
+                    f"Artifact '{self.name}' version '{self.version}' is already published with different files; "
+                    "publish a new version instead"
+                ) from e
+            raise
 
     def _sync_manifest(self):
         total_bytes = sum(item["size_bytes"] for item in self._manifest.values())
@@ -142,15 +160,27 @@ class Artifact:
                 blob_url,
                 headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
             )
-            with urllib.request.urlopen(req, timeout=30) as res:
-                content = res.read()
+            try:
+                with urllib.request.urlopen(req, timeout=30) as res:
+                    content = res.read()
+            except http.client.IncompleteRead as e:
+                # The server cuts the stream when the stored blob fails its SHA-256 check.
+                raise ValueError(f"Download of '{filename}' was cut off before completion (blob failed verification or the connection dropped)") from e
 
             actual_sha = hashlib.sha256(content).hexdigest()
             if actual_sha != sha256:
                 raise ValueError(f"Checksum mismatch for '{filename}'! Expected {sha256}, got {actual_sha}")
 
-            with open(out_file, "wb") as f:
-                f.write(content)
+            # Write under a temporary name and rename, so readers never see a partial file.
+            tmp_file = out_file.with_name(f".{out_file.name}.{os.getpid()}.fereld-partial")
+            try:
+                with open(tmp_file, "wb") as f:
+                    f.write(content)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_file, out_file)
+            finally:
+                tmp_file.unlink(missing_ok=True)
             print(f"[Downloaded] {filename} -> {out_file}")
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:

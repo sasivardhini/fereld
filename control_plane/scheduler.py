@@ -213,6 +213,9 @@ class CronScheduler:
                     if ws:
                         try:
                             await ws.send_json(msg["payload"])
+                            if (msg["payload"] or {}).get("type") == "CANCEL_TASK":
+                                # Cancelled on another replica: free this replica's slot for the task too.
+                                await state.note_remote_cancel(msg["payload"].get("task_id"), msg["worker_id"])
                             HACoordinator.ack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
                         except Exception:
                             HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
@@ -262,6 +265,12 @@ class CronScheduler:
 
                 for dt in DurableScheduler.enforce_task_deadlines(now=now):
                     tid = dt["task_id"]
+                    prev_worker = dt.get("previous_worker_id")
+                    if dt.get("previous_status") == "RUNNING" and prev_worker:
+                        # Stop the container (and every process in it) and give the slot back.
+                        if prev_worker in state.workers:
+                            state.workers[prev_worker].active_tasks = max(0, state.workers[prev_worker].active_tasks - 1)
+                        await state.send_to_worker(prev_worker, {"type": "CANCEL_TASK", "task_id": tid})
                     if tid in state.tasks:
                         state.tasks[tid].status = "FAILED"
                         state.tasks[tid].error = dt.get("error")

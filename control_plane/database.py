@@ -12,12 +12,14 @@ from . import config
 from .db_backend import db_transaction, get_db, is_postgres
 from .migrations import run_migrations
 from .security import (
+    SecretDecryptionError,
     decrypt_secret_payload,
     decrypt_task_env,
     decrypt_task_secrets,
     encrypt_secret_payload,
     encrypt_task_env,
     encrypt_task_secrets,
+    needs_reencryption,
 )
 
 log = logging.getLogger("fereld.database")
@@ -73,6 +75,52 @@ def sync_request_owner_alive(task: dict, now: Optional[float] = None) -> bool:
 
 def _api_key_digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+# Columns holding values encrypted with the master key: (table, primary key columns, column).
+_ENCRYPTED_COLUMNS = (
+    ("secrets", ("org_id", "secret_name"), "env_vars_json"),
+    ("environments", ("env_id",), "variables_enc"),
+    ("managed_services", ("service_id",), "connection_uri_enc"),
+)
+
+
+def _upgrade_stored_credentials(cursor) -> dict:
+    """Hashes legacy plaintext API keys and (re-)encrypts stored secrets with the current master key.
+
+    Values readable only with a key listed in FERELD_MASTER_KEY_PREVIOUS are re-encrypted, so a retired
+    key can be dropped once every replica has restarted. Values no configured key can read are left
+    untouched (never overwritten) and reported.
+    """
+    cursor.execute("SELECT key_id, token FROM api_keys WHERE token NOT LIKE ?", ("sha256:%",))
+    legacy = [(r["key_id"], r["token"]) for r in cursor.fetchall()]
+    for key_id, token in legacy:
+        cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = ?", (_api_key_digest(token), key_id))
+    reencrypted = unreadable = 0
+    for table, pks, col in _ENCRYPTED_COLUMNS:
+        cursor.execute(f"SELECT {', '.join(pks)}, {col} FROM {table}")
+        for r in cursor.fetchall():
+            raw = r[col]
+            if not needs_reencryption(raw):
+                continue
+            try:
+                data = decrypt_secret_payload(raw)
+            except (SecretDecryptionError, ValueError):
+                unreadable += 1
+                continue
+            where = " AND ".join(f"{pk} = ?" for pk in pks)
+            cursor.execute(
+                f"UPDATE {table} SET {col} = ? WHERE {where}",
+                (encrypt_secret_payload(data), *(r[pk] for pk in pks)),
+            )
+            reencrypted += 1
+    if unreadable:
+        log.error(
+            "%d stored secret value(s) cannot be decrypted with FERELD_MASTER_KEY or FERELD_MASTER_KEY_PREVIOUS; "
+            "they were left unchanged and reads of them will fail until the original key is configured",
+            unreadable,
+        )
+    return {"hashed_api_keys": len(legacy), "reencrypted": reencrypted, "unreadable": unreadable}
+
 
 def _begin_serialized_write(conn, key: int):
     """Serialize read/modify/write transactions across database connections."""
@@ -132,6 +180,7 @@ def init_db():
             """,
             ("default-org", 50.0, 0.0, 0, now, now, 5000, 0),
         )
+        _upgrade_stored_credentials(cursor)
 
 
 # Database helper functions
@@ -475,12 +524,19 @@ class Database:
             rec_count = int(t.get("worker_recovery_count") or 0)
             max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
             if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
+                # attempt_count is incremented by the next claim, not here.
                 cursor.execute(
                     "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-                    "started_at = NULL, worker_recovery_count = ?, attempt_count = ?, "
+                    "started_at = NULL, worker_recovery_count = ?, "
                     "error = NULL WHERE task_id = ?",
-                    (rec_count + 1, int(t.get("attempt_count") or 1) + 1, t["task_id"]),
+                    (rec_count + 1, t["task_id"]),
                 )
+                if t.get("attempt_id"):
+                    cursor.execute(
+                        "UPDATE task_attempts SET status = 'LEASE_EXPIRED', completed_at = ?, "
+                        "error = 'Control plane restarted while this attempt ran' WHERE attempt_id = ? AND status = 'RUNNING'",
+                        (now, t["attempt_id"]),
+                    )
                 requeued += 1
             else:
                 cursor.execute(
@@ -903,14 +959,16 @@ class Database:
         rows = cursor.fetchall()
         res = []
         for r in rows:
-            env_vars = json.loads(r["env_vars_json"])
-            res.append({
-                "org_id": r["org_id"],
-                "secret_name": r["secret_name"],
-                "keys": list(env_vars.keys()),
-                "created_at": r["created_at"],
-                "updated_at": r["updated_at"]
-            })
+            item = {"org_id": r["org_id"], "secret_name": r["secret_name"]}
+            try:
+                item["keys"] = list(decrypt_secret_payload(r["env_vars_json"]).keys())
+            except SecretDecryptionError:
+                # Listed, but flagged: the configured master key cannot read this value.
+                item["keys"] = None
+                item["error"] = "undecryptable with the configured master key"
+            item["created_at"] = r["created_at"]
+            item["updated_at"] = r["updated_at"]
+            res.append(item)
         conn.close()
         return res
 
@@ -1212,6 +1270,9 @@ class Database:
         cursor.execute("SELECT id FROM workflow_steps WHERE workflow_id = ? AND step_name = ?", (workflow_id, step_name))
         existing = cursor.fetchone()
         now = time.time()
+        # A run marked INTERRUPTED by a control-plane restart whose orchestrator is still alive
+        # and reporting steps has resumed: put it back to RUNNING so it can finish normally.
+        cursor.execute("UPDATE workflows SET status = 'RUNNING' WHERE workflow_id = ? AND status = 'INTERRUPTED'", (workflow_id,))
         if existing:
             cursor.execute("""
             UPDATE workflow_steps
@@ -1295,18 +1356,29 @@ class Database:
     # ---------------- Artifact Registry Methods ----------------
     @staticmethod
     def save_artifact(name: str, version: str, manifest: dict, total_bytes: int, org_id: str = "default-org"):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO artifacts (org_id, name, version, manifest, total_bytes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (org_id, name, version) DO UPDATE SET
-            manifest = EXCLUDED.manifest,
-            total_bytes = EXCLUDED.total_bytes,
-            created_at = EXCLUDED.created_at
-        """, (org_id or "default-org", name, version, json.dumps(manifest), total_bytes, time.time()))
-        conn.commit()
-        conn.close()
+        """Publishes an immutable artifact version.
+
+        Returns "created" for the first writer, "unchanged" when the same manifest is registered
+        again, and "conflict" when the version already exists with a different manifest.
+        """
+        org_id = org_id or "default-org"
+        with db_transaction(immediate=True) as (_, cursor):
+            cursor.execute("""
+            INSERT INTO artifacts (org_id, name, version, manifest, total_bytes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (org_id, name, version) DO NOTHING
+            """, (org_id, name, version, json.dumps(manifest), total_bytes, time.time()))
+            if cursor.rowcount == 1:
+                return "created"
+            cursor.execute(
+                "SELECT manifest, total_bytes FROM artifacts WHERE org_id = ? AND name = ? AND version = ?",
+                (org_id, name, version),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return "conflict"
+        stored = json.loads(row["manifest"]) if row["manifest"] else {}
+        return "unchanged" if stored == manifest and row["total_bytes"] == total_bytes else "conflict"
 
     @staticmethod
     def get_artifact(name: str, version: Optional[str] = None, org_id: Optional[str] = None):
@@ -1488,6 +1560,19 @@ class Database:
         )
 
     @staticmethod
+    def _lock_wallet(cursor, org_id: str) -> int:
+        """Returns the wallet balance, holding the wallet row lock until the transaction ends.
+
+        On PostgreSQL this serializes every adjustment of one wallet across control-plane processes,
+        so an idempotency-key check sees adjustments committed by a concurrent request. SQLite already
+        serializes writers with BEGIN IMMEDIATE.
+        """
+        suffix = " FOR UPDATE" if is_postgres() else ""
+        cursor.execute(f"SELECT balance_cents FROM billing_wallets WHERE org_id = ?{suffix}", (org_id,))
+        row = cursor.fetchone()
+        return int(row["balance_cents"] or 0) if row else 0
+
+    @staticmethod
     def get_wallet(org_id: str = "default-org") -> dict:
         with db_transaction(immediate=True) as (conn, cursor):
             init_cents = 5000 if org_id == "default-org" else 0
@@ -1508,6 +1593,7 @@ class Database:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            Database._lock_wallet(cursor, org_id)
             if idempotency_key:
                 cursor.execute(
                     "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
@@ -1553,8 +1639,7 @@ class Database:
         with db_transaction(immediate=True) as (conn, cursor):
             init_cents = 5000 if org_id == "default-org" else 0
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=init_cents)
-            if is_postgres():
-                cursor.execute("SELECT balance_cents FROM billing_wallets WHERE org_id = ? FOR UPDATE", (org_id,))
+            Database._lock_wallet(cursor, org_id)
             if task_id is not None:
                 cursor.execute(
                     "SELECT amount_cents, amount_usd FROM billing_transactions WHERE org_id = ? AND task_id = ? AND type = 'TASK_DEDUCTION'",
@@ -1611,6 +1696,7 @@ class Database:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cursor):
             Database._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
+            balance_cents = Database._lock_wallet(cursor, org_id)
             if idempotency_key:
                 cursor.execute(
                     "SELECT transaction_id FROM billing_transactions WHERE org_id = ? AND idempotency_key = ?",
@@ -1633,15 +1719,19 @@ class Database:
                     (cents, cents, now, org_id),
                 )
             else:
+                # The balance never goes below zero, so the ledger records the amount actually debited.
+                if cents > balance_cents:
+                    description = f"{description} (requested {cents} cents, debited {balance_cents})"
+                cents = min(cents, balance_cents)
                 cursor.execute(
                     """
                     UPDATE billing_wallets
-                    SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                        balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                    SET balance_cents = balance_cents - ?,
+                        balance_usd = (balance_cents - ?) / 100.0,
                         updated_at = ?
                     WHERE org_id = ?
                     """,
-                    (cents, cents, cents, cents, now, org_id),
+                    (cents, cents, now, org_id),
                 )
 
             tx_id = f"tx_{uuid.uuid4().hex[:12]}"
@@ -2229,24 +2319,30 @@ class Database:
                         (already_refunded + delta_cents, resolved_binding_id, already_refunded),
                     )
                     if cur.rowcount == 1:
+                        # The wallet never goes below zero, so the ledger records the amount actually debited.
+                        Database._ensure_org_and_wallet(cur, org_id, initial_cents=0)
+                        debit_cents = min(delta_cents, Database._lock_wallet(cur, org_id))
                         cur.execute(
                             """
                             UPDATE billing_wallets
-                            SET balance_cents = CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END,
-                                balance_usd = (CASE WHEN balance_cents >= ? THEN balance_cents - ? ELSE 0 END) / 100.0,
+                            SET balance_cents = balance_cents - ?,
+                                balance_usd = (balance_cents - ?) / 100.0,
                                 updated_at = ?
                             WHERE org_id = ?
                             """,
-                            (delta_cents, delta_cents, delta_cents, delta_cents, now, org_id),
+                            (debit_cents, debit_cents, now, org_id),
                         )
                         kind = "REFUND" if event_type == "charge.refunded" else "CHARGEBACK"
+                        desc = f"Stripe {event_type} {event_id}"
+                        if debit_cents != delta_cents:
+                            desc += f" (refunded {delta_cents} cents, debited {debit_cents})"
                         cur.execute(
                             """
                             INSERT INTO billing_transactions
                                 (transaction_id, org_id, amount_usd, amount_cents, type, description, idempotency_key, created_at)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(delta_cents / 100.0), -delta_cents, kind, f"Stripe {event_type} {event_id}", idem_key, now),
+                            (f"tx_{uuid.uuid4().hex[:12]}", org_id, -(debit_cents / 100.0), -debit_cents, kind, desc, idem_key, now),
                         )
                 cur.execute("SELECT * FROM billing_wallets WHERE org_id = ?", (org_id,))
                 return {"status": "RECONCILED_REFUND", "delta_cents": delta_cents, "org_id": org_id, "wallet": dict(cur.fetchone())}

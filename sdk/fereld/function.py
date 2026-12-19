@@ -70,7 +70,6 @@ class FunctionCall:
         Handles WebSocket drops across worker failover or control plane restarts by falling
         back to status polling until completion or timeout.
         """
-        import websockets
         if timeout is None:
             timeout = float(os.environ.get("FERELD_TASK_TIMEOUT", "300"))
         ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream"
@@ -275,6 +274,11 @@ class _BatchQueue:
             for item in batch:
                 item["error"] = e
                 item["event"].set()
+
+
+class ControlPlaneUnavailable(RuntimeError):
+    """The control plane could not accept the call (unreachable, or no worker connected yet).
+    Nothing was submitted, so the call can be retried without running anything twice."""
 
 
 class RemoteFunction:
@@ -525,7 +529,7 @@ class RemoteFunction:
                         "Run `fereld login` or set FERELD_API_KEY."
                     )
                 if e.code == 503:
-                    raise RuntimeError(
+                    raise ControlPlaneUnavailable(
                         f"[Fereld] No matching worker capacity available (503): {err_msg}\n"
                         "Check connected nodes with `fereld status` or join a worker with `fereld worker join`."
                     )
@@ -535,7 +539,7 @@ class RemoteFunction:
                 if attempt < 2:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-        raise RuntimeError(
+        raise ControlPlaneUnavailable(
             f"[Fereld] Could not connect to Control Plane at {config.control_plane_url} ({last_conn_err}).\n"
             "Make sure the Fereld control plane is running and reachable."
         )
@@ -546,7 +550,6 @@ class RemoteFunction:
 
     async def _execute_remote_gen_async(self, q: queue.Queue, *args, **kwargs):
         task_id = self._submit_task(*args, **kwargs)
-        import websockets
         ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream"
 
         async with connect_authenticated(ws_url, config.api_key) as ws:

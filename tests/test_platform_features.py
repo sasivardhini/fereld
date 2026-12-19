@@ -19,6 +19,7 @@ async def _asgi_stream_request(app, method: str, path: str, headers=None, body: 
     raw_headers = [(b"host", b"localhost")]
     for k, v in (headers or {}).items():
         raw_headers.append((k.lower().encode("latin1"), v.encode("latin1")))
+    path, _, query = path.partition("?")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -27,7 +28,7 @@ async def _asgi_stream_request(app, method: str, path: str, headers=None, body: 
         "scheme": "http",
         "path": path,
         "raw_path": path.encode("latin1"),
-        "query_string": b"",
+        "query_string": query.encode("latin1"),
         "headers": raw_headers,
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 8080),
@@ -406,6 +407,147 @@ class TestPlatformFeatures(unittest.TestCase):
         self.assertEqual(status, 401)
         status, _ = asyncio.run(_asgi_request(app, "GET", "/v1/artifacts/blobs/not-a-valid-sha/check", headers=headers))
         self.assertEqual(status, 400)
+
+    def _storage_env(self):
+        import control_plane.config as cp_config
+        import control_plane.volume_access as volume_access
+        import control_plane.routes.artifacts as artifacts_route
+
+        vol_root = Path(self._tmp_dir) / "volumes"
+        blob_root = Path(self._tmp_dir) / "blobs"
+        vol_root.mkdir()
+        blob_root.mkdir()
+        self.addCleanup(patch.object(volume_access, "VOLUMES_DIR", vol_root).stop)
+        patch.object(volume_access, "VOLUMES_DIR", vol_root).start()
+        self.addCleanup(patch.object(artifacts_route, "BLOBS_DIR", str(blob_root)).stop)
+        patch.object(artifacts_route, "BLOBS_DIR", str(blob_root)).start()
+        headers = {"Authorization": f"Bearer {cp_config.ADMIN_API_KEY}"}
+        return vol_root, blob_root, headers
+
+    def test_volume_upload_interrupted_mid_replacement_keeps_old_file(self):
+        from control_plane.main import app
+
+        vol_root, _, headers = self._storage_env()
+        status, _ = asyncio.run(_asgi_request(app, "POST", "/v1/volumes/qsto-v/upload?path=w.bin", headers=headers, body=b"A" * 4096))
+        self.assertEqual(status, 200)
+
+        async def interrupted_upload():
+            messages = [
+                {"type": "http.request", "body": b"B" * 1024, "more_body": True},
+                {"type": "http.request", "body": b"B" * 1024, "more_body": True},
+                {"type": "http.disconnect"},
+            ]
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                "path": "/v1/volumes/qsto-v/upload", "raw_path": b"/v1/volumes/qsto-v/upload", "query_string": b"path=w.bin",
+                "headers": [(b"host", b"localhost"), (b"authorization", headers["Authorization"].encode())],
+                "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8080),
+            }
+            sent = []
+
+            async def receive():
+                return messages.pop(0) if messages else {"type": "http.disconnect"}
+
+            async def send(msg):
+                sent.append(msg)
+
+            await app(scope, receive, send)
+            return next(m for m in sent if m["type"] == "http.response.start")["status"]
+
+        self.assertEqual(asyncio.run(interrupted_upload()), 400)  # client disconnect, not a server fault
+        self.assertEqual((vol_root / "qsto-v" / "w.bin").read_bytes(), b"A" * 4096)
+        self.assertEqual(os.listdir(vol_root / "qsto-v"), ["w.bin"])
+
+        # A killed writer's temporary is never listed and never replaces the file.
+        (vol_root / "qsto-v" / ".w.bin.dead.fereld-partial").write_bytes(b"B" * 10)
+        status, raw = asyncio.run(_asgi_request(app, "GET", "/v1/volumes/qsto-v/ls", headers=headers))
+        self.assertEqual([f["name"] for f in json.loads(raw)["files"]], ["w.bin"])
+        status, raw = asyncio.run(_asgi_stream_request(app, "GET", "/v1/volumes/qsto-v/download?path=w.bin", headers=headers))
+        self.assertEqual((status, raw), (200, b"A" * 4096))
+
+    def test_volume_download_streams_one_version_during_replacement(self):
+        from control_plane.main import app
+        from control_plane.routes.volumes import download_volume_file
+
+        vol_root, _, headers = self._storage_env()
+        old, new = b"A" * (3 * 1024 * 1024), b"B" * 1000
+        asyncio.run(_asgi_request(app, "POST", "/v1/volumes/qsto-v/upload?path=w.bin", headers=headers, body=old))
+
+        async def download_while_replaced():
+            response = await download_volume_file("qsto-v", path="w.bin", auth={"org_id": "default-org", "is_root_admin": True})
+            status, _ = await _asgi_request(app, "POST", "/v1/volumes/qsto-v/upload?path=w.bin", headers=headers, body=new)
+            self.assertEqual(status, 200)
+            body = b"".join([chunk async for chunk in response.body_iterator])
+            return response.headers["content-length"], body
+
+        length, body = asyncio.run(download_while_replaced())
+        self.assertEqual((length, body), (str(len(old)), old))
+        self.assertEqual((vol_root / "qsto-v" / "w.bin").read_bytes(), new)
+
+    def test_artifact_versions_are_immutable_under_concurrent_writers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from control_plane.database import Database
+        from control_plane.main import app
+        import hashlib
+
+        _, _, headers = self._storage_env()
+        manifests = []
+        for i in range(2):
+            data = f"weights-{i}".encode()
+            sha = hashlib.sha256(data).hexdigest()
+            status, _ = asyncio.run(_asgi_request(app, "POST", f"/v1/artifacts/blobs/{sha}", headers=headers, body=data))
+            self.assertEqual(status, 200)
+            manifests.append({"w.bin": {"sha256": sha, "size_bytes": len(data)}})
+
+        def register(manifest):
+            body = json.dumps({"name": "qsto-model", "version": "v1", "manifest": manifest, "total_bytes": 9}).encode()
+            return asyncio.run(_asgi_request(
+                app, "POST", "/v1/artifacts/register", headers={**headers, "Content-Type": "application/json"}, body=body))
+
+        self.assertEqual(register(manifests[0])[0], 200)
+        status, raw = register(manifests[0])
+        self.assertEqual((status, json.loads(raw)["status"]), (200, "UNCHANGED"))
+        self.assertEqual(register(manifests[1])[0], 409)
+        status, raw = asyncio.run(_asgi_request(app, "GET", "/v1/artifacts/qsto-model/v1", headers=headers))
+        self.assertEqual(json.loads(raw)["manifest"], manifests[0])
+
+        with ThreadPoolExecutor(8) as pool:
+            outcomes = list(pool.map(
+                lambda i: Database.save_artifact("qsto-race", "v1", {"writer": i}, i, org_id="default-org"), range(8)))
+        self.assertEqual(outcomes.count("created"), 1)
+        self.assertEqual(outcomes.count("conflict"), 7)
+        winner = outcomes.index("created")
+        self.assertEqual(Database.get_artifact("qsto-race", "v1", org_id="default-org")["manifest"], {"writer": winner})
+
+    def test_artifact_blob_download_never_completes_with_corrupt_bytes(self):
+        from control_plane.main import app
+        import hashlib
+
+        _, blob_root, headers = self._storage_env()
+        data = os.urandom(3 * 1024 * 1024 + 17)
+        sha = hashlib.sha256(data).hexdigest()
+        status, _ = asyncio.run(_asgi_request(app, "POST", f"/v1/artifacts/blobs/{sha}", headers=headers, body=data))
+        self.assertEqual(status, 200)
+        status, raw = asyncio.run(_asgi_stream_request(app, "GET", f"/v1/artifacts/blobs/{sha}", headers=headers))
+        self.assertEqual((status, raw), (200, data))
+
+        corrupt = bytearray(data)
+        corrupt[-5] ^= 0xFF
+        (blob_root / sha).write_bytes(bytes(corrupt))
+        with self.assertRaises(RuntimeError):
+            asyncio.run(_asgi_stream_request(app, "GET", f"/v1/artifacts/blobs/{sha}", headers=headers))
+
+        (blob_root / sha).write_bytes(data[:-1])
+        status, _ = asyncio.run(_asgi_stream_request(app, "GET", f"/v1/artifacts/blobs/{sha}", headers=headers))
+        self.assertEqual(status, 500)
+        status, raw = asyncio.run(_asgi_request(app, "GET", f"/v1/artifacts/blobs/{sha}/check", headers=headers))
+        self.assertFalse(json.loads(raw)["exists"])
+
+        # Re-uploading the correct bytes repairs the stored copy instead of deduplicating against it.
+        status, raw = asyncio.run(_asgi_request(app, "POST", f"/v1/artifacts/blobs/{sha}", headers=headers, body=data))
+        self.assertEqual((status, json.loads(raw)["status"]), (200, "UPLOADED"))
+        status, raw = asyncio.run(_asgi_stream_request(app, "GET", f"/v1/artifacts/blobs/{sha}", headers=headers))
+        self.assertEqual((status, raw), (200, data))
 
     def test_k8s_operator_yaml_and_dashboard_live_ws(self):
         from deploy.k8s.operator import FereldK8sOperator

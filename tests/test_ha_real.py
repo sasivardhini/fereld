@@ -103,6 +103,34 @@ class _LeadershipMixin:
         self.assertTrue(a3["is_leader"])
         self.assertGreater(a3["fencing_token"], b2["fencing_token"])
 
+    def test_replacement_process_with_same_node_id_fences_out_paused_original(self):
+        # Process 1 of node-x leads; it is paused (SIGSTOP / frozen VM) past its lease.
+        p1 = self._acquire("node-x", now=2000.0)
+        self.assertTrue(p1["is_leader"])
+        p1_tokens = dict(HACoordinator._held_tokens)
+
+        # A replacement process starts with the same FERELD_NODE_ID (no tokens of its own).
+        HACoordinator._held_tokens.clear()
+        self.assertFalse(self._acquire("node-x", now=2005.0)["is_leader"], "a new process must not adopt a live lease")
+        p2 = self._acquire("node-x", now=2016.0)
+        self.assertTrue(p2["is_leader"])
+        self.assertGreater(p2["fencing_token"], p1["fencing_token"])
+        p2_tokens = dict(HACoordinator._held_tokens)
+
+        # Process 1 resumes: it can neither renew nor pass the fencing check.
+        HACoordinator._held_tokens.clear()
+        HACoordinator._held_tokens.update(p1_tokens)
+        stale = self._acquire("node-x", now=2017.0)
+        self.assertFalse(stale["is_leader"])
+        self.assertFalse(HACoordinator.still_leader(p1["fencing_token"], LEASE, holder_id="node-x", now=2017.0))
+
+        # Process 2 keeps renewing under its own token.
+        HACoordinator._held_tokens.clear()
+        HACoordinator._held_tokens.update(p2_tokens)
+        renew = self._acquire("node-x", now=2018.0)
+        self.assertTrue(renew["is_leader"])
+        self.assertEqual(renew["fencing_token"], p2["fencing_token"])
+
     def test_transfer_steps_down_leader_and_only_target_acquires(self):
         a = self._acquire("node-a", now=2000.0)
         self.assertTrue(a["is_leader"])
@@ -249,6 +277,7 @@ class _LeadershipMixin:
 
 class TestSQLiteHAReal(_LeadershipMixin, unittest.TestCase):
     def setUp(self):
+        HACoordinator._held_tokens.clear()
         self._orig_db_url = config.DATABASE_URL
         self._orig_db_path = config.DB_PATH
         self._tmp = tempfile.TemporaryDirectory()
@@ -271,6 +300,7 @@ class TestPostgresHAReal(_LeadershipMixin, unittest.TestCase):
             raise unittest.SkipTest("PostgreSQL test instance not available")
 
     def setUp(self):
+        HACoordinator._held_tokens.clear()
         self._orig_db_url = config.DATABASE_URL
         config.DATABASE_URL = self._pg_dsn
         import psycopg

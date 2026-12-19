@@ -44,6 +44,19 @@ class AtomicWalletTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Database.deduct_wallet("tenant", 3.0, "same-task")
 
+    def test_chargeback_ledger_matches_clamped_balance(self):
+        # Regression: a chargeback larger than the balance clamped the wallet at zero but recorded
+        # the full amount, so the balance no longer equalled the sum of the ledger.
+        Database.topup_wallet("tenant", 1.00)
+        Database.reconcile_refund_or_chargeback("tenant", 0.70, kind="CHARGEBACK", idempotency_key="cb-1")
+        wallet = Database.reconcile_refund_or_chargeback("tenant", 0.70, kind="CHARGEBACK", idempotency_key="cb-2")
+        self.assertEqual(wallet["balance_cents"], 0)
+        txs = Database.list_transactions("tenant")
+        debited = sum(t["amount_cents"] for t in txs if t["type"] == "CHARGEBACK")
+        credited = sum(t["amount_cents"] for t in txs if t["type"] == "TOPUP")
+        self.assertEqual(credited - debited, wallet["balance_cents"])
+        self.assertEqual(sorted(t["amount_cents"] for t in txs if t["type"] == "CHARGEBACK"), [30, 70])
+
     def test_new_tenant_has_no_unearned_credit(self):
         self.assertFalse(Database.deduct_wallet("new-tenant", 1.0, "job"))
         self.assertEqual(Database.get_wallet("new-tenant")["balance_usd"], 0)

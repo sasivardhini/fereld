@@ -120,6 +120,28 @@ class WorkerManagementTests(IsolatedDatabaseTestCase):
             asyncio.run(worker_websocket(ws_revoked_cluster, token="test-cluster-tok"))
             self.assertEqual(ws_revoked_cluster.closed[0][0], 4003)
 
+    def test_revoked_enrollment_invitation_is_rejected(self):
+        invite = WorkerIdentityManager.mint_enrollment_token(org_id="org-w", created_by="root-admin", max_uses=5)
+        self.assertTrue(WorkerIdentityManager.revoke_enrollment_token(invite["token_id"]))
+        self.assertIsNone(WorkerIdentityManager.enroll_worker(enrollment_token=invite["enrollment_token"], worker_id="node-x"))
+        self.assertFalse(WorkerIdentityManager.revoke_enrollment_token("no-such-token"))
+
+    def test_revocation_committed_elsewhere_closes_local_worker_socket(self):
+        """A revocation written by another replica (directly in the shared DB) closes this replica's socket."""
+        from control_plane.routes.workers import close_revoked_workers
+        from control_plane.state import WorkerInfo
+
+        invite = WorkerIdentityManager.mint_enrollment_token(created_by="root-admin")
+        WorkerIdentityManager.enroll_worker(enrollment_token=invite["enrollment_token"], worker_id="node-remote-revoke")
+        ws = _FakeWebSocket([])
+        ok = asyncio.run(state.register_worker(WorkerInfo(worker_id="node-remote-revoke", hostname="h"), ws))
+        self.assertTrue(ok)
+        self.assertEqual(asyncio.run(close_revoked_workers()), [])
+        self.assertTrue(WorkerIdentityManager.revoke_worker("node-remote-revoke"))
+        self.assertEqual(asyncio.run(close_revoked_workers()), ["node-remote-revoke"])
+        self.assertEqual(ws.closed[0][0], 4003)
+        self.assertNotIn("node-remote-revoke", state.worker_sockets)
+
     def test_worker_verification_diagnostics(self):
         diag = collect_diagnostics()
         self.assertIn("os", diag)

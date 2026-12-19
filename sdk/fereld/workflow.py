@@ -1,3 +1,4 @@
+import os
 import time
 import uuid
 import json
@@ -55,6 +56,11 @@ class Workflow:
         self.name = name or f"wf-{uuid.uuid4().hex[:8]}"
         self.retries = retries
 
+    @staticmethod
+    def _recovery_deadline() -> float:
+        # How long a running workflow waits out a control-plane restart before giving up.
+        return time.time() + float(os.getenv("FERELD_WORKFLOW_RECOVERY_SECONDS", "300"))
+
     def _notify_control_plane(self, path: str, method: str = "POST", data: Optional[dict] = None) -> dict:
         url = f"{config.control_plane_url}{path}"
         headers = {
@@ -63,9 +69,43 @@ class Workflow:
             "User-Agent": "Fereld-SDK"
         }
         body = json.dumps(data).encode("utf-8") if data is not None else None
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=5) as res:
-            return json.loads(res.read().decode())
+        deadline = self._recovery_deadline()
+        delay = 0.5
+        while True:
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as res:
+                    return json.loads(res.read().decode())
+            except urllib.error.HTTPError as e:
+                if e.code not in (502, 503, 504) or time.time() >= deadline:
+                    raise
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                if time.time() >= deadline:
+                    raise
+            # These status updates are idempotent, so they are re-sent until the control plane is back.
+            time.sleep(delay)
+            delay = min(delay * 2, 5.0)
+
+    def _run_step(self, node: "StepNode", call_args: tuple, call_kwargs: dict) -> Any:
+        """Runs one step. A control-plane outage before the step was submitted is waited out and
+        does not use up the step's retries; the step's earlier, committed steps are never re-run."""
+        from .function import ControlPlaneUnavailable
+
+        deadline = self._recovery_deadline()
+        delay = 0.5
+        while True:
+            try:
+                if hasattr(node.func, "remote"):
+                    return node.func.remote(*call_args, **call_kwargs)
+                if callable(node.func):
+                    return node.func(*call_args, **call_kwargs)
+                raise ValueError(f"Step function {node.func} is not callable")
+            except ControlPlaneUnavailable as e:
+                if time.time() >= deadline:
+                    raise
+                print(f"    Control plane unavailable while starting '{node.name}' ({str(e).splitlines()[0]}); waiting...")
+                time.sleep(delay)
+                delay = min(delay * 2, 5.0)
 
     def run_dag(self, terminal_nodes: Any) -> Any:
         """Executes the DAG of steps in topological dependency order."""
@@ -136,12 +176,7 @@ class Workflow:
             last_err = None
             for attempt in range(1, current_node.retries + 2):
                 try:
-                    if hasattr(current_node.func, "remote"):
-                        res = current_node.func.remote(*call_args, **call_kwargs)
-                    elif callable(current_node.func):
-                        res = current_node.func(*call_args, **call_kwargs)
-                    else:
-                        raise ValueError(f"Step function {current_node.func} is not callable")
+                    res = self._run_step(current_node, call_args, call_kwargs)
 
                     current_node.result = res
                     current_node.status = "COMPLETED"

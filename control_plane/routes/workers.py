@@ -1,6 +1,9 @@
+import asyncio
 import logging
 import json
+import os
 import time
+from contextlib import suppress
 from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from ..state import state, WorkerInfo
@@ -11,6 +14,47 @@ from ..security import AuditLog, WorkerIdentityManager
 log = logging.getLogger("fereld.workers")
 
 router = APIRouter()
+
+# A revocation committed by another replica is noticed within this many seconds.
+REVOCATION_POLL_SECONDS = float(os.getenv("FERELD_WORKER_REVOCATION_POLL_SECONDS", "2"))
+_revocation_task: Optional[asyncio.Task] = None
+
+
+async def close_revoked_workers() -> list:
+    """Disconnects locally connected workers whose identity was revoked on any replica."""
+    revoked = await asyncio.to_thread(WorkerIdentityManager.revoked_among, list(state.worker_sockets.keys()))
+    for worker_id in revoked:
+        socket = state.worker_sockets.get(worker_id)
+        if socket is None:
+            continue
+        await state.unregister_worker(worker_id, reason="Worker identity revoked")
+        with suppress(RuntimeError, OSError):
+            await socket.close(code=4003, reason="Worker identity revoked")
+    return revoked
+
+
+async def _revocation_loop(interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await close_revoked_workers()
+        except Exception:
+            log.warning("Worker revocation sweep failed", exc_info=True)
+
+
+def start_revocation_sweep(interval: float = REVOCATION_POLL_SECONDS) -> None:
+    global _revocation_task
+    if _revocation_task is None or _revocation_task.done():
+        _revocation_task = asyncio.create_task(_revocation_loop(interval))
+
+
+async def stop_revocation_sweep() -> None:
+    global _revocation_task
+    task, _revocation_task = _revocation_task, None
+    if task and not task.done():
+        task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await task
 
 @router.websocket("/ws/worker")
 async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(None)):
@@ -49,6 +93,12 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             region=handshake.get("region", "local"),
             sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
+        if isinstance(handshake.get("active_task_ids"), list):
+            # Tasks still leased to this worker id that the connecting process does not hold were
+            # lost with a previous process: recover them now instead of renewing their leases.
+            reclaimed = DurableScheduler.release_unreported_worker_tasks(worker_id, handshake["active_task_ids"])
+            await state.apply_lease_reclaim(reclaimed)
+            worker_info.active_tasks = reclaimed["kept"]
         if not await state.register_worker(worker_info, websocket):
             AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
             await websocket.close(code=4003, reason="Worker identity revoked")

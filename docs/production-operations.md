@@ -7,7 +7,7 @@ Use the [deployment profiles](DEPLOYMENT_PROFILES.md) to select a trusted previe
 - `GET /health/live`: process liveness.
 - `GET /health/ready`: verifies the configured database connection and tasks table; returns HTTP 503 if unavailable.
 - `GET /v1/cluster/ha/status`: HA lease and replica status.
-- `POST /v1/cluster/ha/drain`: gracefully release `scheduler_leader` before a rolling upgrade.
+- `POST /v1/cluster/ha/drain`: gracefully release `scheduler_leader` before a rolling upgrade. The drained replica keeps answering `/health/live` but `/health/ready` returns HTTP 503 `draining`, so a load balancer that health-checks `/health/ready` stops routing to it. Draining lasts until the process restarts; there is no undrain call.
 - `GET /v1/ops/diagnostics`: redacted diagnostic bundle.
 - Neither health probe verifies worker capacity, GPU health, or availability of every downstream service.
 
@@ -49,9 +49,22 @@ Before calling the platform production-ready, validate security boundaries, end-
 
 ## API credential storage and upgrade
 
-The database now stores a one-way SHA-256 digest of each API key rather than the replayable key itself. Newly generated keys are high-entropy random values, returned only at creation. Existing keys are migrated during database initialization and keep working without changing client configuration. Key listings no longer display token fragments. Root credentials are authenticated against current configuration, not a stale database record.
+The database now stores a one-way SHA-256 digest of each API key rather than the replayable key itself. Newly generated keys are high-entropy random values, returned only at creation. Existing plaintext keys are hashed at rest when each replica starts (before they are next used) and keep working without changing client configuration. Key listings no longer display token fragments. Root credentials are authenticated against current configuration, not a stale database record.
 
 Before upgrading, take a restricted, encrypted backup and test the migration on a copy. Older releases cannot authenticate hashed tenant keys; do not roll back the application alone without a compatible database restoration. Previous backups, SQLite free pages and WAL files may still contain historical plaintext keys; rotate credentials if exposure is suspected and follow your organization's storage-retention procedures. This migration is not full database encryption or secret-manager integration.
+
+## Secret encryption key rotation
+
+Stored secrets, environment variables and managed-service connection strings are encrypted with a key derived from `FERELD_MASTER_KEY` (if unset, from the admin API key, so rotating the admin key without setting `FERELD_MASTER_KEY` also rotates the secrets key). To rotate:
+
+1. On every replica set `FERELD_MASTER_KEY` to the new key and `FERELD_MASTER_KEY_PREVIOUS` to the old one (comma-separated if several), then restart the replicas one at a time. Values are readable with either key, and each replica re-encrypts stored values with the new key at startup.
+2. After every replica has restarted, remove `FERELD_MASTER_KEY_PREVIOUS` and restart again. Keep the old key with any backup taken before the rotation: restoring such a backup needs it in `FERELD_MASTER_KEY_PREVIOUS`.
+
+If no configured key can read a value, the API returns `500` with `"error": "secret_decryption_failed"` and a message naming `FERELD_MASTER_KEY`, a task that references the secret is refused, `GET /v1/secrets` lists the secret with `"keys": null`, and startup logs how many values are unreadable. Unreadable values are never overwritten, so configuring the right key again restores them.
+
+## Request size limit
+
+`FERELD_MAX_REQUEST_BYTES` (default 32 MiB) caps every HTTP request body, including chunked uploads with no `Content-Length`; larger requests get `413`. Volume uploads are written to a staging file and renamed only when complete, so an aborted or oversized upload leaves the previous file untouched.
 
 ## PostgreSQL persistence (preview)
 
@@ -113,6 +126,12 @@ uvx fereld@1.8.0 status
 uvx fereld@1.8.0 worker verify --region remote
 ```
 
-With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.8.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Cross-replica invalidation remains unqualified.
+With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.8.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. With several control-plane replicas on one database, a worker connected to another replica is disconnected by that replica's revocation sweep within `FERELD_WORKER_REVOCATION_POLL_SECONDS` (default 2 seconds); new connections are rejected on every replica immediately. An unused invitation can be withdrawn with `POST /v1/security/workers/enroll-token/revoke` and the `token_id` returned when it was minted.
 
 Stop local services with `uvx fereld@1.8.0 stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.
+
+## Storage consistency guarantees
+
+- **Volume uploads are atomic.** `POST /v1/volumes/{name}/upload` writes to a hidden `.<file>.<random>.fereld-partial` temporary in the same directory, fsyncs it and renames it over the target. Readers (API downloads and containers that mount the volume) see either the complete old file or the complete new one, even if the client or the control plane is killed mid-upload. A killed control plane can leave a `*.fereld-partial` file behind. These files never appear in `ls`, and stale ones (older than one hour) for the same target are removed on the next successful upload. Downloads stream from one open descriptor, so a concurrent replacement cannot mix two versions in one response.
+- **Artifact versions are immutable.** The first `POST /v1/artifacts/register` for an `(org, name, version)` publishes it. Registering the identical manifest again returns `200` with `status: UNCHANGED`, and any different manifest returns `409 Conflict`. The database enforces this with an insert-if-absent, so concurrent writers race safely and exactly one wins. To change content, publish a new version. Deleting a version (`DELETE /v1/artifacts/{name}/{version}`) frees its name for reuse. The SDK publishes once per `upload_dir`; to stage several `upload_file` calls, pass `publish=False` and call `Artifact.publish()`.
+- **Artifact blobs are checksum-verified on download.** `GET /v1/artifacts/blobs/{sha256}` returns `500` if the stored size differs from the recorded size. While streaming, it hashes the bytes and holds back the final chunk until the SHA-256 matches. On a mismatch the connection is cut, so a corrupted blob never arrives as a complete `200` response. The SDK also verifies every file and writes downloads atomically. Re-uploading the correct bytes repairs a corrupted stored blob.
