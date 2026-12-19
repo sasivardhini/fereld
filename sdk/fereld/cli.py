@@ -1100,6 +1100,15 @@ def main():
     doctor_parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     doctor_parser.add_argument("--host-project", help="Check recovery readiness of a Git-backed Compose project")
     doctor_parser.add_argument("--database", help="PostgreSQL service for the Compose recovery check")
+
+    scan_parser = subparsers.add_parser("scan", help="Scan an existing Docker Compose project for recovery readiness")
+    scan_parser.add_argument("target", nargs="?", default=".", help="Compose file or project directory")
+    scan_parser.add_argument("--json", action="store_true", help="Output scan results as JSON")
+
+    rep_parser = subparsers.add_parser("report", help="Generate a recovery readiness & evidence report")
+    rep_parser.add_argument("target", nargs="?", default=".", help="Compose file or project directory")
+    rep_parser.add_argument("--json", action="store_true", help="Output report as JSON")
+    rep_parser.add_argument("--out", default="", help="Optional output file path")
     plan_parser = subparsers.add_parser("plan", help="Dry-run plan a fereld.yaml manifest")
     plan_parser.add_argument("manifest", help="Path to fereld.yaml")
 
@@ -1459,6 +1468,31 @@ def main():
         elif args.secret_cmd == "delete":
             api_request(f"/v1/secrets/{args.name}", method="DELETE")
             print(f"\033[33mSecret '{args.name}' deleted.\033[0m")
+
+    elif args.command == "scan":
+        from .recovery_scanner import scan_compose_project
+
+        res = scan_compose_project(args.target)
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"Status: {res['status']} ({res['compose_file']})")
+            print(f"Databases: {', '.join(res['databases']) or 'none'}")
+            print(f"AI Services: {', '.join(res['ai_services']) or 'none'}")
+            for w in res["warnings"]:
+                print(f"  [warn] {w}")
+
+    elif args.command == "report":
+        from .recovery_scanner import render_recovery_report, scan_compose_project
+
+        scan_res = scan_compose_project(args.target)
+        out_txt = render_recovery_report(scan_res, fmt="json" if getattr(args, "json", False) else "markdown")
+        if getattr(args, "out", ""):
+            with open(args.out, "w", encoding="utf-8") as fh:
+                fh.write(out_txt + "\n")
+            print(f"Wrote recovery report to {args.out}")
+        else:
+            print(out_txt)
 
     elif args.command == "init":
         from fereld_server.manifest import STACK_TEMPLATES
