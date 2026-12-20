@@ -13,8 +13,11 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import time
 import uuid
+from contextlib import closing
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -558,6 +561,10 @@ class DurableScheduler:
         gpus = worker_gpus or []
 
         with db_transaction(immediate=True) as (conn, cur):
+            cur.execute("SELECT status FROM worker_identities WHERE worker_id = ?", (worker_id,))
+            identity = cur.fetchone()
+            if identity and identity["status"] != "ACTIVE":
+                return None
             if target_task_id:
                 lock_clause = " FOR UPDATE SKIP LOCKED" if conn.is_postgres else ""
                 cur.execute(
@@ -1148,6 +1155,8 @@ class DurableScheduler:
             if org_id:
                 query += " AND org_id = ?"
                 params.append(org_id)
+            if conn.is_postgres:
+                query += " FOR UPDATE"
             cur.execute(query, tuple(params))
             row = cur.fetchone()
             if not row:
@@ -1167,13 +1176,16 @@ class DurableScheduler:
                 """,
                 (now, task_id),
             )
+            if cur.rowcount != 1:
+                return {"cancelled": False, "reason": "concurrent_state_change"}
+            cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (now, task_id))
             if t.get("attempt_id"):
                 cur.execute(
                     "UPDATE task_attempts SET status = 'CANCELED', completed_at = ? WHERE attempt_id = ? AND status = 'RUNNING'",
                     (now, t["attempt_id"]),
                 )
             _append_outbox(cur, task_id, t.get("org_id") or "default-org", "TASK_CANCELED", {"task_id": task_id}, now=now)
-            return {"cancelled": True, "worker_id": t.get("worker_id")}
+            return {"cancelled": True, "worker_id": t.get("worker_id"), "completed_at": now, "was_running": t["status"] == "RUNNING"}
 
     @staticmethod
     def list_dead_letter_tasks(org_id: Optional[str] = None, limit: int = 100) -> List[dict]:
@@ -1219,10 +1231,12 @@ class DurableScheduler:
                     dead_letter_reason = NULL,
                     worker_recovery_count = 0,
                     next_retry_at = NULL
-                WHERE task_id = ?
+                WHERE task_id = ? AND status = 'FAILED' AND dead_lettered = 1
                 """,
                 (task_id,),
             )
+            if cur.rowcount != 1:
+                return False
             cur.execute("DELETE FROM dead_letter_tasks WHERE task_id = ?", (task_id,))
             _append_outbox(cur, task_id, dlq["org_id"], "TASK_REQUEUED_FROM_DLQ", {"task_id": task_id}, now=now)
             return True
@@ -1297,35 +1311,44 @@ class DurableScheduler:
         now = time.time()
         backup_id = f"bkp_{uuid.uuid4().hex[:12]}"
 
-        if is_postgres(db_url):
-            pg_dump = shutil.which("pg_dump")
-            if not pg_dump:
-                raise RuntimeError("pg_dump binary not found on PATH")
-            res = subprocess.run(
-                [pg_dump, "--format=custom", f"--file={dest}", db_url],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"pg_dump failed: {res.stderr.strip()}")
-            backend = "postgres"
-        else:
-            src_conn = sqlite3.connect(str(config.DB_PATH))
-            dst_conn = sqlite3.connect(str(dest))
-            try:
-                src_conn.backup(dst_conn)
-            finally:
-                dst_conn.close()
-                src_conn.close()
-            backend = "sqlite"
+        # Keep the last complete snapshot intact until its replacement is durable.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as directory:
+            staged = Path(directory) / "snapshot"
+            if is_postgres(db_url):
+                pg_dump = shutil.which("pg_dump")
+                if not pg_dump:
+                    raise RuntimeError("pg_dump binary not found on PATH")
+                res = subprocess.run(
+                    [pg_dump, "--format=custom", f"--file={staged}", db_url],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(f"pg_dump failed: {res.stderr.strip()}")
+                backend = "postgres"
+            else:
+                source = Path(config.DB_PATH).resolve()
+                if dest.resolve() == source:
+                    raise ValueError("Backup destination must differ from the running database")
+                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src_conn, \
+                        closing(sqlite3.connect(staged)) as dst_conn:
+                    src_conn.backup(dst_conn)
+                backend = "sqlite"
 
-        size_bytes = dest.stat().st_size if dest.exists() else 0
+            staged.chmod(0o600)
+            with staged.open("rb") as snapshot:
+                size_bytes = os.fstat(snapshot.fileno()).st_size
+                if size_bytes == 0:
+                    raise RuntimeError("Database backup is empty")
+                os.fsync(snapshot.fileno())
+            os.replace(staged, dest)
+
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
                 INSERT INTO backup_history (backup_id, backend, path, size_bytes, verified, created_at)
-                VALUES (?, ?, ?, ?, 1, ?)
+                VALUES (?, ?, ?, ?, 0, ?)
                 """,
                 (backup_id, backend, str(dest), size_bytes, now),
             )
@@ -1337,13 +1360,15 @@ class DurableScheduler:
         src = Path(src_path)
         if not src.exists():
             raise FileNotFoundError(f"Backup file not found: {src}")
-        db_url = target_db_url or get_database_url()
+        if target_db_url is not None and not target_db_url.strip():
+            raise ValueError("Restore target must not be empty")
+        db_url = target_db_url if target_db_url is not None else get_database_url()
         if is_postgres(db_url):
             pg_restore = shutil.which("pg_restore")
             if not pg_restore:
                 raise RuntimeError("pg_restore binary not found on PATH")
             res = subprocess.run(
-                [pg_restore, "--clean", "--if-exists", "--no-owner", f"--dbname={db_url}", str(src)],
+                [pg_restore, "--single-transaction", "--exit-on-error", "--clean", "--if-exists", "--no-owner", f"--dbname={db_url}", str(src)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1368,31 +1393,33 @@ class PersistentWorkflowEngine:
 
     @staticmethod
     def _validate_dag(steps: list[dict]) -> None:
-        ids = {s["step_id"] for s in steps}
-        if len(ids) != len(steps) or not ids:
-            raise ValueError("Workflow steps must have unique non-empty step_id values")
-        deps_map = {s["step_id"]: list(s.get("depends_on") or []) for s in steps}
-        for sid, deps in deps_map.items():
-            for d in deps:
-                if d not in ids:
-                    raise ValueError(f"Step '{sid}' depends on unknown step '{d}'")
-        # Cycle check via DFS
-        visiting: set[str] = set()
-        visited: set[str] = set()
-
-        def _visit(node: str) -> None:
-            if node in visited:
-                return
-            if node in visiting:
-                raise ValueError(f"Cycle detected in workflow DAG at step '{node}'")
-            visiting.add(node)
-            for dep in deps_map[node]:
-                _visit(dep)
-            visiting.remove(node)
-            visited.add(node)
-
-        for sid in ids:
-            _visit(sid)
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("A workflow requires a non-empty list of steps")
+        graph = {}
+        for step in steps:
+            if not isinstance(step, dict):
+                raise ValueError("Each workflow step must be an object")
+            sid = step.get("step_id")
+            if not isinstance(sid, str) or not sid.strip() or sid in graph:
+                raise ValueError("Workflow steps must have unique non-empty step_id values")
+            action = step.get("action")
+            if not isinstance(action, str) or not action.strip():
+                raise ValueError(f"Step '{sid}' requires an action")
+            deps = step.get("depends_on", [])
+            if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+                raise ValueError(f"Step '{sid}' requires a list of dependency IDs")
+            retries = step.get("max_retries", 2)
+            if type(retries) is not int or not 0 <= retries <= 2147483647:
+                raise ValueError(f"Step '{sid}' requires a non-negative integer retry limit")
+            graph[sid] = deps
+        for sid, deps in graph.items():
+            for dep in deps:
+                if dep not in graph:
+                    raise ValueError(f"Step '{sid}' depends on unknown step '{dep}'")
+        try:
+            TopologicalSorter(graph).prepare()
+        except CycleError as exc:
+            raise ValueError("Cycle detected in workflow DAG") from exc
 
     @classmethod
     def create_run(cls, org_id: str, workflow_name: str, steps: list[dict], payload: Optional[dict] = None) -> dict:

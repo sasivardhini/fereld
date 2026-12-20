@@ -351,30 +351,29 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
         raise HTTPException(status_code=404, detail="Task not found")
     enforce_org_ownership(task.org_id, auth, "Task")
 
-    if task.status in ("COMPLETED", "FAILED", "CANCELED"):
-        return {"status": "already_finished", "task_id": task.task_id, "current_status": task.status}
-
     async with state.lock:
-        if task.status == "QUEUED":
-            if task.task_id in state.pending_queue:
-                state.pending_queue.remove(task.task_id)
-            task.status = "CANCELED"
-            task.completed_at = time.time()
-            task.error = "Canceled by user"
-            Database.save_task(task.dict())
-        elif task.status == "RUNNING":
-            task.status = "CANCELED"
-            task.completed_at = time.time()
-            task.error = "Canceled by user"
-            if task.worker_id and task.worker_id in state.workers:
-                state.workers[task.worker_id].active_tasks = max(0, state.workers[task.worker_id].active_tasks - 1)
-                ws = state.worker_sockets.get(task.worker_id)
-                if ws:
-                    try:
-                        await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
-                    except Exception:
-                        log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], task.worker_id, exc_info=True)
-            Database.save_task(task.dict())
+        outcome = DurableScheduler.cancel_task_durable(task.task_id, org_id=task.org_id)
+        if not outcome["cancelled"]:
+            if outcome["reason"] == "not_found":
+                raise HTTPException(status_code=404, detail="Task not found")
+            return {"status": "already_finished", "task_id": task.task_id,
+                    "current_status": outcome["reason"].removeprefix("already_")}
+        if task.task_id in state.pending_queue:
+            state.pending_queue.remove(task.task_id)
+        task.status = "CANCELED"
+        task.completed_at = outcome["completed_at"]
+        task.error = "Cancelled by user"
+        worker_id = outcome["worker_id"]
+        worker = state.workers.get(worker_id)
+        ws = state.worker_sockets.get(worker_id) if outcome["was_running"] else None
+        if worker and outcome["was_running"]:
+            worker.active_tasks = max(0, worker.active_tasks - 1)
+
+    if ws:
+        try:
+            await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
+        except Exception:
+            log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], worker_id, exc_info=True)
 
     # Trigger wait event if any
     if task.task_id in state.task_wait_events:
@@ -419,7 +418,9 @@ async def get_task(task_id: str, auth: dict = Depends(require_role("read_only"))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     enforce_org_ownership(task.org_id, auth, "Task")
-    return task
+    # Result polling needs the result, status and failure information, not the
+    # original function bytes, credentials, invocation data or image build inputs.
+    return task.model_dump(exclude={"env", "secrets", "payload_b64", "invocation", "image_recipe"})
 
 class DebugEvalRequest(BaseModel):
     expression: str

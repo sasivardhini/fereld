@@ -5,6 +5,8 @@ from pathlib import Path, PurePosixPath
 import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 from typing import Dict, Any
 from ..database import Database
@@ -24,6 +26,23 @@ ARTIFACTS_DIR = os.getenv("FERELD_ARTIFACTS_DIR", "/tmp/fereld_artifacts")
 BLOBS_DIR = os.path.join(ARTIFACTS_DIR, "blobs")
 os.makedirs(BLOBS_DIR, exist_ok=True)
 
+def _verified_blob(sha: str, org_id: str):
+    """Only reuse owned content whose bytes still match its address."""
+    blob = Database.get_artifact_blob(sha, org_id)
+    if not blob:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with (Path(BLOBS_DIR) / sha).open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size != blob["size_bytes"]:
+                return None
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except (FileNotFoundError, IsADirectoryError):
+        return None
+    return blob if digest.hexdigest() == sha else None
+
+
 class ArtifactRegisterRequest(BaseModel):
     name: str
     version: str = "v1"
@@ -33,31 +52,45 @@ class ArtifactRegisterRequest(BaseModel):
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
     org_id = auth["org_id"]
+    canonical_manifest = {}
+    total_bytes = 0
+    verified = {}
     for filename, entry in req.manifest.items():
         path = PurePosixPath(filename)
         if not path.parts or path.is_absolute() or ".." in path.parts or '\\' in filename:
             raise HTTPException(status_code=400, detail="Artifact paths must be relative POSIX paths")
+        if str(path) != filename:
+            raise HTTPException(status_code=400, detail="Artifact paths must be canonical")
         if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
             raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
         sha = _validate_sha256(entry["sha256"])
-        if not Database.get_artifact_blob(sha, org_id):
+        if sha not in verified:
+            verified[sha] = await run_in_threadpool(_verified_blob, sha, org_id)
+        blob = verified[sha]
+        if not blob:
             raise HTTPException(status_code=409, detail="Upload each referenced blob before registering the artifact")
-    Database.save_artifact(req.name, req.version, req.manifest, req.total_bytes, org_id=org_id)
+        size = blob["size_bytes"]
+        for field in ("size", "size_bytes"):
+            if field in entry and (type(entry[field]) is not int or entry[field] != size):
+                raise HTTPException(status_code=400, detail="Manifest size does not match stored blob")
+        canonical_manifest[filename] = {**entry, "sha256": sha, "size_bytes": size}
+        total_bytes += size
+    # Never trust a client-supplied aggregate size.
+    Database.save_artifact(req.name, req.version, canonical_manifest, total_bytes, org_id=org_id)
     return {
         "status": "REGISTERED",
         "org_id": org_id,
         "name": req.name,
         "version": req.version,
-        "total_bytes": req.total_bytes,
+        "total_bytes": total_bytes,
         "file_count": len(req.manifest)
     }
 
 @router.get("/blobs/{sha256}/check")
 async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
-    blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
-    if existing and os.path.exists(blob_path):
+    existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
+    if existing:
         return {"exists": True, "sha256": sha_clean, "size_bytes": existing["size_bytes"]}
     return {"exists": False, "sha256": sha_clean}
 
@@ -65,31 +98,41 @@ async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read
 async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key)):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    data = await request.body()
-
-    # Check deduplication
-    existing = Database.get_artifact_blob(sha_clean, auth["org_id"])
-    if existing and os.path.exists(blob_path):
-        return {
-            "status": "EXISTS",
-            "sha256": sha_clean,
-            "deduplicated": True,
-            "size_bytes": existing["size_bytes"]
-        }
-    actual_sha = hashlib.sha256(data).hexdigest()
-    if actual_sha != sha_clean:
-        raise HTTPException(status_code=400, detail=f"SHA256 checksum mismatch: expected {sha_clean}, got {actual_sha}")
-
-    with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
-        staged = Path(f.name)
-        try:
-            f.write(data)
+    limit = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+    digest = hashlib.sha256()
+    size_bytes = 0
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
+            staged = Path(f.name)
+            async for chunk in request.stream():
+                size_bytes += len(chunk)
+                if size_bytes > limit:
+                    raise HTTPException(status_code=413, detail="Request payload too large")
+                digest.update(chunk)
+                f.write(chunk)
             f.flush()
-            os.replace(staged, blob_path)
-        finally:
+            os.fsync(f.fileno())
+
+        actual_sha = digest.hexdigest()
+        if actual_sha != sha_clean:
+            raise HTTPException(status_code=400, detail="SHA256 checksum mismatch")
+
+        existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
+        if existing:
+            return {
+                "status": "EXISTS",
+                "sha256": sha_clean,
+                "deduplicated": True,
+                "size_bytes": existing["size_bytes"],
+            }
+        os.replace(staged, blob_path)
+    except ClientDisconnect:
+        raise HTTPException(status_code=400, detail="Upload interrupted") from None
+    finally:
+        if staged is not None:
             staged.unlink(missing_ok=True)
 
-    size_bytes = len(data)
     Database.save_artifact_blob(sha_clean, size_bytes, blob_path, auth["org_id"])
     return {
         "status": "UPLOADED",
@@ -102,7 +145,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
 async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    if not Database.get_artifact_blob(sha_clean, auth["org_id"]) or not os.path.isfile(blob_path):
+    if not await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"]):
         raise HTTPException(status_code=404, detail="Blob not found")
     return FileResponse(blob_path, media_type="application/octet-stream")
 

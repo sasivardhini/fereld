@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from .. import config
 from ..database import Database
 from ..config import database_backend
-from ..auth import require_role
+from ..auth import require_platform_operator, require_role
 from ..ha_coordinator import HACoordinator
 
 log = logging.getLogger("fereld.cluster_ha")
@@ -155,6 +155,7 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
 
 @router.post("/drain")
 async def drain_node(auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
     node_id = HACoordinator.get_node_id()
     HACoordinator.set_draining(True, node_id)
     released = HACoordinator.release_lease(LEASE_NAME, node_id)
@@ -168,8 +169,7 @@ async def drain_node(auth: dict = Depends(require_role("admin"))):
 @router.post("/heartbeat")
 async def node_heartbeat(req: NodeHeartbeatRequest, auth=Depends(require_role("admin"))):
     """Registers or refreshes an externally managed node in the membership registry (no leadership effect)."""
-    if not auth.get("is_root_admin"):
-        raise HTTPException(status_code=403, detail="Root administrator required")
+    require_platform_operator(auth)
     Database.register_ha_node(req.node_id, req.host, req.port, role="FOLLOWER")
     return {
         "status": "ACK",
@@ -188,8 +188,7 @@ async def elect_leader(req: ElectLeaderRequest, auth=Depends(require_role("admin
     The response reports the lease as observed in the database, not a label. If the target does not
     acquire the lease within `wait_seconds`, the request is withdrawn and normal election resumes.
     """
-    if not auth.get("is_root_admin"):
-        raise HTTPException(status_code=403, detail="Root administrator required")
+    require_platform_operator(auth)
     target = req.node_id.strip()
     node = Database.get_ha_node(target, ttl_seconds=LEASE_TTL_SECONDS)
     if node is None:

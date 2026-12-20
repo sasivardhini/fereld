@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
 from .security import SlidingWindowRateLimiter
+from .request_limits import RequestBodyLimitMiddleware
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
 from .scheduler import scheduler
 from .autoscaler import autoscaler
@@ -91,18 +92,11 @@ _RATE_LIMITER = SlidingWindowRateLimiter(
     window_seconds=60.0,
 )
 _MAX_REQUEST_BYTES = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=_MAX_REQUEST_BYTES)
 
 
 @app.middleware("http")
 async def security_limits_middleware(request: Request, call_next):
-    content_len = request.headers.get("content-length")
-    if content_len:
-        try:
-            if int(content_len) > _MAX_REQUEST_BYTES:
-                from fastapi.responses import JSONResponse
-                return JSONResponse(status_code=413, content={"detail": "Request payload too large"})
-        except ValueError:
-            pass
     client_ip = request.client.host if request.client else "unknown"
     allowed, _ = _RATE_LIMITER.allow(client_ip)
     if not allowed:

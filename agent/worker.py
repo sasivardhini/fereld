@@ -435,19 +435,18 @@ def detect_hardware():
             smi = subprocess.run(
                 ["nvidia-smi", "--query-gpu=uuid,name,memory.total", "--format=csv,noheader,nounits"],
                 capture_output=True,
-                text=True
+                text=True,
+                timeout=10,
             )
             if smi.returncode == 0:
                 for line in smi.stdout.strip().split("\n"):
                     if line.strip():
                         parts = [p.strip() for p in line.split(",")]
-                        if len(parts) >= 3:
-                            gpus.append({"uuid": parts[0], "name": parts[1], "memory_mb": parts[2]})
-                        elif len(parts) == 2:
-                            gpus.append({"name": parts[0], "memory_mb": parts[1]})
-                        else:
-                            gpus.append({"name": parts[0], "memory_mb": "Unknown"})
-        except Exception:
+                        if len(parts) != 3 or not parts[0] or not parts[1]:
+                            continue
+                        memory = int(parts[2]) if parts[2].isdecimal() else None
+                        gpus.append({"uuid": parts[0], "name": parts[1], "memory_mb": memory})
+        except (OSError, subprocess.SubprocessError):
             pass
 
     # 3. Check for Apple Silicon GPU (Metal / MPS)
@@ -1039,7 +1038,7 @@ fn(*args, **kwargs)
                 raise ValueError("Volume storage is configured by the worker operator")
             host_vol_dir.mkdir(parents=True, exist_ok=True)
             sync_config = {"name": name}
-            sync_volume_down(sync_config, str(host_vol_dir))
+            await loop.run_in_executor(None, sync_volume_down, sync_config, str(host_vol_dir))
             volume_mounts[str(host_vol_dir)] = {"bind": container_path, "mode": "rw"}
             ctx.setdefault("mounted_volumes", []).append((sync_config, str(host_vol_dir)))
 
@@ -1316,8 +1315,6 @@ fn(*args, **kwargs)
         keep_warm = 0
         acquired_warm_lock = None
 
-        print(f"\n[Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
-
         loop = asyncio.get_running_loop()
         c_server_url = self._container_server_url()
         container = None
@@ -1334,6 +1331,7 @@ fn(*args, **kwargs)
                 await lock.acquire()
                 acquired_warm_lock = lock
                 keep_warm = task_data["keep_warm"]
+            print(f"\n[Task Received] {task_id[:8]} ({app_name}/{function_name}) [keep_warm={keep_warm}s]")
             ctx["warm_key"] = pool_key
             await self._prepare_task_container(ws, task_data, loop, ctx)
             container = ctx["container"]
@@ -1443,6 +1441,14 @@ fn(*args, **kwargs)
                 await asyncio.sleep(0.04)
 
             if result_found:
+                # Required cloud volume writes must succeed before acknowledging
+                # a successful result. This is not a cross-file transaction.
+                if task_id in getattr(self, "_canceled_tasks", set()):
+                    return
+                for sync_config, host_vol_dir in ctx.get("mounted_volumes", []):
+                    await loop.run_in_executor(None, sync_volume_up, sync_config, host_vol_dir)
+                if task_id in getattr(self, "_canceled_tasks", set()):
+                    return
                 with open(result_file, "rb") as f:
                     result_bytes = f.read()
                 result_b64 = base64.b64encode(result_bytes).decode("utf-8")
@@ -1555,9 +1561,6 @@ fn(*args, **kwargs)
                     self._canceled_tasks.discard(task_id)
                 container = ctx.get("container") or container
                 workdir = ctx.get("workdir") or workdir
-                # Sync volumes up to S3
-                for sync_config, host_vol_dir in ctx.get("mounted_volumes", []):
-                    sync_volume_up(sync_config, host_vol_dir)
 
                 # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
                 if keep_warm <= 0:

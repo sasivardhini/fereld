@@ -58,7 +58,8 @@ class InferenceMeter:
                        COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
                        COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
                        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-                       COALESCE(AVG(ttft_ms), 0.0) AS avg_ttft_ms
+                       AVG(NULLIF(ttft_ms, 0)) AS avg_ttft_ms,
+                       COUNT(NULLIF(ttft_ms, 0)) AS ttft_samples
                 FROM token_usage_logs
                 WHERE org_id = ?
                 """,
@@ -208,11 +209,14 @@ class AgentPlatform:
             if not row:
                 raise ValueError("Pending approval gate not found")
             stored = json.loads(row["payload_json"] or "{}")
-            meta = stored.setdefault("_meta", {})
+            meta = stored["_meta"]
+            expires = float(meta["expires_at"])
+            if expires <= now:
+                raise ValueError("Approval request has expired")
             if approved:
                 plain_token = f"omappr_{secrets.token_urlsafe(24)}"
                 meta["token_hash"] = hashlib.sha256(plain_token.encode("utf-8")).hexdigest()
-                meta["expires_at"] = now + max(1.0, float(ttl_seconds))
+                meta["expires_at"] = min(expires, now + max(1.0, float(ttl_seconds)))
             cur.execute(
                 """
                 UPDATE approval_gates
@@ -796,27 +800,34 @@ class InferenceEngineAdapter:
         import urllib.request
 
         body = {**request_body, "stream": True}
+        body.setdefault("stream_options", {"include_usage": True})
         req = cls._build_chat_request(engine=engine, request_body=body, api_key=api_key)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         prompt_toks = 0
         comp_toks = 0
         model_name = str(request_body.get("model") or engine)
+        started = time.monotonic()
+        ttft_ms = 0.0
         try:
             with opener.open(req, timeout=timeout) as resp:
                 for raw_line in resp:
-                    yield raw_line
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if line.startswith("data:") and line != "data: [DONE]":
                         try:
                             chunk = json.loads(line[5:].strip())
+                            if not ttft_ms and any(
+                                (choice.get("delta") or {}).get("content") for choice in chunk.get("choices", [])
+                            ):
+                                ttft_ms = (time.monotonic() - started) * 1000
                             if chunk.get("model"):
                                 model_name = str(chunk["model"])
                             usage = chunk.get("usage") or {}
                             if usage:
                                 prompt_toks = int(usage.get("prompt_tokens") or prompt_toks)
                                 comp_toks = int(usage.get("completion_tokens") or comp_toks)
-                        except Exception:
+                        except (ValueError, TypeError, AttributeError):
                             pass
+                    yield raw_line
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:512]
             raise RuntimeError(f"Inference upstream HTTP {exc.code}: {detail}") from exc
@@ -829,6 +840,7 @@ class InferenceEngineAdapter:
                     model_id=model_name,
                     prompt_tokens=prompt_toks,
                     completion_tokens=comp_toks,
+                    ttft_ms=ttft_ms,
                 )
 
 

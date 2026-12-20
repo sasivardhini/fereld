@@ -226,20 +226,14 @@ class WorkerIdentityManager:
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
-                "SELECT * FROM worker_enrollment_tokens WHERE token_hash = ?",
+                "SELECT * FROM worker_enrollment_tokens WHERE token_hash = ?" + (" FOR UPDATE" if conn.is_postgres else ""),
                 (tok_hash,),
             )
             row = cur.fetchone()
             if not row or row["created_by"] != "root-admin":
                 return None
-            if float(row["expires_at"]) < now or int(row["uses_count"]) >= int(row["max_uses"]):
-                return None
-
-            cur.execute(
-                "UPDATE worker_enrollment_tokens SET uses_count = uses_count + 1 WHERE token_hash = ? AND uses_count < max_uses",
-                (tok_hash,),
-            )
-            if cur.rowcount == 0:
+            now = time.time()
+            if float(row["expires_at"]) <= now or int(row["uses_count"]) >= int(row["max_uses"]):
                 return None
 
             worker_cred = f"fereld_wrk_{secrets.token_urlsafe(24)}"
@@ -255,6 +249,10 @@ class WorkerIdentityManager:
             )
             if cur.rowcount == 0:
                 return None
+            cur.execute(
+                "UPDATE worker_enrollment_tokens SET uses_count = uses_count + 1 WHERE token_hash = ?",
+                (tok_hash,),
+            )
             return {"worker_id": worker_id, "org_id": org_id, "worker_credential": worker_cred, "enrolled_at": now}
 
     @staticmethod

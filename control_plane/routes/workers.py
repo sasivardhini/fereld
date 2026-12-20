@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import json
 import time
@@ -64,7 +65,15 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
 
         # Main message processing loop from worker
         while True:
-            data_raw = await websocket.receive_text()
+            try:
+                data_raw = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+            except asyncio.TimeoutError:
+                data_raw = None
+            if WorkerIdentityManager.is_worker_revoked(worker_id):
+                await websocket.close(code=4003, reason="Worker identity revoked")
+                return
+            if data_raw is None:
+                continue
             data = json.loads(data_raw)
             msg_type = data.get("type")
             task_id = data.get("task_id")
@@ -160,12 +169,9 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
                     state.set_debug_response(req_id, data)
 
     except WebSocketDisconnect:
-        if worker_id and state.worker_sockets.get(worker_id) is websocket:
-            await state.unregister_worker(worker_id, reason="WebSocket disconnected")
-    except Exception as e:
-        if worker_id and state.worker_sockets.get(worker_id) is websocket:
-            await state.unregister_worker(worker_id, reason=f"worker stream error: {e}")
-        log.warning("Worker socket error: %s", e)
+        pass
+    except Exception as exc:
+        log.warning("Worker socket error: %s", exc)
+    finally:
         if worker_id and state.worker_sockets.get(worker_id) is websocket:
             await state.unregister_worker(worker_id)
-

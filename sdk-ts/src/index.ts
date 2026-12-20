@@ -63,3 +63,5 @@ export class FereldClient {
     });
   }
 }
+
+export { FereldClient as OpenModalClient };

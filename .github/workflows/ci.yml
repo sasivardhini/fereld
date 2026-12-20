@@ -8,7 +8,49 @@ on:
   workflow_dispatch:
 
 jobs:
+  ts-and-ui:
+    name: Build TypeScript SDK & React Dashboard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+      - name: Build @fereld/sdk (JS + .d.ts)
+        run: |
+          cd sdk-ts
+          npm ci
+          npm run build
+          test -f dist/index.js
+          test -f dist/index.d.ts
+      - name: Typecheck & build React dashboard
+        run: |
+          cd dashboard-ui
+          npm ci
+          npm run build
+          test -f dist/index.html
+      - name: Share compiled clients with Python checks
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fereld-clients
+          path: |
+            dashboard-ui/dist/
+            sdk-ts/dist/
+          if-no-files-found: error
+      - name: Run Playwright dashboard browser E2E test against live FastAPI backend
+        run: |
+          python3 -m pip install -r control_plane/requirements.txt playwright
+          python3 -m playwright install chromium
+          python3 - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_dashboard_e2e")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped or not result.wasSuccessful():
+              raise SystemExit("The live dashboard gate must run and pass")
+          PY
+
   test-and-lint:
+    needs: ts-and-ui
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -33,6 +75,10 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Restore compiled clients
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: fereld-clients
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -107,40 +153,6 @@ jobs:
           for f in dist/*; do
             cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
           done
-
-  ts-and-ui:
-    name: Build TypeScript SDK & React Dashboard
-    runs-on: ubuntu-latest
-    needs: test-and-lint
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: "20"
-      - name: Build @fereld/sdk (JS + .d.ts)
-        run: |
-          cd sdk-ts
-          npm ci
-          npm run build
-          test -f dist/index.js
-          test -f dist/index.d.ts
-      - name: Typecheck & build React dashboard
-        run: |
-          cd dashboard-ui
-          npm ci
-          npm run build
-          test -f dist/index.html
-      - name: Run Playwright dashboard browser E2E test against live FastAPI backend
-        run: |
-          python3 -m pip install -r control_plane/requirements.txt playwright
-          python3 -m playwright install chromium
-          python3 - <<'PY'
-          import unittest
-          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_dashboard_e2e")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.testsRun or result.skipped or not result.wasSuccessful():
-              raise SystemExit("The live dashboard gate must run and pass")
-          PY
 
   docker:
     name: Validate Docker Images
