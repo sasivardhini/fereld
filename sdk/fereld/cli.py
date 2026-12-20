@@ -1042,6 +1042,8 @@ def main():
     worker_parser = subparsers.add_parser("worker", help="Enroll and manage trusted Docker workers")
     worker_sub = worker_parser.add_subparsers(dest="worker_cmd", required=True)
     worker_sub.add_parser("invite", help="Mint one single-use worker invitation valid for five minutes")
+    withdraw = worker_sub.add_parser("withdraw", help="Invalidate an invitation before enrollment")
+    withdraw.add_argument("invitation_id")
     verify = worker_sub.add_parser("verify", help="Run a small Docker workload in the selected region")
     verify.add_argument("--region", default="local")
     revoke = worker_sub.add_parser("revoke", help="Disconnect and revoke an enrolled worker")

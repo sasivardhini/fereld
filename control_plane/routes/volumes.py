@@ -6,6 +6,8 @@ from starlette.requests import ClientDisconnect
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
 from fastapi.responses import FileResponse
 from ..auth import verify_api_key, require_role
+from starlette.concurrency import run_in_threadpool
+from ..storage import publish_file
 from ..volume_access import authorize_volume, volume_path
 
 router = APIRouter()
@@ -60,12 +62,10 @@ async def upload_volume_file(
             async for chunk in request.stream():
                 size += len(chunk)
                 f.write(chunk)
-            f.flush()
-            os.fsync(f.fileno())
         # Preserve an existing file's access permissions across replacement.
         if os.path.isfile(target_file):
             os.chmod(staged, os.stat(target_file).st_mode & 0o777)
-        os.replace(staged, target_file)
+        await run_in_threadpool(publish_file, staged, target_file)
         return {"status": "success", "volume": name, "path": path, "size_bytes": size}
     except HTTPException:
         raise

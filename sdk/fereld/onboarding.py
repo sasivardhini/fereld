@@ -158,8 +158,17 @@ def run_worker(args, request):
             _endpoint(config.control_plane_url)
             result = request("/v1/security/workers/enroll-token", method="POST",
                              data={"ttl_seconds": 300, "max_uses": 1})
+            print("Invitation ID:", result["invitation_id"], file=sys.stderr)
             print("Valid once for 5 minutes. Share privately with a trusted operator.", file=sys.stderr)
             print(result["enrollment_token"])
+            return
+        if args.worker_cmd == "withdraw":
+            _endpoint(config.control_plane_url)
+            invitation_id = args.invitation_id
+            if len(invitation_id) != 64 or not all(c in "0123456789abcdef" for c in invitation_id):
+                raise ValueError("Use the invitation ID, never the secret token")
+            request(f"/v1/security/workers/invitations/{invitation_id}", method="DELETE")
+            print("Invitation withdrawn")
             return
         if args.worker_cmd == "revoke":
             _endpoint(config.control_plane_url)

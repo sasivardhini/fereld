@@ -44,7 +44,7 @@ class Artifact:
         """Uploads a single model file or weight checkpoint with SHA-256 deduplication."""
         remote_name = remote_filename or os.path.basename(local_path)
         entry = self._stage_file(Path(local_path), remote_name)
-        self._sync_manifest({**self._manifest, remote_name: entry})
+        self._sync_manifest({remote_name: entry})
         return entry
 
     def _stage_file(self, path: Path, remote_name: str):

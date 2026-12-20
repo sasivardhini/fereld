@@ -1294,18 +1294,24 @@ class Database:
     # ---------------- Artifact Registry Methods ----------------
     @staticmethod
     def save_artifact(name: str, version: str, manifest: dict, total_bytes: int, org_id: str = "default-org"):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO artifacts (org_id, name, version, manifest, total_bytes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (org_id, name, version) DO UPDATE SET
-            manifest = EXCLUDED.manifest,
-            total_bytes = EXCLUDED.total_bytes,
-            created_at = EXCLUDED.created_at
-        """, (org_id or "default-org", name, version, json.dumps(manifest), total_bytes, time.time()))
-        conn.commit()
-        conn.close()
+        """Create an immutable version. Only an identical retry may reuse the key."""
+        org_id = org_id or "default-org"
+        with db_transaction(immediate=True) as (conn, cursor):
+            cursor.execute("""
+                INSERT INTO artifacts (org_id, name, version, manifest, total_bytes, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (org_id, name, version) DO NOTHING
+            """, (org_id, name, version, json.dumps(manifest), total_bytes, time.time()))
+            if cursor.rowcount == 1:
+                return True
+            cursor.execute(
+                "SELECT manifest, total_bytes FROM artifacts WHERE org_id = ? AND name = ? AND version = ?"
+                + (" FOR UPDATE" if conn.is_postgres else ""),
+                (org_id, name, version),
+            )
+            existing = cursor.fetchone()
+            return (existing is not None and existing["total_bytes"] == total_bytes
+                    and json.loads(existing["manifest"]) == manifest)
 
     @staticmethod
     def get_artifact(name: str, version: Optional[str] = None, org_id: Optional[str] = None):

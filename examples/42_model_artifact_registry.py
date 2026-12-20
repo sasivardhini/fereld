@@ -48,12 +48,7 @@ def main():
             f.write('{"architectures": ["MistralForCausalLM"], "hidden_size": 4096, "finetune": "lora_v2"}')
 
         artifact_v2 = fereld.Artifact("mistral-7b", version="v2")
-        # Uploading same safetensors file must be deduplicated
-        meta = artifact_v2.upload_file(weights_path)
-        print(f"Base weights chunk verified and deduplicated (sha256={meta['sha256'][:12]}...)")
-        artifact_v2.upload_file(config_path)
-
-        manifest_v2 = artifact_v2.manifest()
+        manifest_v2 = artifact_v2.upload_dir(temp_dir)
         assert manifest_v2["manifest"]["model.safetensors"]["sha256"] == manifest_v1["manifest"]["model.safetensors"]["sha256"]
         print("Zero bytes duplicated across model versions!")
 

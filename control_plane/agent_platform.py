@@ -143,7 +143,6 @@ class AgentPlatform:
             return res
 
     @staticmethod
-    @staticmethod
     def _canonical_action_hash(action_name: str, payload: Optional[Dict[str, Any]] = None) -> str:
         import hashlib
 
@@ -197,15 +196,15 @@ class AgentPlatform:
         import hashlib
         import secrets
 
-        now = time.time()
         new_status = "APPROVED" if approved else "REJECTED"
         plain_token: Optional[str] = None
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
-                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ? AND status = 'PENDING'",
+                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ? AND status = 'PENDING'" + (" FOR UPDATE" if conn.is_postgres else ""),
                 (gate_id, org_id),
             )
             row = cur.fetchone()
+            now = time.time()
             if not row:
                 raise ValueError("Pending approval gate not found")
             stored = json.loads(row["payload_json"] or "{}")
@@ -250,15 +249,15 @@ class AgentPlatform:
 
         if not gate_id or not approval_token:
             raise PermissionError("Missing approval gate_id or approval_token")
-        now = time.time()
         expected_hash = cls._canonical_action_hash(action_name, payload)
         presented_tok_hash = hashlib.sha256(str(approval_token).encode("utf-8")).hexdigest()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
-                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ?",
+                "SELECT * FROM approval_gates WHERE gate_id = ? AND org_id = ?" + (" FOR UPDATE" if conn.is_postgres else ""),
                 (gate_id, org_id),
             )
             row = cur.fetchone()
+            now = time.time()
             if not row:
                 raise PermissionError("Approval gate not found for organization")
             if row["status"] != "APPROVED":
@@ -267,7 +266,7 @@ class AgentPlatform:
                 raise PermissionError("Approval gate action mismatch")
             stored = json.loads(row["payload_json"] or "{}")
             meta = stored.get("_meta") or {}
-            if float(meta.get("expires_at") or 0) < now:
+            if float(meta.get("expires_at") or 0) <= now:
                 raise PermissionError("Approval gate has expired")
             if not hmac.compare_digest(str(meta.get("action_hash") or ""), expected_hash):
                 raise PermissionError("Approval gate action/arguments hash mismatch")

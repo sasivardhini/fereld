@@ -1,7 +1,7 @@
 from contextlib import suppress
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..state import state
 from ..auth import require_platform_operator, require_role
@@ -11,8 +11,8 @@ router = APIRouter(prefix="/v1/security", tags=["security"])
 
 
 class EnrollmentTokenRequest(BaseModel):
-    ttl_seconds: float = 300.0
-    max_uses: int = 1
+    ttl_seconds: float = Field(300.0, ge=10, allow_inf_nan=False)
+    max_uses: int = Field(1, ge=1, le=2147483647)
 
 
 class WorkerEnrollRequest(BaseModel):
@@ -51,6 +51,20 @@ async def create_worker_enrollment_token(req: EnrollmentTokenRequest, auth: dict
         status="ALLOWED",
     )
     return res
+
+
+@router.delete("/workers/invitations/{invitation_id}")
+async def revoke_invitation(invitation_id: str, auth: dict = Depends(require_role("admin"))):
+    require_platform_operator(auth)
+    org_id = auth["org_id"]
+    if not WorkerIdentityManager.revoke_invitation(invitation_id, org_id):
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    AuditLog.record(
+        org_id=org_id, actor_id=auth["key_id"], actor_role=auth["role"],
+        action="REVOKE_WORKER_INVITATION", resource_type="worker_enrollment_token",
+        resource_id=invitation_id, status="ALLOWED",
+    )
+    return {"status": "REVOKED"}
 
 
 @router.post("/workers/enroll")

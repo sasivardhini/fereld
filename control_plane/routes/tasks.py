@@ -34,7 +34,7 @@ class TaskCreateRequest(BaseModel):
     retries: int = 0
     retry_backoff: float = 2.0
     concurrency_limit: Optional[int] = None
-    timeout: int = 300
+    timeout: int = Field(300, gt=0)
     keep_warm: int = 0
     ports: Optional[List[int]] = None
     secrets: Optional[List[Dict[str, Any]]] = None
@@ -365,27 +365,12 @@ async def cancel_task(task_id: str, auth: dict = Depends(verify_api_key)):
         task.error = "Cancelled by user"
         worker_id = outcome["worker_id"]
         worker = state.workers.get(worker_id)
-        ws = state.worker_sockets.get(worker_id) if outcome["was_running"] else None
         if worker and outcome["was_running"]:
             worker.active_tasks = max(0, worker.active_tasks - 1)
 
-    if ws:
-        try:
-            await ws.send_json({"type": "CANCEL_TASK", "task_id": task.task_id})
-        except Exception:
-            log.warning("Could not send CANCEL_TASK for task %s to worker %s", task.task_id[:8], worker_id, exc_info=True)
-
-    # Trigger wait event if any
-    if task.task_id in state.task_wait_events:
-        state.task_wait_events[task.task_id].set()
-
-    # Notify any websocket stream subscribers
-    subscribers = state.client_subscribers.get(task.task_id, [])
-    for sub in subscribers:
-        try:
-            await sub.send_json({"type": "error", "error": "Task was canceled by user"})
-        except Exception:
-            pass
+    if worker_id and outcome["was_running"]:
+        await state.send_to_worker(worker_id, {"type": "CANCEL_TASK", "task_id": task.task_id})
+    await state._emit_terminal_failure(task, task.error)
 
     asyncio.create_task(state.dispatch_next_pending())
     return {"status": "canceled", "task_id": task.task_id}

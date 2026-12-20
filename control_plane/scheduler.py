@@ -262,6 +262,14 @@ class CronScheduler:
 
                 for dt in DurableScheduler.enforce_task_deadlines(now=now):
                     tid = dt["task_id"]
+                    worker_id = dt.get("worker_id")
+                    if worker_id:
+                        await state.send_to_worker(worker_id, {"type": "CANCEL_TASK", "task_id": tid})
+                        worker = state.workers.get(worker_id)
+                        if worker:
+                            worker.active_tasks = max(0, worker.active_tasks - 1)
+                    if tid in state.pending_queue:
+                        state.pending_queue.remove(tid)
                     if tid in state.tasks:
                         state.tasks[tid].status = "FAILED"
                         state.tasks[tid].error = dt.get("error")

@@ -218,12 +218,20 @@ class WorkerIdentityManager:
                 """,
                 (tok_hash, org_id or "default-org", created_by, int(max_uses), expires_at, now),
             )
-        return {"enrollment_token": raw, "org_id": org_id or "default-org", "expires_at": expires_at, "max_uses": max_uses}
+        return {"invitation_id": tok_hash, "enrollment_token": raw, "org_id": org_id or "default-org", "expires_at": expires_at, "max_uses": max_uses}
+
+    @staticmethod
+    def revoke_invitation(invitation_id: str, org_id: str) -> bool:
+        with db_transaction(immediate=True) as (_, cur):
+            cur.execute(
+                "DELETE FROM worker_enrollment_tokens WHERE token_hash = ? AND org_id = ? AND created_by = 'root-admin'",
+                (invitation_id, org_id),
+            )
+            return cur.rowcount == 1
 
     @staticmethod
     def enroll_worker(enrollment_token: str, worker_id: str, cert_fingerprint: Optional[str] = None) -> Optional[Dict[str, Any]]:
         tok_hash = WorkerIdentityManager._hash_token(enrollment_token)
-        now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 "SELECT * FROM worker_enrollment_tokens WHERE token_hash = ?" + (" FOR UPDATE" if conn.is_postgres else ""),

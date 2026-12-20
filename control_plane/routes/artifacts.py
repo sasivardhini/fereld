@@ -4,7 +4,8 @@ import hashlib
 from pathlib import Path, PurePosixPath
 import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
+from ..storage import publish_file
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
@@ -26,21 +27,49 @@ ARTIFACTS_DIR = os.getenv("FERELD_ARTIFACTS_DIR", "/tmp/fereld_artifacts")
 BLOBS_DIR = os.path.join(ARTIFACTS_DIR, "blobs")
 os.makedirs(BLOBS_DIR, exist_ok=True)
 
-def _verified_blob(sha: str, org_id: str):
-    """Only reuse owned content whose bytes still match its address."""
+def _open_verified_blob(sha: str, org_id: str):
+    """Transfer ownership of the same descriptor whose content was verified."""
     blob = Database.get_artifact_blob(sha, org_id)
     if not blob:
         return None
-    digest = hashlib.sha256()
     try:
-        with (Path(BLOBS_DIR) / sha).open("rb") as stream:
-            if os.fstat(stream.fileno()).st_size != blob["size_bytes"]:
-                return None
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
+        stream = (Path(BLOBS_DIR) / sha).open("rb")
     except (FileNotFoundError, IsADirectoryError):
         return None
-    return blob if digest.hexdigest() == sha else None
+    verified = False
+    try:
+        if os.fstat(stream.fileno()).st_size != blob["size_bytes"]:
+            return None
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != sha:
+            return None
+        stream.seek(0)
+        verified = True
+        return stream, blob
+    finally:
+        if not verified:
+            stream.close()
+
+
+def _verified_blob(sha: str, org_id: str):
+    result = _open_verified_blob(sha, org_id)
+    if result:
+        stream, blob = result
+        stream.close()
+        return blob
+
+
+class BlobResponse(StreamingResponse):
+    def __init__(self, stream, size: int):
+        self.stream = stream
+        super().__init__(iter(lambda: stream.read(1024 * 1024), b""),
+                         headers={"Content-Length": str(size)}, media_type="application/octet-stream")
+
+    async def __call__(self, scope, receive, send):
+        with self.stream:
+            await super().__call__(scope, receive, send)
 
 
 class ArtifactRegisterRequest(BaseModel):
@@ -52,6 +81,8 @@ class ArtifactRegisterRequest(BaseModel):
 @router.post("/register")
 async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_api_key)):
     org_id = auth["org_id"]
+    if not req.version.strip() or req.version == "latest" or "/" in req.version:
+        raise HTTPException(status_code=400, detail="Specify a concrete artifact version")
     canonical_manifest = {}
     total_bytes = 0
     verified = {}
@@ -59,7 +90,9 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
         path = PurePosixPath(filename)
         if not path.parts or path.is_absolute() or ".." in path.parts or '\\' in filename:
             raise HTTPException(status_code=400, detail="Artifact paths must be relative POSIX paths")
-        if str(path) != filename:
+        if any(str(parent) in req.manifest for parent in path.parents):
+            raise HTTPException(status_code=400, detail="A manifest file cannot also be a directory")
+        if "\x00" in filename or str(path) != filename:
             raise HTTPException(status_code=400, detail="Artifact paths must be canonical")
         if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
             raise HTTPException(status_code=400, detail="Manifest entries require a SHA-256 digest")
@@ -76,7 +109,8 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
         canonical_manifest[filename] = {**entry, "sha256": sha, "size_bytes": size}
         total_bytes += size
     # Never trust a client-supplied aggregate size.
-    Database.save_artifact(req.name, req.version, canonical_manifest, total_bytes, org_id=org_id)
+    if not Database.save_artifact(req.name, req.version, canonical_manifest, total_bytes, org_id=org_id):
+        raise HTTPException(status_code=409, detail="Artifact version already exists with different content")
     return {
         "status": "REGISTERED",
         "org_id": org_id,
@@ -111,8 +145,6 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
                     raise HTTPException(status_code=413, detail="Request payload too large")
                 digest.update(chunk)
                 f.write(chunk)
-            f.flush()
-            os.fsync(f.fileno())
 
         actual_sha = digest.hexdigest()
         if actual_sha != sha_clean:
@@ -126,7 +158,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
                 "deduplicated": True,
                 "size_bytes": existing["size_bytes"],
             }
-        os.replace(staged, blob_path)
+        await run_in_threadpool(publish_file, staged, blob_path)
     except ClientDisconnect:
         raise HTTPException(status_code=400, detail="Upload interrupted") from None
     finally:
@@ -144,10 +176,12 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
 @router.get("/blobs/{sha256}")
 async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
-    blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    if not await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"]):
+    result = await run_in_threadpool(_open_verified_blob, sha_clean, auth["org_id"])
+    if not result:
         raise HTTPException(status_code=404, detail="Blob not found")
-    return FileResponse(blob_path, media_type="application/octet-stream")
+    stream, blob = result
+    return BlobResponse(stream, blob["size_bytes"])
+
 
 @router.get("")
 @router.get("/list")
@@ -173,6 +207,8 @@ async def get_artifact_version(name: str, version: str, auth: dict = Depends(req
 
 @router.delete("/{name}/{version}")
 async def delete_artifact_version(name: str, version: str, auth=Depends(verify_api_key)):
+    if version == "latest":
+        raise HTTPException(status_code=400, detail="Specify the exact version to delete")
     art = Database.get_artifact(name, version, org_id=auth["org_id"])
     if not art:
         raise HTTPException(status_code=404, detail=f"Artifact '{name}' (version {version}) not found")

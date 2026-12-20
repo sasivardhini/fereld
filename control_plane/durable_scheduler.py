@@ -810,7 +810,7 @@ class DurableScheduler:
 
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,))
+            cur.execute("SELECT * FROM tasks WHERE task_id = ?" + (" FOR UPDATE" if conn.is_postgres else ""), (task_id,))
             row = cur.fetchone()
             if not row:
                 return {"accepted": False, "reason": "task_not_found", "task": None}
@@ -879,7 +879,7 @@ class DurableScheduler:
 
         now = time.time()
         with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,))
+            cur.execute("SELECT * FROM tasks WHERE task_id = ?" + (" FOR UPDATE" if conn.is_postgres else ""), (task_id,))
             row = cur.fetchone()
             if not row:
                 return {"accepted": False, "reason": "task_not_found", "action": "rejected", "task": None}
@@ -1014,7 +1014,8 @@ class DurableScheduler:
                   AND COALESCE(app_name, '') != 'hosting.deploy'
                   AND lease_expires_at IS NOT NULL
                   AND lease_expires_at < ?
-                """,
+                ORDER BY task_id
+                """ + (" FOR UPDATE SKIP LOCKED" if conn.is_postgres else ""),
                 (ts,),
             )
             expired_rows = [dict(r) for r in cur.fetchall()]
@@ -1118,7 +1119,8 @@ class DurableScheduler:
                 WHERE status IN ('QUEUED', 'RUNNING')
                   AND deadline_at IS NOT NULL
                   AND deadline_at <= ?
-                """,
+                ORDER BY task_id
+                """ + (" FOR UPDATE SKIP LOCKED" if conn.is_postgres else ""),
                 (ts,),
             )
             for row in cur.fetchall():
@@ -1140,6 +1142,12 @@ class DurableScheduler:
                     (ts, reason, reason, tid),
                 )
                 if cur.rowcount > 0:
+                    cur.execute("UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?", (ts, tid))
+                    if t.get("attempt_id"):
+                        cur.execute(
+                            "UPDATE task_attempts SET status = 'FAILED', completed_at = ?, error = ? WHERE attempt_id = ? AND status = 'RUNNING'",
+                            (ts, reason, t["attempt_id"]),
+                        )
                     _record_dead_letter(cur, t, reason, ts)
                     _append_outbox(cur, tid, t.get("org_id") or "default-org", "TASK_DEADLINE_EXCEEDED", {"task_id": tid}, now=ts)
                     cur.execute("SELECT * FROM tasks WHERE task_id = ?", (tid,))
@@ -1341,8 +1349,8 @@ class DurableScheduler:
                 size_bytes = os.fstat(snapshot.fileno()).st_size
                 if size_bytes == 0:
                     raise RuntimeError("Database backup is empty")
-                os.fsync(snapshot.fileno())
-            os.replace(staged, dest)
+            from .storage import publish_file
+            publish_file(staged, dest)
 
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(

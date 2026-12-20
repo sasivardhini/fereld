@@ -1342,7 +1342,11 @@ fn(*args, **kwargs)
             if container:
                 self.active_tasks[task_id] = container
 
-            # Stream output
+            if task_id in self._canceled_tasks:
+                return
+            # Image preparation is separate from the per-attempt execution budget.
+            timeout = int(task_data.get("timeout", 300))
+            deadline = loop.time() + timeout
             if is_warm_execution or keep_warm > 0:
                 # Exec inside running warm container
                 def _exec_stream():
@@ -1378,7 +1382,15 @@ fn(*args, **kwargs)
 
             # Iterate stream lines and detect structured ASGI WS / Yield markers
             while True:
-                line = await loop.run_in_executor(None, lambda: next(stream_gen, None))
+                remaining = deadline - loop.time()
+                try:
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
+                    line = await asyncio.wait_for(
+                        loop.run_in_executor(None, next, stream_gen, None), timeout=remaining
+                    )
+                except asyncio.TimeoutError:
+                    raise TimeoutError(f"Task exceeded its {timeout}s execution timeout") from None
                 if line is None:
                     break
 
@@ -1522,11 +1534,11 @@ fn(*args, **kwargs)
             self._refresh_docker_if_needed(e)
             container = ctx.get("container") or container
             workdir = ctx.get("workdir") or workdir
-            if keep_warm > 0 and pool_key in self.warm_pool:
-                try:
-                    self.warm_pool[pool_key]["container"].reload()
-                except Exception:
-                    self.warm_pool.pop(pool_key, None)
+            # An interrupted execution must never be reused for another invocation.
+            if container is not None:
+                keep_warm = 0
+                if task_id in self._canceled_tasks:
+                    return
             try:
                 err_payload = {
                     "type": "TASK_FAILED",
@@ -1557,18 +1569,23 @@ fn(*args, **kwargs)
                                 ws_in.close()
                         except Exception:
                             pass
-                if hasattr(self, "_canceled_tasks"):
+                if hasattr(self, "_canceled_tasks") and task_id in self._canceled_tasks:
                     self._canceled_tasks.discard(task_id)
+                    keep_warm = 0
                 container = ctx.get("container") or container
                 workdir = ctx.get("workdir") or workdir
 
                 # If not keep-warm, cleanup container and workspace immediately (unless held for debug eval)
                 if keep_warm <= 0:
                     if container:
+                        if pool_key is not None and self.warm_pool.get(pool_key, {}).get("container") is container:
+                            self.warm_pool.pop(pool_key)
                         try:
                             await loop.run_in_executor(None, lambda: container.remove(force=True))
-                        except Exception:
+                        except docker.errors.NotFound:
                             pass
+                        except Exception as cleanup_error:
+                            print(f"[Worker] Could not remove container for {task_id[:8]}: {cleanup_error}")
                     if not held_for_debug and workdir and os.path.exists(workdir):
                         shutil.rmtree(workdir, ignore_errors=True)
             finally:
