@@ -115,10 +115,6 @@ Workers: Docker, optional gVisor, optional NVIDIA GPUs
 
 More detail: [architecture](docs/ARCHITECTURE.md), [API and SDK](docs/API_AND_SDK.md), [deployment profiles](docs/DEPLOYMENT_PROFILES.md), [production operations](docs/production-operations.md), [disaster recovery](docs/DISASTER_RECOVERY.md).
 
-## How this is built
-
-Fereld is written by one maintainer with heavy use of AI coding assistants. I review and test what goes in, and CI has to pass before anything merges. If something in the code or docs looks wrong, please open an issue.
-
 ## Contributing and security
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and the [roadmap](ROADMAP.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.
