@@ -19,13 +19,20 @@ python -c "import os; from control_plane.durable_scheduler import DurableSchedul
 Restore the matching artifact directory before connecting a control plane to the destination. Verify application records, download a known artifact, compare its SHA-256 with the original and perform a new write. Record the restore time and the most recent recovered write. Keep traffic off the destination until those checks pass.
 
 ### Continuous WAL Archiving (PITR)
-Configure PostgreSQL `postgresql.conf`:
+Use a physical base backup and a continuous WAL archive for timestamp recovery. A logical dump alone cannot replay WAL. Store the archive on independent durable storage, restrict access to the database service account, and monitor archiver failures. Never overwrite a different segment of the same name. Retain every segment needed by the oldest supported base backup.
+
+For a PostgreSQL 17 rehearsal, enable replica-level WAL and archiving on the source. Verify new segments reach the archive, then take a base backup into a new empty directory with `pg_basebackup -D "$BASE" -X stream` and run `pg_verifybackup "$BASE"`. Use the appropriate source connection environment. Record two committed Fereld writes with a database timestamp from `SELECT clock_timestamp()` between them. Switch WAL with `SELECT pg_switch_wal()` and wait for confirmed archival.
+
+Copy the verified base backup into a fresh isolated data directory. Keep the original intact. Set the following in the copy's `postgresql.auto.conf`, substituting your target timestamp with UTC offset and your read-only archive path.
+
 ```ini
-wal_level = replica
-archive_mode = on
-archive_command = 'cp %p /var/lib/postgresql/wal_archive/%f'
+archive_mode = off
+restore_command = 'cp /mnt/wal_archive/%f %p'
+recovery_target_time = '2026-12-20 07:25:58.965808+00'
+recovery_target_action = 'promote'
 ```
-To recover to a specific timestamp, restore the base backup and set `recovery_target_time` in `postgresql.auto.conf`.
+
+Create an empty `recovery.signal` in the copy and start it on its own private socket and port. Keep production clients disconnected. Inspect the database log for the recovery stop time and verify `pg_is_in_recovery()` is false. Only the earlier write should be visible. Check the wallet ledger and workload state, restore matching artifacts, and verify a new write before any cutover. Reconfigure archiving for the new timeline before accepting production traffic.
 
 ## 2. Control-Plane Leader Failover & Graceful Draining
 - **Leadership Lease:** Active leader holds `scheduler_leases` row `scheduler_leader` with `ttl=15s`.

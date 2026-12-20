@@ -118,8 +118,6 @@ async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
         ]
     }
 
-@router.api_route("/web/{app_name}/{function_name}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
-@router.api_route("/web/{app_name}/{function_name}/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
 async def handle_web_endpoint_call(app_name: str, function_name: str, request: Request, subpath: str = ""):
     key = f"{app_name}/{function_name}"
     if key not in state.web_endpoints:
@@ -313,6 +311,13 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         return output
 
     return {"status": "COMPLETED"}
+
+
+# FastAPI assigns one operation ID per route. Register each HTTP method
+# separately so generated clients can address every operation unambiguously.
+for path in ("/web/{app_name}/{function_name}/{subpath:path}", "/web/{app_name}/{function_name}"):
+    for method in ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+        router.add_api_route(path, handle_web_endpoint_call, methods=[method])
 
 
 @router.websocket("/web/{app_name}/{function_name}")

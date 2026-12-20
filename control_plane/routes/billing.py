@@ -1,3 +1,5 @@
+import csv
+import io
 import hmac
 import hashlib
 import json
@@ -70,13 +72,16 @@ async def export_billing_usage(
     enforce_org_ownership(target_org, auth, "Billing export")
     txs = Database.list_transactions(target_org, limit=limit)
     if format.lower() == "csv":
-        lines = ["transaction_id,org_id,type,amount_usd,amount_cents,description,created_at"]
-        for t in txs:
-            desc = str(t.get("description") or "").replace(",", " ")
-            lines.append(
-                f"{t.get('transaction_id')},{t.get('org_id')},{t.get('type')},{t.get('amount_usd')},{t.get('amount_cents', 0)},{desc},{t.get('created_at')}"
-            )
-        return PlainTextResponse("\n".join(lines) + "\n", media_type="text/csv")
+        output = io.StringIO(newline="")
+        writer = csv.writer(output)
+        writer.writerow(("transaction_id", "org_id", "type", "amount_usd", "amount_cents", "description", "created_at"))
+        for tx in txs:
+            description = str(tx.get("description") or "")
+            if description.lstrip().startswith(("=", "+", "-", "@")):
+                description = "'" + description
+            writer.writerow((tx["transaction_id"], tx["org_id"], tx["type"], tx["amount_usd"],
+                             tx["amount_cents"], description, tx["created_at"]))
+        return PlainTextResponse(output.getvalue(), media_type="text/csv")
     return {"org_id": target_org, "transactions": txs}
 
 

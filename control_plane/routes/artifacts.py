@@ -2,10 +2,9 @@ import os
 import re
 import hashlib
 from pathlib import Path, PurePosixPath
-import tempfile
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import StreamingResponse
-from ..storage import publish_file
+from ..storage import publish_file, staged_upload
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
@@ -135,9 +134,8 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
     limit = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
     digest = hashlib.sha256()
     size_bytes = 0
-    staged = None
     try:
-        with tempfile.NamedTemporaryFile(dir=BLOBS_DIR, delete=False) as f:
+        with staged_upload(Path(BLOBS_DIR)) as f:
             staged = Path(f.name)
             async for chunk in request.stream():
                 size_bytes += len(chunk)
@@ -145,25 +143,23 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
                     raise HTTPException(status_code=413, detail="Request payload too large")
                 digest.update(chunk)
                 f.write(chunk)
+            f.flush()
 
-        actual_sha = digest.hexdigest()
-        if actual_sha != sha_clean:
-            raise HTTPException(status_code=400, detail="SHA256 checksum mismatch")
+            actual_sha = digest.hexdigest()
+            if actual_sha != sha_clean:
+                raise HTTPException(status_code=400, detail="SHA256 checksum mismatch")
 
-        existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
-        if existing:
-            return {
-                "status": "EXISTS",
-                "sha256": sha_clean,
-                "deduplicated": True,
-                "size_bytes": existing["size_bytes"],
-            }
-        await run_in_threadpool(publish_file, staged, blob_path)
+            existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
+            if existing:
+                return {
+                    "status": "EXISTS",
+                    "sha256": sha_clean,
+                    "deduplicated": True,
+                    "size_bytes": existing["size_bytes"],
+                }
+            await run_in_threadpool(publish_file, staged, blob_path)
     except ClientDisconnect:
         raise HTTPException(status_code=400, detail="Upload interrupted") from None
-    finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
 
     Database.save_artifact_blob(sha_clean, size_bytes, blob_path, auth["org_id"])
     return {

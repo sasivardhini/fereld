@@ -5,12 +5,13 @@ from typing import Any
 from fastapi import HTTPException
 
 from .database import Database
+from .storage import STAGING_DIRECTORY
 
 VOLUMES_DIR = Path("/tmp/fereld_volumes")
 
 
 def volume_path(name: str, subpath: str = "") -> Path:
-    if not isinstance(name, str) or name != name.strip() or name in ("", ".", "..") or "/" in name or "\\" in name:
+    if not isinstance(name, str) or name != name.strip() or name.casefold() in ("", ".", "..", STAGING_DIRECTORY) or "/" in name or "\\" in name:
         raise HTTPException(status_code=400, detail="Invalid volume name")
     root = VOLUMES_DIR.resolve()
     base = root / name
