@@ -169,6 +169,25 @@ def test_check_sh_json_spacing_and_negation_guards():
     assert p2.stdout.strip() == "I do not know"
     assert "DISPATCH-42" not in p2.stdout
 
+    # Exact token matching: ABC123 must NOT match ABC1234 or XABC123, and MUST match ABC123
+    p3_bad = subprocess.run(
+        ["sh", "-c", f'{helper_block}\nprintf \'%s\' "The code is ABC1234" | contains_exact_token ABC123'],
+        capture_output=True, text=True,
+    )
+    assert p3_bad.returncode != 0
+
+    p3_bad2 = subprocess.run(
+        ["sh", "-c", f'{helper_block}\nprintf \'%s\' "XABC123" | contains_exact_token ABC123'],
+        capture_output=True, text=True,
+    )
+    assert p3_bad2.returncode != 0
+
+    p3_ok = subprocess.run(
+        ["sh", "-c", f'{helper_block}\nprintf \'%s\' "The code is ABC123." | contains_exact_token ABC123'],
+        capture_output=True, text=True,
+    )
+    assert p3_ok.returncode == 0
+
 
 def test_cli_verify_ai_command(tmp_path: Path):
     suite_file = tmp_path / "suite.yaml"
@@ -254,8 +273,21 @@ def test_html_report_model_drift_and_agency_summary(tmp_path: Path):
 def test_distributed_rejects_loopback_master_for_multinode():
     import pytest
 
-    with pytest.raises(ValueError, match="non-loopback"):
-        build_ddp_env(node_rank=0, nnodes=2, master_addr="127.0.0.1")
+    for addr in ("127.0.0.1", "127.0.1.1", "localhost", "localhost.localdomain", "::1", "0.0.0.0"):
+        with pytest.raises(ValueError, match="non-loopback"):
+            build_ddp_env(node_rank=0, nnodes=2, master_addr=addr)
 
     env = build_ddp_env(node_rank=0, nnodes=2, master_addr="127.0.0.1", allow_loopback=True)
     assert env["MASTER_ADDR"] == "127.0.0.1"
+
+
+def test_exact_answer_tokens_and_exact_string_reject_prefix_matches():
+    tok_case = {"id": "exact-tok", "expected_answer_tokens": ["ABC123"]}
+    assert evaluate_case(tok_case, 200, json.dumps({"answer": "ABC1234"}), 5.0)["passed"] is False
+    assert evaluate_case(tok_case, 200, json.dumps({"answer": "XABC123"}), 5.0)["passed"] is False
+    assert evaluate_case(tok_case, 200, json.dumps({"answer": "The code is ABC123."}), 5.0)["passed"] is True
+
+    exact_case = {"id": "exact-str", "expected_answer_exact": "ABC123"}
+    assert evaluate_case(exact_case, 200, json.dumps({"answer": "ABC1234"}), 5.0)["passed"] is False
+    assert evaluate_case(exact_case, 200, json.dumps({"answer": "The code is ABC123"}), 5.0)["passed"] is False
+    assert evaluate_case(exact_case, 200, json.dumps({"answer": " ABC123 \n"}), 5.0)["passed"] is True

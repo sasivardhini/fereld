@@ -18,7 +18,7 @@ cases:
     identity: alice
     question: What is the warehouse dispatch reference?
     expected_status: 200
-    expected_answer_contains:
+    expected_answer_tokens:
       - DISPATCH
     expected_citations:
       - Operations handbook, section 4.2

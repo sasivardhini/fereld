@@ -103,6 +103,13 @@ def _contains_negated_term(text: str, term: str) -> bool:
     return bool(_NEGATION_RE.search(window))
 
 
+def _contains_exact_token(text: str, token: str) -> bool:
+    if not token:
+        return False
+    pattern = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])", re.I)
+    return bool(pattern.search(text))
+
+
 def _diagnose(stage: str, reason: str) -> Dict[str, str]:
     remediations = {
         "endpoint_error": "Verify the target AI service is running, reachable, and returning valid JSON.",
@@ -222,7 +229,45 @@ def evaluate_case(
                 "diagnosis": _diagnose(stage, f"Expected citation {c_str!r} not found in {citations!r}"),
             }
 
-    # 5. Expected answer substrings with negation guard.
+    # 5. Expected answer exact string, exact tokens, and substrings with negation guard.
+    expected_exact = case.get("expected_answer_exact")
+    if expected_exact is not None and answer.strip() != str(expected_exact).strip():
+        return {
+            "id": cid,
+            "name": str(case.get("name") or cid),
+            "identity": case.get("identity", "default"),
+            "passed": False,
+            "status_code": status_code,
+            "latency_ms": round(latency_ms, 2),
+            "diagnosis": _diagnose(
+                "negated_or_wrong_answer",
+                f"Expected exact answer {str(expected_exact).strip()!r}, got {answer.strip()!r}",
+            ),
+        }
+
+    for tok in case.get("expected_answer_tokens") or []:
+        t = str(tok)
+        if not _contains_exact_token(answer, t):
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer missing exact token {t!r}"),
+            }
+        if _contains_negated_term(answer, t):
+            return {
+                "id": cid,
+                "name": str(case.get("name") or cid),
+                "identity": case.get("identity", "default"),
+                "passed": False,
+                "status_code": status_code,
+                "latency_ms": round(latency_ms, 2),
+                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer negated expected token {t!r}: {answer[:160]!r}"),
+            }
+
     for term in case.get("expected_answer_contains") or []:
         t = str(term)
         if t.lower() not in answer.lower():

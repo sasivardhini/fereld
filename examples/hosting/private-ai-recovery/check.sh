@@ -67,6 +67,30 @@ extract_json_string() {
   }'
 }
 
+# Match an exact reference token bounded by non-identifier characters so
+# ABC123 matches "ABC123." or "ABC123" but not "ABC1234" or "XABC123".
+contains_exact_token() {
+  tok="$1"
+  awk -v tok="$tok" '{ s = s (NR > 1 ? "\n" : "") $0 }
+  END {
+    tlen = length(tok)
+    if (tlen == 0) exit 1
+    start = 1
+    while (1) {
+      rest = substr(s, start)
+      idx = index(rest, tok)
+      if (idx == 0) exit 1
+      abs = start + idx - 1
+      before = (abs > 1) ? substr(s, abs - 1, 1) : ""
+      after = (abs + tlen <= length(s)) ? substr(s, abs + tlen, 1) : ""
+      if ((before == "" || before !~ /[A-Za-z0-9_-]/) && (after == "" || after !~ /[A-Za-z0-9_-]/)) {
+        exit 0
+      }
+      start = abs + 1
+    }
+  }'
+}
+
 # 1. Model weights and identity survived (no network access is needed).
 curl -sS "$MODEL/api/tags" > "$TMP/tags" || fail "model server reachable"
 tags_compact=$(json_compact < "$TMP/tags")
@@ -96,7 +120,7 @@ alice=$(post "$ALICE_TOKEN" /rpc/search "{\"query_embedding\":$vec,\"k\":1}")
 [ "$(cat "$TMP/status")" = 200 ] || fail "alice search: $alice"
 alice_compact=$(printf '%s' "$alice" | json_compact)
 echo "$alice_compact" | grep -q '"citation":"Operations handbook, section 4.2"' || fail "alice retrieves cited source: $alice"
-echo "$alice_compact" | grep -q "$EXPECTED_CODE" || fail "retrieved passage contains the reference"
+printf '%s' "$alice_compact" | contains_exact_token "$EXPECTED_CODE" || fail "retrieved passage contains the exact reference"
 pass "authorized user retrieves the cited document"
 
 # 5. Permissions survived: bob cannot see or write to the operations document.
@@ -115,7 +139,7 @@ prompt="Answer using only this source. Reply with the reference only. Source: $p
 curl -sS "$MODEL/api/generate" -d "{\"model\":\"qwen2.5:0.5b\",\"prompt\":\"$prompt\",\"stream\":false,\"options\":{\"temperature\":0,\"seed\":7}}" > "$TMP/answer" \
   || fail "generate answer"
 answer_text=$(extract_json_string "response" < "$TMP/answer") || fail "missing response field in model output: $(cat "$TMP/answer")"
-printf '%s' "$answer_text" | grep -q "$EXPECTED_CODE" || fail "answer response missing $EXPECTED_CODE: $answer_text"
+printf '%s' "$answer_text" | contains_exact_token "$EXPECTED_CODE" || fail "answer response missing exact reference $EXPECTED_CODE: $answer_text"
 if printf '%s' "$answer_text" | grep -qiE '(^|[^a-z])(not|isn'\''t|never|incorrect|wrong|cannot|can'\''t|unable|denied|false|no)([^a-z]|$)'; then
   fail "answer response negates or rejects expected reference: $answer_text"
 fi

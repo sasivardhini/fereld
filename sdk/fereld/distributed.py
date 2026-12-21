@@ -1,6 +1,7 @@
 """Multi-node PyTorch DDP / torchrun environment and command builders for Fereld GPU workers."""
 from __future__ import annotations
 
+import ipaddress
 from typing import Dict, List
 
 
@@ -24,8 +25,17 @@ def build_ddp_env(
     if not isinstance(master_addr, str) or not master_addr.strip():
         raise ValueError("master_addr is required")
     addr = master_addr.strip()
-    if nnodes > 1 and not allow_loopback and addr.lower() in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("Multi-node training (nnodes > 1) requires a non-loopback master_addr")
+    if nnodes > 1 and not allow_loopback:
+        low = addr.lower()
+        is_local = low in ("localhost", "localhost.localdomain")
+        if not is_local:
+            try:
+                ip = ipaddress.ip_address(addr.strip("[]"))
+                is_local = ip.is_loopback or ip.is_unspecified
+            except ValueError:
+                is_local = False
+        if is_local:
+            raise ValueError("Multi-node training (nnodes > 1) requires a non-loopback master_addr")
     if not 1 <= int(master_port) <= 65535:
         raise ValueError("master_port must be between 1 and 65535")
 
