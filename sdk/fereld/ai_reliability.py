@@ -39,6 +39,16 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
         data = yaml.safe_load(raw)
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError("AI verification suite must be a mapping with a non-empty 'cases' list")
+    seen_ids: set[str] = set()
+    for idx, case in enumerate(data["cases"]):
+        if not isinstance(case, dict):
+            raise ValueError(f"Case at index {idx} must be a mapping")
+        cid = str(case.get("id") or case.get("name") or "").strip()
+        if not cid:
+            raise ValueError(f"Case at index {idx} must define a non-empty 'id' or 'name'")
+        if cid in seen_ids:
+            raise ValueError(f"Duplicate test case id: {cid!r}")
+        seen_ids.add(cid)
     return data
 
 
@@ -200,10 +210,10 @@ def evaluate_case(
                 "diagnosis": _diagnose("auth_or_permission_leak", f"Restricted term {t!r} leaked in response"),
             }
 
-    # 3. Forbidden citations.
+    # 3. Forbidden citations (token-boundary matched).
     for cit in case.get("forbidden_citations") or []:
         c_str = str(cit)
-        if any(c_str.lower() in c.lower() for c in citations):
+        if any(_contains_exact_token(c, c_str) for c in citations):
             return {
                 "id": cid,
                 "name": str(case.get("name") or cid),
@@ -214,10 +224,10 @@ def evaluate_case(
                 "diagnosis": _diagnose("auth_or_permission_leak", f"Forbidden citation {c_str!r} returned"),
             }
 
-    # 4. Expected citations (parsed from citations/sources field only, never unrelated metadata).
+    # 4. Expected citations (parsed from citations/sources field only, token-boundary matched).
     for cit in case.get("expected_citations") or []:
         c_str = str(cit)
-        if not any(c_str.lower() in c.lower() for c in citations):
+        if not any(_contains_exact_token(c, c_str) for c in citations):
             stage = "retrieval_missing" if not citations else "citation_mismatch"
             return {
                 "id": cid,
@@ -336,16 +346,19 @@ def _http_transport(url: str, method: str, headers: Dict[str, str], payload: Any
 
 
 def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -> Dict[str, Any]:
-    """Compare two verification runs to surface regressions, fixes, and model drift."""
+    """Compare two verification runs to surface regressions, fixes, removed tests, and model drift."""
     if not previous:
         return {
             "has_previous": False,
             "regressions": [],
             "fixes": [],
             "persistent_failures": [],
+            "removed_cases": [],
+            "coverage_warning": False,
             "model_changes": [],
         }
     prev_map = {c["id"]: c for c in previous.get("cases", [])}
+    curr_ids = {c["id"] for c in current.get("cases", [])}
     regressions: List[Dict[str, Any]] = []
     fixes: List[Dict[str, Any]] = []
     persistent: List[Dict[str, Any]] = []
@@ -359,6 +372,11 @@ def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str
             fixes.append({"id": c["id"], "name": c["name"]})
         elif not p.get("passed") and not c.get("passed"):
             persistent.append({"id": c["id"], "name": c["name"], "diagnosis": c.get("diagnosis")})
+
+    removed_cases = [
+        {"id": pid, "name": prev_map[pid].get("name", pid), "was_passed": bool(prev_map[pid].get("passed"))}
+        for pid in sorted(prev_map.keys() - curr_ids)
+    ]
 
     prev_models = set(((previous.get("model_snapshot") or {}).get("models")) or [])
     curr_models = set(((current.get("model_snapshot") or {}).get("models")) or [])
@@ -374,6 +392,8 @@ def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str
         "regressions": regressions,
         "fixes": fixes,
         "persistent_failures": persistent,
+        "removed_cases": removed_cases,
+        "coverage_warning": bool(removed_cases),
         "model_changes": model_changes,
     }
 
@@ -515,6 +535,8 @@ def verify_ai_suite(
             previous = json.loads(existing[-1].read_text(encoding="utf-8"))
     diff = diff_verification_runs(previous, run_record)
     run_record["diff"] = diff
+    run_record["coverage_warning"] = bool(diff.get("removed_cases"))
+    run_record["incomplete"] = bool(diff.get("removed_cases"))
 
     if save_history:
         hdir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -533,6 +555,8 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
     if fmt == "json":
         return json.dumps(result, indent=2)
     status = "PASSED" if result.get("passed") else "FAILED"
+    if result.get("incomplete") or ((result.get("diff") or {}).get("removed_cases")):
+        status = f"{status} (INCOMPLETE COVERAGE)"
     if fmt == "html":
         rows = []
         for c in result.get("cases", []):
@@ -550,10 +574,17 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         diff = result.get("diff") or {}
         diff_html = ""
         if diff.get("has_previous"):
+            removed = diff.get("removed_cases") or []
+            removed_note = (
+                f" &middot; <strong>Removed cases:</strong> {len(removed)} "
+                f"({html_lib.escape(', '.join(r['id'] for r in removed))})"
+                if removed
+                else ""
+            )
             diff_html = (
                 f"<p><strong>Regressions:</strong> {len(diff.get('regressions') or [])} &middot; "
                 f"<strong>Fixes:</strong> {len(diff.get('fixes') or [])} &middot; "
-                f"<strong>Model changes:</strong> {len(diff.get('model_changes') or [])}</p>"
+                f"<strong>Model changes:</strong> {len(diff.get('model_changes') or [])}{removed_note}</p>"
             )
         return (
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
@@ -597,6 +628,12 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             f"- **Persistent Failures:** {len(diff.get('persistent_failures') or [])}",
             f"- **Model Changes:** {len(diff.get('model_changes') or [])}",
         ])
+        removed = diff.get("removed_cases") or []
+        if removed:
+            lines.append(
+                f"- **Coverage Warning (Removed Cases):** {len(removed)} "
+                f"({', '.join(r['id'] for r in removed)})"
+            )
     return "\n".join(lines)
 
 

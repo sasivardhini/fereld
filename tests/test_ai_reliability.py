@@ -11,6 +11,7 @@ from pathlib import Path
 from fereld.ai_reliability import (
     diff_verification_runs,
     evaluate_case,
+    load_ai_suite,
     render_ai_verification_report,
     summarize_agency_history,
     verify_ai_suite,
@@ -291,3 +292,56 @@ def test_exact_answer_tokens_and_exact_string_reject_prefix_matches():
     assert evaluate_case(exact_case, 200, json.dumps({"answer": "ABC1234"}), 5.0)["passed"] is False
     assert evaluate_case(exact_case, 200, json.dumps({"answer": "The code is ABC123"}), 5.0)["passed"] is False
     assert evaluate_case(exact_case, 200, json.dumps({"answer": " ABC123 \n"}), 5.0)["passed"] is True
+
+
+def test_exact_citation_matching_duplicate_ids_and_removed_cases(tmp_path: Path):
+    import pytest
+
+    # 1. Exact citation matching: "section 4.2" must NOT match "section 4.20".
+    cit_case = {"id": "cit-exact", "expected_citations": ["section 4.2"]}
+    bad = evaluate_case(cit_case, 200, json.dumps({"answer": "ok", "citations": ["Operations handbook, section 4.20"]}), 5.0)
+    assert bad["passed"] is False
+    assert bad["diagnosis"]["stage"] == "citation_mismatch"
+    good = evaluate_case(cit_case, 200, json.dumps({"answer": "ok", "citations": ["Operations handbook, section 4.2"]}), 5.0)
+    assert good["passed"] is True
+
+    # 2. Duplicate test IDs must be rejected.
+    with pytest.raises(ValueError, match="Duplicate test case id"):
+        load_ai_suite({
+            "name": "dup",
+            "cases": [
+                {"id": "same-id", "question": "q1"},
+                {"id": "same-id", "question": "q2"},
+            ],
+        })
+
+    # 3. Removed tests must be surfaced as coverage warnings / incomplete coverage.
+    hdir = tmp_path / "hist"
+    verify_ai_suite(
+        {
+            "name": "cov",
+            "cases": [
+                {"id": "c1", "question": "q1", "expected_answer_tokens": ["OK"]},
+                {"id": "c2", "question": "q2", "expected_answer_tokens": ["OK"]},
+            ],
+        },
+        transport=lambda u, m, h, p: (200, json.dumps({"answer": "OK"})),
+        history_dir=hdir,
+    )
+    r2 = verify_ai_suite(
+        {
+            "name": "cov",
+            "cases": [
+                {"id": "c1", "question": "q1", "expected_answer_tokens": ["OK"]},
+            ],
+        },
+        transport=lambda u, m, h, p: (200, json.dumps({"answer": "OK"})),
+        history_dir=hdir,
+    )
+    assert r2["coverage_warning"] is True
+    assert r2["incomplete"] is True
+    assert len(r2["diff"]["removed_cases"]) == 1
+    assert r2["diff"]["removed_cases"][0]["id"] == "c2"
+    md = render_ai_verification_report(r2)
+    assert "INCOMPLETE COVERAGE" in md
+    assert "Removed Cases" in md
