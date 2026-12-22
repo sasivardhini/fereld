@@ -1,4 +1,4 @@
-"""Behavioral tests for Category 3: Worker Management."""
+"""Worker registration, enrollment and verification tests."""
 from __future__ import annotations
 
 import asyncio

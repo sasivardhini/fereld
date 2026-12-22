@@ -1,4 +1,4 @@
-"""Behavioral and scale qualification tests for Category 2: Task Scheduling."""
+"""Task scheduling tests, including a large multi-worker run."""
 from __future__ import annotations
 
 import statistics

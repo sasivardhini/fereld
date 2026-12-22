@@ -1,4 +1,4 @@
-"""Behavioral tests covering Category 5: Application Hosting."""
+"""Hosted app, webhook, manifest drift and worker placement tests."""
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +37,7 @@ from control_plane.routes.hosting import (  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 
 
-class ApplicationHostingCompleteTests(IsolatedDatabaseTestCase):
+class ApplicationHostingTests(IsolatedDatabaseTestCase):
     def test_project_env_app_templates_discovery_and_gateway_config(self):
         org_a = Database.create_organization("host-org-a")["org_id"]
         org_b = Database.create_organization("host-org-b")["org_id"]

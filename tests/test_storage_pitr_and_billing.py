@@ -1,4 +1,4 @@
-"""Behavioral tests covering Categories 7, 8 (PITR), 10, 12, 14, and 16."""
+"""Storage isolation, PostgreSQL PITR, model registry, billing and metrics tests."""
 from __future__ import annotations
 
 import asyncio
@@ -46,8 +46,8 @@ from scripts.postgres_pitr import prepare_pitr_data_dir  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 
 
-class RemainingCategoriesCompleteTests(IsolatedDatabaseTestCase):
-    def test_cat7_storage_artifacts_dict_and_queue_isolation(self):
+class StoragePitrAndBillingTests(IsolatedDatabaseTestCase):
+    def test_storage_artifacts_dict_and_queue_isolation(self):
         org_a = Database.create_organization("st-org-a")["org_id"]
         org_b = Database.create_organization("st-org-b")["org_id"]
         auth_a = {"org_id": org_a, "role": "member"}
@@ -78,7 +78,7 @@ class RemainingCategoriesCompleteTests(IsolatedDatabaseTestCase):
         popped = asyncio.run(queue_pop_item("jobs", auth=auth_a))
         self.assertEqual(popped["item"]["id"], 1)
 
-    def test_cat8_postgres_pitr_preparation(self):
+    def test_postgres_pitr_preparation(self):
         with tempfile.TemporaryDirectory() as tmp:
             pgdata = Path(tmp) / "pgdata"
             wal = Path(tmp) / "wal"
@@ -95,7 +95,7 @@ class RemainingCategoriesCompleteTests(IsolatedDatabaseTestCase):
             self.assertIn("recovery_target_time = '2026-12-18T10:00:00+00:00'", conf_text)
             self.assertIn("recovery_target_action = 'promote'", conf_text)
 
-    def test_cat10_and_cat12_ai_model_registry_and_cloud_plan(self):
+    def test_ai_model_registry_and_cloud_plan(self):
         org = Database.create_organization("ai-cloud-org")["org_id"]
         admin_auth = {"org_id": org, "role": "admin", "is_root_admin": True}
         ro_auth = {"org_id": org, "role": "read_only"}
@@ -114,7 +114,7 @@ class RemainingCategoriesCompleteTests(IsolatedDatabaseTestCase):
         self.assertEqual(plan["status"], "PLANNED_DRY_RUN")
         self.assertEqual(plan["skypilot_spec"]["resources"]["accelerators"], "A100:2")
 
-    def test_cat14_and_cat16_billing_stripe_and_observability_ops(self):
+    def test_billing_stripe_and_observability_ops(self):
         org = Database.create_organization("bill-obs-org")["org_id"]
         root_admin = {"org_id": org, "role": "admin", "is_root_admin": True}
         org_admin = {"org_id": org, "role": "admin", "is_root_admin": False}
@@ -141,7 +141,7 @@ class RemainingCategoriesCompleteTests(IsolatedDatabaseTestCase):
             _verify_stripe_signature(raw, f"t={ts},v1=deadbeef", sec)
         self.assertEqual(ctx_sig.exception.status_code, 401)
 
-        # Category 16 Observability & Ops
+        # Metrics and operations
         self.assertEqual(health_live()["status"], "ok")
         self.assertEqual(health_ready()["status"], "ready")
         metrics_resp = asyncio.run(prometheus_metrics())

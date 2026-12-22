@@ -39,7 +39,4 @@ Lint with `ruff check control_plane scripts sdk/fereld`.
 - Keep each pull request to one change, and explain the problem it solves.
 - Add or update a test that fails without your change.
 - CI must pass before a pull request is merged.
-
-## Using AI tools
-
-Using AI assistants is fine; much of this project was written with them. You are responsible for what you submit: read it, run it, and be able to explain it in review. Say in the pull request if a large part was generated. Pull requests that look unreviewed by their author will be closed.
+- You are responsible for what you submit: read it, run it, and be able to explain it in review.

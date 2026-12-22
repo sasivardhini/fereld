@@ -1,4 +1,4 @@
-"""Behavioral tests covering Category 15: Dashboard and Developer Experience."""
+"""Dashboard, shell authentication and TypeScript SDK build tests."""
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +25,7 @@ class _FakeShellWS:
         self.closed.append((code, reason))
 
 
-class DashboardAndDxCompleteTests(IsolatedDatabaseTestCase):
+class DashboardAndSdkBuildTests(IsolatedDatabaseTestCase):
     def test_react_dashboard_spa_and_api_status_and_shell_auth(self):
         dist_index = ROOT / "dashboard-ui" / "dist" / "index.html"
         self.assertTrue(dist_index.is_file(), "dashboard-ui/dist/index.html must be built")

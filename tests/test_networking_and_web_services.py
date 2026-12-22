@@ -1,4 +1,4 @@
-"""Behavioral tests covering Category 6: Networking and Web Services."""
+"""Gateway configuration and web endpoint isolation tests."""
 from __future__ import annotations
 
 import asyncio

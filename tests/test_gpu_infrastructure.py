@@ -1,4 +1,4 @@
-"""Behavioral tests covering Category 4: GPU Infrastructure."""
+"""GPU inventory, scheduling, distributed training and autoscaler tests."""
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +23,7 @@ from sdk.fereld.distributed import build_ddp_env, torchrun_command  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 
 
-class GpuInfrastructureCompleteTests(IsolatedDatabaseTestCase):
+class GpuInfrastructureTests(IsolatedDatabaseTestCase):
     def test_gpu_inventory_route_and_multi_gpu_scheduling(self):
         gpus = [
             {"uuid": "GPU-1111", "name": "NVIDIA A100", "vram_gb": 80.0},

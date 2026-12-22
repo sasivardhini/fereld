@@ -1,4 +1,4 @@
-"""Behavioral tests covering Category 11: AI Agents and Sandboxes."""
+"""Sandbox lifecycle, approval gate, browser session and MCP tests."""
 from __future__ import annotations
 
 import asyncio
@@ -54,7 +54,7 @@ class _FakeWorkerWS:
                 state.set_sandbox_response(req_id, {"status": "TERMINATED"})
 
 
-class AgentsAndSandboxesCompleteTests(IsolatedDatabaseTestCase):
+class AgentsAndSandboxesTests(IsolatedDatabaseTestCase):
     def setUp(self):
         super().setUp()
         state.workers.clear()
