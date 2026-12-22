@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+`fereld verify-ai` no longer passes runs that did not prove what they claim. Existing suites may start failing:
+
+- A run fails when a case from an earlier run is missing, and keeps failing until the case returns. After removing a case on purpose, run once with `--accept-removed`.
+- A case fails, without sending a request, when its identity has no credentials or is not defined under `identities`. `anonymous` and `default` need no definition.
+- `forbidden_answer_terms` and `forbidden_citations` cover the whole response, not only `answer_field` and `citations_field`.
+- When a case sets `expected_citations`, every other cited source must be approved too. List valid sources in `allowed_citations` (per case or for the suite), or set `allow_extra_citations: true` on the case.
+
 ## 1.8.0
 
 - The Python distribution includes the control plane and agent and requires Python 3.10 or later. Start it with `fereld setup` and stop it with `fereld stop`.

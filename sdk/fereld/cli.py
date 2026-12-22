@@ -1119,6 +1119,11 @@ def main():
     vai_parser.add_argument("--history-dir", default="", help="Directory for historical verification runs")
     vai_parser.add_argument("--webhook", default="", help="Webhook URL to alert when verification fails")
     vai_parser.add_argument("--no-history", action="store_true", help="Do not persist run history")
+    vai_parser.add_argument(
+        "--accept-removed",
+        action="store_true",
+        help="Approve the current case list as the new baseline after deliberately removing cases",
+    )
 
     agency_parser = subparsers.add_parser("agency-summary", help="Summarize latest AI verification runs across all client suites")
     agency_parser.add_argument("--history-dir", default="", help="Root directory for AI verification history")
@@ -1530,6 +1535,7 @@ def main():
             history_dir=getattr(args, "history_dir", "") or None,
             webhook_url=getattr(args, "webhook", "") or None,
             save_history=not getattr(args, "no_history", False),
+            accept_removed=getattr(args, "accept_removed", False),
         )
         fmt = "json" if getattr(args, "json", False) else ("html" if getattr(args, "html", False) else "markdown")
         out_txt = render_ai_verification_report(res, fmt=fmt)

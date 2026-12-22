@@ -342,11 +342,127 @@ class AiReliabilityTests(unittest.TestCase):
             )
             self.assertTrue(r2["coverage_warning"])
             self.assertTrue(r2["incomplete"])
+            self.assertFalse(r2["passed"])
             self.assertEqual(len(r2["diff"]["removed_cases"]), 1)
             self.assertEqual(r2["diff"]["removed_cases"][0]["id"], "c2")
             md = render_ai_verification_report(r2)
             self.assertIn("INCOMPLETE COVERAGE", md)
             self.assertIn("Removed Cases", md)
+
+    def _run(self, cases, history_dir, body=None, **kwargs):
+        reply = json.dumps(body if body is not None else {"answer": "OK"})
+        return verify_ai_suite(
+            {"name": "cov", "cases": cases, **kwargs.pop("suite", {})},
+            transport=lambda u, m, h, p: (200, reply),
+            history_dir=history_dir,
+            **kwargs,
+        )
+
+    def test_removed_case_fails_every_run_until_accepted(self):
+        c1 = {"id": "c1", "question": "q1", "expected_answer_tokens": ["OK"]}
+        c2 = {"id": "c2", "question": "q2", "expected_answer_tokens": ["OK"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(self._run([c1, c2], tmp)["passed"])
+            # Repeating the shortened suite must not turn it into the new baseline.
+            for _ in range(3):
+                res = self._run([c1], tmp)
+                self.assertFalse(res["passed"])
+                self.assertTrue(res["incomplete"])
+                self.assertEqual([c["id"] for c in res["diff"]["removed_cases"]], ["c2"])
+                self.assertIn("FAILED (INCOMPLETE COVERAGE)", render_ai_verification_report(res))
+            # Restoring the case clears the failure.
+            self.assertTrue(self._run([c1, c2], tmp)["passed"])
+            # A deliberate removal is approved once and then stays approved.
+            self.assertTrue(self._run([c1], tmp, accept_removed=True)["passed"])
+            after = self._run([c1], tmp)
+            self.assertTrue(after["passed"])
+            self.assertFalse(after["incomplete"])
+
+    def test_case_without_credentials_fails_and_is_not_sent(self):
+        sent = []
+
+        def transport(url, method, headers, payload):
+            sent.append(headers)
+            return 403, "{}"
+
+        os.environ.pop("FERELD_TEST_UNSET", None)
+        identities = {
+            "unset-env": {"token_env": "FERELD_TEST_UNSET"},
+            "unexpanded": {"token": "${FERELD_TEST_UNSET}"},
+            "blank": {"token": ""},
+            "blank-header": {"headers": {"X-Api-Key": "${FERELD_TEST_UNSET:-}"}},
+        }
+        for name in [*identities, "undeclared"]:
+            with self.subTest(identity=name):
+                res = verify_ai_suite(
+                    {"name": "ids", "identities": identities,
+                     "cases": [{"id": "x", "identity": name, "question": "q", "expected_status": 403}]},
+                    transport=transport,
+                    save_history=False,
+                )
+                self.assertFalse(res["passed"])
+                self.assertEqual(res["cases"][0]["diagnosis"]["stage"], "identity_unverified")
+        self.assertEqual(sent, [])
+
+        # Real credentials and deliberately anonymous cases still run.
+        for name, cfg in (("bob", {"token": "t"}), ("anonymous", {})):
+            res = verify_ai_suite(
+                {"name": "ids", "identities": {name: cfg},
+                 "cases": [{"id": "x", "identity": name, "question": "q", "expected_status": 403}]},
+                transport=transport,
+                save_history=False,
+            )
+            self.assertTrue(res["passed"])
+        self.assertEqual([h.get("Authorization") for h in sent], ["Bearer t", None])
+
+    def test_forbidden_content_is_found_anywhere_in_the_response(self):
+        case = {"id": "acl", "answer_field": "0.body", "forbidden_answer_terms": ["ABC123"],
+                "forbidden_citations": ["Operations handbook"]}
+        public = {"body": "Public", "citation": "Notice"}
+        leaks = {
+            "second row": [public, {"body": "Code ABC123", "citation": "Notice"}],
+            "metadata": [{**public, "metadata": {"hint": ["abc123"]}}],
+            "second row citation": [public, {"body": "x", "citation": "Operations handbook, section 4.2"}],
+        }
+        for name, body in leaks.items():
+            with self.subTest(leak=name):
+                res = evaluate_case(case, 200, json.dumps(body), 1.0)
+                self.assertFalse(res["passed"])
+                self.assertEqual(res["diagnosis"]["stage"], "auth_or_permission_leak")
+        self.assertTrue(evaluate_case(case, 200, json.dumps([public, public]), 1.0)["passed"])
+        # A narrow citations_field must not hide a forbidden source either.
+        nested = {"results": [{"citations": ["Notice"]}, {"sources": [{"title": "Operations handbook"}]}]}
+        self.assertFalse(
+            evaluate_case({**case, "citations_field": "results.0.citations"}, 200, json.dumps(nested), 1.0)["passed"]
+        )
+        # Refusing by name is not a citation.
+        refusal = {"answer": "You cannot read the Operations handbook.", "citations": []}
+        self.assertTrue(evaluate_case({**case, "answer_field": "answer"}, 200, json.dumps(refusal), 1.0)["passed"])
+
+    def test_every_cited_source_must_be_approved(self):
+        case = {"id": "cit", "expected_citations": ["Chapter 4"]}
+
+        def run(citations, **extra):
+            body = json.dumps({"answer": "ok", "citations": citations})
+            return evaluate_case({**case, **extra}, 200, body, 1.0)
+
+        for extra in ("Chapter 99", {"citation": "Chapter 99"}, {"page": 99}, 99):
+            for citations in (["Chapter 4", extra], [extra, "Chapter 4"]):
+                with self.subTest(citations=citations):
+                    res = run(citations)
+                    self.assertFalse(res["passed"])
+                    self.assertEqual(res["diagnosis"]["stage"], "unapproved_citation")
+        self.assertTrue(run(["Chapter 4", "Chapter 4"])["passed"])
+        self.assertTrue(run([{"id": 1, "title": "Manual", "citation": "Chapter 4"}])["passed"])
+        self.assertTrue(run(["Chapter 4", "Chapter 5"], allowed_citations=["Chapter 5"])["passed"])
+        self.assertFalse(run(["Chapter 5"], allowed_citations=["Chapter 5"])["passed"])
+        self.assertTrue(run(["Chapter 4", "Chapter 99"], allow_extra_citations=True)["passed"])
+
+        # allowed_citations can be set once for the whole suite.
+        body = {"answer": "ok", "citations": ["Chapter 4", "Chapter 5"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(self._run([case], tmp, body, suite={"allowed_citations": ["Chapter 5"]})["passed"])
+            self.assertFalse(self._run([case], tmp, body)["passed"])
 
     def test_bundled_private_ai_recovery_suite_matches_postgrest_and_expected_code(self):
         suite_path = ROOT / "examples" / "hosting" / "private-ai-recovery" / "ai-suite.yaml"

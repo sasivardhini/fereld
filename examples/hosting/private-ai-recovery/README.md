@@ -60,6 +60,20 @@ fereld host restore --project private-ai-restored \
 For encrypted off-host storage and scheduled drills use `--restic` and
 `fereld host rehearse` as described in the [rehearsal guide](../../../docs/REHEARSAL.md).
 
+## What `verify-ai` checks
+
+[ai-suite.yaml](ai-suite.yaml) runs the same questions as Alice, Bob and an
+anonymous caller. A run passes only when:
+
+- every case from earlier runs is still there. After removing one on purpose,
+  run once with `--accept-removed`;
+- each named identity has its token set, so a refusal really tests that role;
+- forbidden terms and citations appear nowhere in the response;
+- every cited source is listed in `expected_citations` or `allowed_citations`.
+
+Earlier cases are remembered in the run history (`--history-dir`). Keep that
+directory between CI runs, or a removed case cannot be noticed.
+
 ## Measured run
 
 One run on Docker Desktop 29.5.2 (macOS, Apple Silicon, CPU only), Fereld 1.8.0 plus
