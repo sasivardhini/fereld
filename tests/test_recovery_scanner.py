@@ -38,7 +38,9 @@ volumes:
             p.write_text(compose_yaml, encoding="utf-8")
             res = scan_compose_project(tmp)
 
-        self.assertEqual(res["status"], "READY_WITH_WARNINGS")
+        self.assertEqual(res["status"], "NOT_ELIGIBLE_FOR_REHEARSAL")
+        self.assertFalse(res["planner_eligible"])
+        self.assertTrue(res["planner_blockers"])
         self.assertEqual(res["databases"], ["db", "qdrant"])
         self.assertEqual(res["ai_services"], ["ollama", "webui"])
         self.assertEqual(res["named_volumes"], ["pgdata"])
@@ -54,15 +56,44 @@ volumes:
 
         js = json.loads(render_recovery_report(res, fmt="json"))
         self.assertEqual(js["databases"], ["db", "qdrant"])
+        self.assertFalse(js["planner_eligible"])
 
-    def test_scan_clean_pinned_compose_project_is_ready(self):
-        clean_yaml = """
+    def test_scan_rejects_unpinned_postgres_matching_planner(self):
+        unpinned_yaml = """
 services:
+  web:
+    image: nginx:1.27
+    restart: always
   postgres:
-    image: postgres:16.4-alpine
+    image: postgres:17
     restart: always
     volumes:
       - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata: {}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "compose.yaml"
+            p.write_text(unpinned_yaml, encoding="utf-8")
+            res = scan_compose_project(p)
+
+        self.assertEqual(res["status"], "NOT_ELIGIBLE_FOR_REHEARSAL")
+        self.assertFalse(res["planner_eligible"])
+        self.assertIn("Use a digest-pinned official PostgreSQL image", res["planner_blockers"])
+
+    def test_scan_clean_digest_pinned_compose_project_is_ready(self):
+        clean_yaml = """
+services:
+  postgres:
+    image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  api:
+    image: postgrest/postgrest:v12.2.12@sha256:5f4ce744539bbba786b4e24dbbd95bdb2a956dcf568c5374995a0ff4a68f5bd2
+    restart: always
 volumes:
   pgdata: {}
 """
@@ -72,6 +103,8 @@ volumes:
             res = scan_compose_project(p)
 
         self.assertEqual(res["status"], "READY")
+        self.assertTrue(res["planner_eligible"])
+        self.assertEqual(res["planner_blockers"], [])
         self.assertEqual(res["warnings"], [])
 
 

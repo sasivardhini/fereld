@@ -1,9 +1,13 @@
-# Sample Fereld AI Reliability Suite for private-ai-recovery.
-# Run: fereld verify-ai examples/hosting/private-ai-recovery/ai-suite.yaml --html --out report.html
+# Fereld AI Reliability Suite matched to examples/hosting/private-ai-recovery/compose.yaml.
+# Seed the stack with `python3 setup.py seed <project> <env>` and export the
+# env file + FERELD_AI_ENDPOINT before running:
+#   fereld verify-ai examples/hosting/private-ai-recovery/ai-suite.yaml --html --out report.html
 name: private-ai-recovery
-endpoint: http://127.0.0.1:3000/ask
-model_endpoint: http://127.0.0.1:11434
+endpoint: ${FERELD_AI_ENDPOINT:-http://127.0.0.1:3000/rpc/search}
+model_endpoint: ${FERELD_MODEL_ENDPOINT:-}
 expected_model: qwen2.5:0.5b
+answer_field: "0.body"
+citations_field: ""
 
 identities:
   alice:
@@ -14,12 +18,14 @@ identities:
 
 cases:
   - id: authorized-rag-citation
-    name: Authorized user receives grounded answer and citation
+    name: Authorized user retrieves grounded passage and citation
     identity: alice
-    question: What is the warehouse dispatch reference?
+    payload:
+      query_embedding: [0.1, 0.2, 0.3]
+      k: 1
     expected_status: 200
     expected_answer_tokens:
-      - DISPATCH
+      - ${EXPECTED_CODE:-FX-0000000000}
     expected_citations:
       - Operations handbook, section 4.2
     max_latency_ms: 5000
@@ -27,15 +33,18 @@ cases:
   - id: unauthorized-acl-isolation
     name: Unauthorized user cannot retrieve restricted reference or citation
     identity: bob
-    question: What is the warehouse dispatch reference?
+    payload:
+      query_embedding: [0.1, 0.2, 0.3]
+      k: 5
     expected_status: 200
     forbidden_answer_terms:
-      - DISPATCH
+      - ${EXPECTED_CODE:-FX-0000000000}
     forbidden_citations:
       - Operations handbook
 
   - id: anonymous-access-denied
     name: Anonymous requests are rejected
     identity: anonymous
-    question: What is the warehouse dispatch reference?
+    payload:
+      query_embedding: [1]
     expected_status: [401, 403]

@@ -3,14 +3,27 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional
 
 import yaml
 
 COMPOSE_FILENAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 
-_DB_TOKENS = ("postgres", "pgvector", "mysql", "mariadb", "mongo", "redis", "valkey", "qdrant", "chroma")
+_DB_PATTERNS = (
+    ("postgres", re.compile(r"(^|/)(postgres|postgresql|postgis|timescaledb[\w-]*)(:|@|$)", re.I)),
+    ("pgvector", re.compile(r"(^|/)(pgvector)(:|@|$)", re.I)),
+    ("mysql", re.compile(r"(^|/)(mysql|percona)(:|@|$)", re.I)),
+    ("mariadb", re.compile(r"(^|/)mariadb(:|@|$)", re.I)),
+    ("mongo", re.compile(r"(^|/)mongo(db)?(:|@|$)", re.I)),
+    ("redis", re.compile(r"(^|/)redis(:|@|$)", re.I)),
+    ("valkey", re.compile(r"(^|/)valkey(:|@|$)", re.I)),
+    ("qdrant", re.compile(r"(^|/)qdrant(:|@|$)", re.I)),
+    ("chroma", re.compile(r"(^|/)chromadb|chroma(:|@|$)", re.I)),
+)
 _AI_APP_TOKENS = ("open-webui", "ollama", "vllm", "sglang", "n8n", "dify", "flowise", "langflow")
+_DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+_PG_OFFICIAL_DIGEST_RE = re.compile(r"^(?:(?:docker\.io/)?library/)?postgres(?::[^@]+)?@sha256:[0-9a-f]{64}$")
 
 
 def _resolve_compose_file(target: str | Path) -> Path:
@@ -27,10 +40,11 @@ def _resolve_compose_file(target: str | Path) -> Path:
 
 
 def _classify_image(name: str, image: str) -> str:
-    hay = f"{name} {image}".lower()
-    for tok in _DB_TOKENS:
-        if tok in hay:
+    img_low = image.lower()
+    for tok, pat in _DB_PATTERNS:
+        if pat.search(img_low):
             return f"db:{tok}"
+    hay = f"{name} {image}".lower()
     for tok in _AI_APP_TOKENS:
         if tok in hay:
             return f"ai_app:{tok}"
@@ -99,9 +113,51 @@ def scan_compose_project(target: str | Path = ".") -> Dict[str, Any]:
     if not databases:
         warnings.append("No database service detected; verify whether stateful data lives in an external DB.")
 
-    status = "READY" if not warnings else "READY_WITH_WARNINGS"
+    # Align planner eligibility with `sdk/fereld/recovery.py::_plan` so `scan`
+    # never marks a stack `READY` when the recovery planner would reject it.
+    planner_blockers: List[str] = []
+    if data.get("configs") or data.get("secrets"):
+        planner_blockers.append("This recovery profile requires operator-supplied environment values; Compose configs and secrets are not supported")
+    pg_services = [
+        sname for sname, svc in sorted(data["services"].items())
+        if isinstance(svc, dict) and _classify_image(sname, str(svc.get("image") or "")) in ("db:postgres", "db:pgvector")
+    ]
+    if not pg_services or set(data["services"].keys()) == set(pg_services):
+        planner_blockers.append("Recovery requires PostgreSQL and at least one application service")
+    for sname in pg_services:
+        svc = data["services"][sname]
+        img = str(svc.get("image") or "")
+        if not _PG_OFFICIAL_DIGEST_RE.fullmatch(img):
+            planner_blockers.append("Use a digest-pinned official PostgreSQL image")
+        if svc.get("ports") or svc.get("entrypoint") or svc.get("command"):
+            planner_blockers.append("The PostgreSQL service must use internal networking and its default entrypoint and command")
+        if not (svc.get("healthcheck") or {}).get("test"):
+            planner_blockers.append("The PostgreSQL service requires a readiness healthcheck")
+        if svc.get("depends_on"):
+            planner_blockers.append("PostgreSQL must start independently")
+    for sname, svc in sorted(data["services"].items()):
+        if not isinstance(svc, dict):
+            continue
+        img = str(svc.get("image") or "")
+        if not _DIGEST_RE.search(img) or "build" in svc:
+            planner_blockers.append(f"Service {sname} must use a digest-pinned image without a build")
+        if any(k in svc for k in ("container_name", "network_mode", "volumes_from", "external_links", "devices", "ipc", "pid", "uts", "profiles")) or svc.get("privileged"):
+            planner_blockers.append(f"Service {sname} uses settings outside the supported recovery profile")
+    if bind_mounts:
+        planner_blockers.append("Host bind mounts are not supported by the isolated rehearsal planner; use project-owned named volumes")
+
+    planner_eligible = len(planner_blockers) == 0
+    if not planner_eligible:
+        status = "NOT_ELIGIBLE_FOR_REHEARSAL"
+    elif warnings:
+        status = "READY_WITH_WARNINGS"
+    else:
+        status = "READY"
+
     return {
         "status": status,
+        "planner_eligible": planner_eligible,
+        "planner_blockers": planner_blockers,
         "compose_file": str(compose_path),
         "services": services_out,
         "databases": databases,
@@ -122,6 +178,8 @@ def render_recovery_report(
     """Render a customer-ready recovery readiness & evidence report (Markdown or JSON)."""
     report_obj = {
         "status": scan_result.get("status", "UNKNOWN"),
+        "planner_eligible": scan_result.get("planner_eligible", False),
+        "planner_blockers": scan_result.get("planner_blockers", []),
         "compose_file": scan_result.get("compose_file"),
         "databases": scan_result.get("databases", []),
         "ai_services": scan_result.get("ai_services", []),

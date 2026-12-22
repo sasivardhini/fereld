@@ -29,6 +29,26 @@ def _default_history_dir(suite_name: str) -> Path:
     return base / "fereld" / "ai-verifications" / _slug(suite_name)
 
 
+_ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_env_values(obj: Any) -> Any:
+    if isinstance(obj, str):
+        def _repl(m: re.Match[str]) -> str:
+            var, default = m.group(1), m.group(2)
+            val = os.environ.get(var)
+            if val is not None and val != "":
+                return val
+            return default if default is not None else m.group(0)
+
+        return _ENV_VAR_RE.sub(_repl, obj)
+    if isinstance(obj, list):
+        return [_expand_env_values(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _expand_env_values(v) for k, v in obj.items()}
+    return obj
+
+
 def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
     """Load an AI verification suite from a dict or YAML/JSON file."""
     if isinstance(suite_or_path, dict):
@@ -39,6 +59,7 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
         data = yaml.safe_load(raw)
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError("AI verification suite must be a mapping with a non-empty 'cases' list")
+    data = _expand_env_values(data)
     seen_ids: set[str] = set()
     for idx, case in enumerate(data["cases"]):
         if not isinstance(case, dict):
@@ -69,6 +90,10 @@ def _extract_answer(parsed: Any, raw_text: str, answer_field: Optional[str]) -> 
         ok, val = _extract_dotted(parsed, answer_field)
         if ok and val is not None:
             return str(val)
+    if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+        for key in ("answer", "response", "output", "text", "body"):
+            if key in parsed[0] and parsed[0][key] is not None:
+                return str(parsed[0][key])
     if isinstance(parsed, dict):
         for key in ("answer", "response", "output", "text"):
             if key in parsed and parsed[key] is not None:
@@ -87,6 +112,8 @@ def _extract_citations(parsed: Any, citations_field: Optional[str]) -> List[str]
     raw_items: Any = None
     if citations_field and parsed is not None:
         _, raw_items = _extract_dotted(parsed, citations_field)
+    elif isinstance(parsed, list):
+        raw_items = parsed
     elif isinstance(parsed, dict):
         for key in ("citations", "sources", "documents"):
             if key in parsed:
@@ -106,11 +133,20 @@ def _extract_citations(parsed: Any, citations_field: Optional[str]) -> List[str]
 
 
 def _contains_negated_term(text: str, term: str) -> bool:
-    idx = text.lower().find(term.lower())
-    if idx < 0:
-        return False
-    window = text[max(0, idx - 40):idx]
-    return bool(_NEGATION_RE.search(window))
+    # Scope negation checks to the clause containing `term` so a negation in an
+    # earlier clause (e.g. "Do not use OLD999; the real code is ABC123") does not
+    # falsely reject `ABC123`, while both "not ABC123" and "ABC123 is not valid"
+    # in the same clause are caught.
+    for match in re.finditer(re.escape(term), text, re.I):
+        start, end = match.start(), match.end()
+        clause_start = max([text.rfind(sep, 0, start) for sep in (".", ";", "!", "?", "\n")] + [-1]) + 1
+        next_stops = [pos for sep in (".", ";", "!", "?", "\n") if (pos := text.find(sep, end)) != -1]
+        clause_end = min(next_stops) if next_stops else len(text)
+        before = text[max(clause_start, start - 40):start]
+        after = text[end:min(clause_end, end + 30)]
+        if _NEGATION_RE.search(before) or _NEGATION_RE.search(after):
+            return True
+    return False
 
 
 def _contains_exact_token(text: str, token: str) -> bool:
