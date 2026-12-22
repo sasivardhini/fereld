@@ -1,8 +1,14 @@
 # Fereld
 
-Fereld is a self-hosted platform for deploying applications and running Python workloads on machines you control.
+Fereld checks your AI assistant before every release. It asks a fixed set of questions as each kind of user, and fails if an answer, a source or a permission is wrong.
 
-You run a control plane on one machine and connect workers from your servers or workstations. Fereld schedules tasks onto those workers, runs them in Docker containers, and manages application deployments behind a Caddy reverse proxy.
+```sh
+uvx fereld@1.9.0 verify-ai ai-suite.yaml
+```
+
+It works with any assistant that answers JSON requests over HTTP, and exits 1 on failure so it can block a release in CI. [Try the two-minute demo](examples/ai-release-check/README.md), which needs no Docker or API key.
+
+Fereld is also a self-hosted platform for [deploying apps and running Python jobs](#run-apps-and-python-jobs) on machines you control, with [application backup and restore](#application-recovery).
 
 Status: [developer preview](docs/DEPLOYMENT_PROFILES.md). Run only code you trust. See [Limitations](docs/LIMITATIONS.md).
 
@@ -13,13 +19,13 @@ License: Apache 2.0.
 
 Governance and continuity: [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAINTAINERS.md), [continuity kit](docs/CONTINUITY.md).
 
+## Run apps and Python jobs
+
+You run a control plane on one machine and connect workers from your servers or workstations. Fereld schedules tasks onto those workers, runs them in Docker containers, and manages application deployments behind a Caddy reverse proxy.
+
 ![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
 
 The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
-
-## Check an AI assistant before a release
-
-`fereld verify-ai` asks your assistant a fixed set of questions as each kind of user, then fails if an answer, source or permission is wrong. [Try the two-minute demo](examples/ai-release-check/README.md). It needs no Docker.
 
 ## Application recovery
 
