@@ -706,13 +706,14 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         rows = []
         for c in result.get("cases", []):
             res_str = "PASS" if c.get("passed") else "FAIL"
+            res_class = "pass" if c.get("passed") else "fail"
             diag = ""
             if c.get("diagnosis"):
                 diag = f"{c['diagnosis']['stage']}: {c['diagnosis']['reason']}"
             rows.append(
                 f"<tr><td>{html_lib.escape(str(c.get('name')))}</td>"
                 f"<td>{html_lib.escape(str(c.get('identity')))}</td>"
-                f"<td><strong>{res_str}</strong></td>"
+                f"<td><strong class='{res_class}'>{res_str}</strong></td>"
                 f"<td>{c.get('latency_ms')}ms</td>"
                 f"<td>{html_lib.escape(diag)}</td></tr>"
             )
@@ -733,14 +734,16 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             )
         return (
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             f"<title>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</title>"
             "<style>body{font:15px/1.5 -apple-system,sans-serif;max-width:840px;margin:40px auto;padding:0 20px;color:#111;background:#fafafa}"
             "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e7eb}"
             "th,td{padding:10px 12px;border-bottom:1px solid #e5e7eb;text-align:left;font-size:14px}"
-            "th{background:#f3f4f6}.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-weight:600;background:#e8f0f8;color:#0f4c81}</style>"
+            "th{background:#f3f4f6}.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-weight:600}"
+            ".pass{color:#146c2e}.fail{color:#b3261e}.badge.pass{background:#e3f4e8}.badge.fail{background:#fbe9e7}</style>"
             "</head><body>"
             f"<h1>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</h1>"
-            f"<p><span class='badge'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
+            f"<p><span class='badge {'pass' if result.get('passed') else 'fail'}'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
             f"p50 {result.get('p50_latency_ms')}ms / p95 {result.get('p95_latency_ms')}ms</p>"
             f"{diff_html}"
             "<table><thead><tr><th>Case</th><th>Identity</th><th>Result</th><th>Latency</th><th>Diagnosis</th></tr></thead>"

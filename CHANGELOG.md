@@ -1,8 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
 
-`fereld verify-ai` no longer passes runs that did not prove what they claim. Existing suites may start failing:
+New commands:
+
+- `fereld verify-ai` checks a running AI application's answers, sources, permissions and latency from a YAML suite, compares each run with the last, and writes JSON, Markdown or HTML reports. [Demo](examples/ai-release-check/README.md).
+- `fereld agency-summary` lists the latest result for every suite.
+- `fereld scan` reports how ready a Docker Compose project is for recovery, and `fereld report` writes a recovery evidence report.
+- `fereld worker withdraw` cancels an unused invitation, and `fereld artifact restore` restores a verified artifact into a new directory.
+
+Before upgrading:
+
+- HTTP request bodies are limited to 32 MiB by default. Set `FERELD_MAX_REQUEST_BYTES` to change it.
+- A published artifact version can no longer be replaced with different content, and deleting an artifact requires an exact version.
+
+Also changed:
+
+- Restore drills compare table contents as well as row counts. PostgREST and other sidecars with "postgres" in their name are no longer treated as databases.
+- Backups work after a redeploy that left the database container unchanged.
+- Optional OIDC sign-in with HS256 tokens (`FERELD_OIDC_ISSUER`, `FERELD_OIDC_AUDIENCE`, `FERELD_OIDC_HS256_SECRET`).
+- Interrupted artifact and volume uploads are discarded.
+
+If you ran `verify-ai` from a source checkout, existing suites may start failing:
 
 - A run fails when a case from an earlier run is missing, and keeps failing until the case returns. After removing a case on purpose, run once with `--accept-removed`.
 - A case fails, without sending a request, when its identity has no credentials or is not defined under `identities`. `anonymous` and `default` need no definition.

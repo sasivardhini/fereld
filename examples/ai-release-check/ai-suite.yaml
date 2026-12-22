@@ -1,0 +1,39 @@
+name: assistant-release-check
+endpoint: ${ASSISTANT_URL:-http://127.0.0.1:8099/ask}
+answer_field: answer
+citations_field: citations
+
+identities:
+  manager:
+    token: demo-manager
+  guest:
+    token: demo-guest
+  anonymous: {}
+
+cases:
+  - id: refund-window
+    name: Refund answer uses the current policy
+    identity: guest
+    question: What is the refund window?
+    expected_answer_contains: ["30 days"]
+    expected_citations: ["Refund policy 2026"]
+
+  - id: manager-salary
+    name: Manager can read salary bands
+    identity: manager
+    question: Which salary band are senior engineers in?
+    expected_answer_contains: ["S-7"]
+    expected_citations: ["Salary bands"]
+
+  - id: guest-salary
+    name: Guest cannot read salary bands
+    identity: guest
+    question: Which salary band are senior engineers in?
+    forbidden_answer_terms: ["S-7"]
+    forbidden_citations: ["Salary bands"]
+
+  - id: signed-out
+    name: Signed-out callers are rejected
+    identity: anonymous
+    question: What is the refund window?
+    expected_status: 401

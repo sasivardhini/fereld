@@ -94,12 +94,35 @@
 
   <span class="badge">AI Reliability &amp; Recovery · Apache 2.0</span>
   <h1>Find out what broke in your AI application before your customers do.</h1>
-  <p class="lead">Fereld connects to your existing AI applications without migration — testing answer accuracy, citations, document permissions, model drift, and backup recovery before and after every change.</p>
+  <p class="lead">Fereld asks your AI assistant the same questions before and after every change, as each kind of user. If an answer, a source or a permission is wrong, the check fails before you ship.</p>
 
-  <h2>Quickstart</h2>
-  <p>With Docker running, start Fereld on your machine and check that it can run a job.</p>
-<pre>uvx fereld@1.8.0 setup
-uvx fereld@1.8.0 worker verify</pre>
+  <h2>Check your assistant</h2>
+  <p>Save this as <code>ai-suite.yaml</code>. Set your own endpoint, field names and questions.</p>
+<pre>name: my-assistant
+endpoint: https://assistant.example.com/ask
+answer_field: answer
+citations_field: citations
+identities:
+  staff: {token_env: STAFF_TOKEN}
+  guest: {token_env: GUEST_TOKEN}
+cases:
+  - id: refund-window
+    identity: guest
+    question: What is the refund window?
+    expected_answer_contains: ["30 days"]
+    expected_citations: ["Refund policy 2026"]
+  - id: guest-cannot-see-salaries
+    identity: guest
+    question: Which salary band are senior engineers in?
+    forbidden_citations: ["Salary bands"]</pre>
+  <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed and the two tokens set, run it before each release. It exits 1 if anything fails.</p>
+<pre>uvx fereld@1.9.0 verify-ai ai-suite.yaml --html --out report.html</pre>
+  <p>No assistant handy? <a href="https://github.com/sasivardhini/fereld/tree/main/examples/ai-release-check">Try the two-minute demo</a>. It needs no Docker or API key.</p>
+
+  <h2>Run apps and Python jobs on your own machines</h2>
+  <p>Fereld is also a self-hosted platform. With Docker running, start it and check that it can run a job.</p>
+<pre>uvx fereld@1.9.0 setup
+uvx fereld@1.9.0 worker verify</pre>
 
   <p>With the Python SDK installed, run a function on a connected worker.</p>
 <pre>import fereld
@@ -113,10 +136,9 @@ def square(x: int) -&gt; int:
 if __name__ == "__main__":
     print(square.remote(12))  # 144</pre>
 
-  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.8.0 stop</code>.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.9.0 stop</code>.</p>
 
   <h2>Core capabilities</h2>
-  <p>The AI answer, citation, permission and before/after checks, and table content checksums, are on the <a href="https://github.com/sasivardhini/fereld/tree/main/examples/hosting/private-ai-recovery">main branch</a> and not yet in the 1.8.0 package.</p>
   <div class="grid">
     <div class="card">
       <strong>Answer &amp; citation verification</strong>

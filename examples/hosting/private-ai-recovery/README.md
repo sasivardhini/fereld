@@ -28,7 +28,7 @@ first problem. It verifies:
 
 ## Run the drill
 
-Needs Fereld 1.8.0+, Docker with Compose, Python 3, about 3 GB of disk and
+Needs Fereld 1.9.0+, Docker with Compose, Python 3, about 3 GB of disk and
 internet access for the first setup. Recovery backs up the app's own Git
 repository, so copy this directory into a fresh one first (the Fereld
 repository itself contains symlinks, which recovery does not accept).

@@ -17,6 +17,10 @@ Governance and continuity: [GOVERNANCE.md](GOVERNANCE.md), [MAINTAINERS.md](MAIN
 
 The dashboard after running the quickstart example and `examples/02_parallel_map.py` on one Mac.
 
+## Check an AI assistant before a release
+
+`fereld verify-ai` asks your assistant a fixed set of questions as each kind of user, then fails if an answer, source or permission is wrong. [Try the two-minute demo](examples/ai-release-check/README.md). It needs no Docker.
+
 ## Application recovery
 
 [Rehearse an encrypted restore](docs/REHEARSAL.md) for a Git-backed Compose app with PostgreSQL and named volumes. Capture requires a writer outage. The verification command runs inside the restored app.
@@ -26,16 +30,16 @@ The dashboard after running the quickstart example and `examples/02_parallel_map
 On Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) installed, start a control plane and a local worker with one command.
 
 ```sh
-uvx fereld@1.8.0 setup
+uvx fereld@1.9.0 setup
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.8.0 worker verify` to check Docker execution. Stop with `uvx fereld@1.8.0 stop`.
+Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.9.0 worker verify` to check Docker execution. Stop with `uvx fereld@1.9.0 stop`.
 
 ### Add a second machine
 
-1. On the first machine, run `uvx fereld@1.8.0 worker invite`.
-2. On the second machine, run `uvx fereld@1.8.0 worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
-3. On the first machine, run `uvx fereld@1.8.0 worker verify --region remote`. Expect 144 from the remote Docker worker.
+1. On the first machine, run `uvx fereld@1.9.0 worker invite`.
+2. On the second machine, run `uvx fereld@1.9.0 worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
+3. On the first machine, run `uvx fereld@1.9.0 worker verify --region remote`. Expect 144 from the remote Docker worker.
 
 See [worker enrollment and revocation](https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker) for requirements and the HTTPS option. Use only trusted machines.
 
