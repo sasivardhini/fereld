@@ -105,10 +105,18 @@ class GpuDirectDispatchTests(IsolatedDatabaseTestCase):
 
         self._add_worker("w1", NVIDIA)
         worker, ids = state.find_worker_and_reserve_gpus(True, "t-lost")
-        state.tasks["t-lost"] = TaskRecord(
+        from control_plane.ha_coordinator import HACoordinator
+        from control_plane.durable_scheduler import DurableScheduler
+
+        DurableScheduler.upsert_worker_state("w1", "w1")
+        HACoordinator.set_worker_owner_node("w1")
+        task = TaskRecord(
             task_id="t-lost", app_name="app", function_name="f", image="python:3.10-slim",
             gpu=True, payload_b64="", status="RUNNING", worker_id="w1",
         )
         self.assertEqual(_allocations()[ids[0]], "t-lost")
-        state._recover_or_fail_worker_tasks_locked("w1", "test disconnect")
+        envelope = state.start_direct_task(task, worker)
+        self.assertEqual(envelope["attempt_id"], task.attempt_id)
+        asyncio.run(state.unregister_worker("w1"))
+        self.assertNotIn("w1", state.workers)
         self.assertIsNone(_allocations()[ids[0]])

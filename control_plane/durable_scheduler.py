@@ -244,14 +244,6 @@ class DurableScheduler:
             )
 
     @staticmethod
-    def mark_worker_offline(worker_id: str) -> None:
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "UPDATE workers_state SET status = 'OFFLINE', active_tasks = 0, cpu_used = 0.0, ram_used_gb = 0.0, gpu_used = 0 WHERE worker_id = ?",
-                (worker_id,),
-            )
-
-    @staticmethod
     def set_org_quota(
         org_id: str,
         *,
@@ -498,18 +490,18 @@ class DurableScheduler:
         if req_gpu > 0 and (w_gpu_used + req_gpu) > len(worker_gpus or []):
             return False, 0.0, 0.0, 0
 
+        org_id = task_row.get("org_id") or "default-org"
         # Per-function concurrency limit
         conc_limit = task_row.get("concurrency_limit")
         if conc_limit:
             cur.execute(
-                "SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'RUNNING' AND app_name = ? AND function_name = ?",
-                (task_row.get("app_name"), task_row.get("function_name")),
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE status = 'RUNNING' AND org_id = ? AND app_name = ? AND function_name = ?",
+                (org_id, task_row.get("app_name"), task_row.get("function_name")),
             )
             if int(cur.fetchone()["cnt"]) >= int(conc_limit):
                 return False, 0.0, 0.0, 0
 
         # Per-org resource quota
-        org_id = task_row.get("org_id") or "default-org"
         cur.execute("SELECT * FROM org_quotas WHERE org_id = ?", (org_id,))
         q_row = cur.fetchone()
         if q_row:
@@ -688,24 +680,9 @@ class DurableScheduler:
                         (row_d["task_id"], now, dev_uuid),
                     )
 
-                cur.execute(
-                    """
-                    INSERT INTO task_attempts (
-                        attempt_id, task_id, org_id, worker_id, fencing_token,
-                        status, claimed_at, lease_expires_at, heartbeat_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?)
-                    """,
-                    (
-                        attempt_id,
-                        row_d["task_id"],
-                        row_d.get("org_id") or "default-org",
-                        worker_id,
-                        new_fence,
-                        now,
-                        lease_expires_at,
-                        now,
-                    ),
+                Database.insert_running_attempt(
+                    cur, attempt_id, row_d["task_id"], row_d.get("org_id") or "default-org",
+                    worker_id, new_fence, now, lease_expires_at,
                 )
                 _append_outbox(
                     cur,
@@ -995,7 +972,10 @@ class DurableScheduler:
             }
 
     @staticmethod
-    def reclaim_expired_leases(now: Optional[float] = None) -> dict:
+    def reclaim_expired_leases(
+        now: Optional[float] = None, *, worker_id: Optional[str] = None,
+        live_attempts: Optional[dict] = None, disconnect: bool = False,
+    ) -> dict:
         """
         Finds all RUNNING tasks whose lease_expires_at < now, fences out the stale owner,
         and either re-queues them (with bounded recovery & backoff) or moves them to DLQ.
@@ -1008,19 +988,36 @@ class DurableScheduler:
         failed: List[dict] = []
 
         with db_transaction(immediate=True) as (conn, cur):
+            condition = "lease_expires_at < ?"
+            params = (ts,)
+            kept = 0
+            if worker_id is not None:
+                from .ha_coordinator import HACoordinator
+
+                if live_attempts is None:
+                    raise ValueError("Reconciliation requires an attempt inventory")
+                lock = " FOR UPDATE" if conn.is_postgres else ""
+                cur.execute("SELECT control_plane_node_id FROM workers_state WHERE worker_id = ?" + lock, (worker_id,))
+                owner = cur.fetchone()
+                if not owner or owner["control_plane_node_id"] != HACoordinator.get_node_id():
+                    return {"requeued": [], "failed": [], "kept": 0}
+                if disconnect:
+                    cur.execute("UPDATE workers_state SET status = 'OFFLINE', active_tasks = 0, cpu_used = 0, "
+                                "ram_used_gb = 0, gpu_used = 0 WHERE worker_id = ?", (worker_id,))
+                condition = "lease_owner = ?"
+                params = (worker_id,)
+            lock = (" FOR UPDATE SKIP LOCKED" if worker_id is None else " FOR UPDATE") if conn.is_postgres else ""
             cur.execute(
-                """
-                SELECT * FROM tasks
-                WHERE status = 'RUNNING'
-                  AND COALESCE(app_name, '') != 'hosting.deploy'
-                  AND lease_expires_at IS NOT NULL
-                  AND lease_expires_at < ?
-                ORDER BY task_id
-                """ + (" FOR UPDATE SKIP LOCKED" if conn.is_postgres else ""),
-                (ts,),
+                "SELECT * FROM tasks WHERE status = 'RUNNING' AND COALESCE(app_name, '') != 'hosting.deploy' "
+                "AND " + condition + " ORDER BY task_id" + lock, params,
             )
             expired_rows = [dict(r) for r in cur.fetchall()]
             for t in expired_rows:
+                if (worker_id is not None and t.get("attempt_id")
+                        and live_attempts.get(t["attempt_id"]) == t["fencing_token"]
+                        and (t["lease_expires_at"] or 0) > ts):
+                    kept += 1
+                    continue
                 tid = t["task_id"]
                 fence = int(t.get("fencing_token") or 0)
                 has_payload = bool(t.get("payload_b64"))
@@ -1040,7 +1037,7 @@ class DurableScheduler:
                 is_sync_request = inv_mode in WEB_REQUEST_INVOCATION_MODES
 
                 if has_payload and rec_cnt < max_rec and not is_sync_request:
-                    next_retry = None if rec_cnt == 0 else ts + round(min(30.0, (1.5 ** rec_cnt)) * random.uniform(0.8, 1.2), 3)
+                    next_retry = None if worker_id is not None or rec_cnt == 0 else ts + round(min(30.0, (1.5 ** rec_cnt)) * random.uniform(0.8, 1.2), 3)
                     cur.execute(
                         """
                         UPDATE tasks
@@ -1104,7 +1101,10 @@ class DurableScheduler:
                         cur.execute("SELECT * FROM tasks WHERE task_id = ?", (tid,))
                         failed.append(Database._hydrate_task_row(cur.fetchone()))
 
-        return {"requeued": requeued, "failed": failed}
+        result = {"requeued": requeued, "failed": failed}
+        if worker_id is not None:
+            result["kept"] = kept
+        return result
 
     @staticmethod
     def enforce_task_deadlines(now: Optional[float] = None) -> List[dict]:

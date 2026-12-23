@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List, Union
 from ..state import state, TaskRecord, WebEndpointRecord
 from ..database import Database, stamp_sync_request
+from ..durable_scheduler import DurableScheduler
 from ..gpu_manager import GPUInventoryManager
 from ..volume_access import authorize_volume_mounts
 from ..auth import (
@@ -57,18 +58,12 @@ def _resolve_secret_env(secrets: List[Dict[str, Any]], org_id: str) -> Dict[str,
 async def _fail_unfinished_web_task(task_id: str, worker_id: str, error: str) -> bool:
     """Marks a still-running web task FAILED, frees its worker slot and GPUs, and cancels it on
     the worker. Returns False when the task already finished (its result wins)."""
-    async with state.lock:
-        task = state.tasks.get(task_id)
-        if not task or task.status != "RUNNING":
-            return False
-        task.status = "FAILED"
-        task.completed_at = time.time()
-        task.error = error
-        w = state.workers.get(worker_id)
-        if w:
-            w.active_tasks = max(0, w.active_tasks - 1)
-        Database.save_task(task.model_dump())
-    GPUInventoryManager.release_gpu(task_id)
+    task = state.tasks.get(task_id)
+    if not task or task.status != "RUNNING":
+        return False
+    if not await state.notify_task_failed(task_id, error, worker_id=worker_id,
+                                          attempt_id=task.attempt_id, fencing_token=task.fencing_token):
+        return False
     await state.send_to_worker(worker_id, {"type": "CANCEL_TASK", "task_id": task_id})
     return True
 
@@ -198,32 +193,25 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         payload_b64=endpoint.payload_b64,
         invocation=invocation,
         attempt_count=1,
-        fencing_token=1,
-        lease_owner=worker.worker_id,
         status="RUNNING",
         worker_id=worker.worker_id,
         started_at=time.time()
     )
-    task.lease_owner = task.lease_owner or worker.worker_id
     stamp_sync_request(task)
-    state.tasks[task_id] = task
-    Database.save_task(task.model_dump())
-    worker.active_tasks += 1
+    dispatch = state.start_direct_task(task, worker)
 
     wait_event = asyncio.Event()
     state.task_wait_events[task_id] = wait_event
 
     ws = state.worker_sockets.get(worker.worker_id)
     if not ws:
-        worker.active_tasks = max(0, worker.active_tasks - 1)
         state.task_wait_events.pop(task_id, None)
-        GPUInventoryManager.release_gpu(task_id)
+        await _fail_unfinished_web_task(task_id, worker.worker_id, "Worker dispatch failed")
         raise HTTPException(status_code=503, detail="Worker socket disconnected.")
 
     try:
         await ws.send_json({
-            "type": "RUN_TASK",
-            "task_id": task_id,
+            **dispatch,
             "org_id": endpoint.org_id,
             "app_name": endpoint.app_name,
             "function_name": endpoint.function_name,
@@ -239,9 +227,8 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
             "invocation": invocation,
         })
     except Exception as e:
-        worker.active_tasks = max(0, worker.active_tasks - 1)
         state.task_wait_events.pop(task_id, None)
-        GPUInventoryManager.release_gpu(task_id)
+        await _fail_unfinished_web_task(task_id, worker.worker_id, "Worker dispatch failed")
         raise HTTPException(status_code=503, detail=f"Failed to dispatch to worker: {e}")
 
     # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
@@ -406,15 +393,12 @@ async def handle_asgi_websocket(
         worker_id=worker.worker_id,
         started_at=time.time(),
     )
-    task.lease_owner = task.lease_owner or worker.worker_id
     stamp_sync_request(task)
-    state.tasks[task_id] = task
-    worker.active_tasks += 1
+    dispatch = state.start_direct_task(task, worker)
 
     try:
         await worker_ws.send_json({
-            "type": "RUN_TASK",
-            "task_id": task_id,
+            **dispatch,
             "org_id": endpoint.org_id,
             "app_name": endpoint.app_name,
             "function_name": endpoint.function_name,
@@ -430,9 +414,8 @@ async def handle_asgi_websocket(
             "invocation": invocation,
         })
     except Exception:
-        worker.active_tasks = max(0, worker.active_tasks - 1)
         state.asgi_ws_out_queues.pop(task_id, None)
-        GPUInventoryManager.release_gpu(task_id)
+        await _fail_unfinished_web_task(task_id, worker.worker_id, "Worker dispatch failed")
         await websocket.close(code=1013, reason="Failed to dispatch WebSocket to worker")
         return
 
@@ -517,9 +500,11 @@ async def handle_asgi_websocket(
         if task.status == "RUNNING":
             async with state.lock:
                 if task.status == "RUNNING":
-                    task.status = "CANCELED"
-                    task.completed_at = time.time()
-                    w = state.workers.get(worker.worker_id)
-                    if w:
-                        w.active_tasks = max(0, w.active_tasks - 1)
+                    outcome = DurableScheduler.cancel_task_durable(task_id, org_id=task.org_id)
+                    if outcome["cancelled"]:
+                        task.status = "CANCELED"
+                        task.completed_at = outcome["completed_at"]
+                        w = state.workers.get(worker.worker_id)
+                        if w:
+                            w.active_tasks = max(0, w.active_tasks - 1)
 

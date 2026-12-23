@@ -100,7 +100,7 @@ Every push to `main` runs [CI](.github/workflows/ci.yml) on GitHub-hosted Ubuntu
 
 | CI job | What it exercises |
 | --- | --- |
-| test-and-lint (Python 3.10, 3.11) | Unit and integration tests against PostgreSQL 17, a 90% coverage gate on core modules, Ruff, package build |
+| test-and-lint (Python 3.10, 3.11) | Unit and integration tests against PostgreSQL 17, a 95% coverage gate on core modules, Ruff, package build |
 | Real Docker worker smoke test | SDK call, control plane and a Docker worker, end to end |
 | Real Compose hosting smoke test | Deploying an HTTP app, routing through Caddy, upgrading and rolling back |
 | Real gVisor sandbox smoke test | A task running under `runsc`, blocked outbound network, headless Chromium inside gVisor |

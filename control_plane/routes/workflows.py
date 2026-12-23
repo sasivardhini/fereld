@@ -49,15 +49,18 @@ async def update_step(
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found")
     enforce_org_ownership(wf.get("org_id"), key_info, "Workflow")
-    Database.update_workflow_step(
-        workflow_id=workflow_id,
-        step_name=step_name,
-        task_id=req.task_id,
-        status=req.status,
-        duration_seconds=req.duration_seconds,
-        result_json=req.result_json,
-        error=req.error
-    )
+    try:
+        Database.update_workflow_step(
+            workflow_id=workflow_id,
+            step_name=step_name,
+            task_id=req.task_id,
+            status=req.status,
+            duration_seconds=req.duration_seconds,
+            result_json=req.result_json,
+            error=req.error
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "updated", "workflow_id": workflow_id, "step_name": step_name}
 
 @router.patch("/{workflow_id}/complete")

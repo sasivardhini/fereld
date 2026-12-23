@@ -212,7 +212,10 @@ class CronScheduler:
                     ws = state.worker_sockets.get(msg["worker_id"])
                     if ws:
                         try:
-                            await ws.send_json(msg["payload"])
+                            payload = msg["payload"]
+                            if payload.get("type") == "CANCEL_TASK":
+                                await state.apply_remote_cancellation(payload["task_id"], msg["worker_id"])
+                            await ws.send_json(payload)
                             HACoordinator.ack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
                         except Exception:
                             HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
@@ -243,22 +246,7 @@ class CronScheduler:
 
                 # 2b. Reclaim expired durable task leases, reroute dead-replica messages, & enforce deadlines
                 HACoordinator.reroute_dead_replica_messages()
-                reclaimed = DurableScheduler.reclaim_expired_leases(now=now)
-                for rt in reclaimed.get("requeued", []):
-                    tid = rt["task_id"]
-                    if tid in state.tasks:
-                        state.tasks[tid].status = "QUEUED"
-                        state.tasks[tid].worker_id = None
-                        state.tasks[tid].lease_owner = None
-                        state.tasks[tid].attempt_id = None
-                    if tid not in state.pending_queue:
-                        state.pending_queue.append(tid)
-                for ft in reclaimed.get("failed", []):
-                    tid = ft["task_id"]
-                    if tid in state.tasks:
-                        state.tasks[tid].status = "FAILED"
-                        state.tasks[tid].error = ft.get("error")
-                        await state._emit_terminal_failure(state.tasks[tid], ft.get("error") or "Lease expired")
+                await state.reclaim_expired_attempts(now)
 
                 for dt in DurableScheduler.enforce_task_deadlines(now=now):
                     tid = dt["task_id"]
@@ -375,17 +363,14 @@ class CronScheduler:
             GPUInventoryManager.release_gpu(task_id)
             log.warning("Skipped cron job %s: %s", job_key, exc.detail)
             return
-        state.tasks[task_id] = task
-        Database.save_task(task.dict())
-        worker.active_tasks += 1
+        dispatch = state.start_direct_task(task, worker)
 
         ws = state.worker_sockets.get(worker.worker_id)
         if ws:
             try:
                 log.info("Cron job %s started task %s on worker %s", job_key, task_id[:8], worker.worker_id[:8])
                 await ws.send_json({
-                    "type": "RUN_TASK",
-                    "task_id": task_id,
+                    **dispatch,
                     "org_id": task.org_id,
                     "app_name": app_name,
                     "function_name": fn_name,
@@ -397,15 +382,13 @@ class CronScheduler:
                     "timeout": job.get("timeout", 300),
                     "payload_b64": job["payload_b64"]
                 })
-            except Exception as e:
-                worker.active_tasks = max(0, worker.active_tasks - 1)
-                task.status = "FAILED"
-                task.error = f"Failed to dispatch cron task: {e}"
-                Database.save_task(task.dict())
-                GPUInventoryManager.release_gpu(task_id)
+                return
+            except Exception as exc:
+                error = f"Failed to dispatch cron task: {exc}"
         else:
-            worker.active_tasks = max(0, worker.active_tasks - 1)
-            GPUInventoryManager.release_gpu(task_id)
+            error = "Worker disconnected before cron dispatch"
+        await state.notify_task_failed(task_id, error, worker_id=worker.worker_id,
+                                       attempt_id=task.attempt_id, fencing_token=task.fencing_token)
 
 scheduler = CronScheduler()
 

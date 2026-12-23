@@ -12,6 +12,17 @@ Reviewed [the proposed integration](https://github.com/sasivardhini/fereld/pull/
 | Distribution | Publish flat release checksums. Package the same React dashboard served by all three operator URLs. Rebuild dashboard-ui before building packages from a source checkout. |
 | Scope | Branch-only test files, historical route counts, older dependency pins and compatibility paths are excluded. Revalidate individual access policies and disaster recovery on the deployment. |
 
+## Final reconciliation on ac06427
+
+The PR head at 194d7a7 conflicted in 20 files. The merge uses the current main implementation as its base and integrates the remaining recovery changes selectively. It keeps the current dashboard, SDK, TLS controls, storage publication and billing rules. Charges above the balance are rejected. Historical test reports and superseded implementations from the branch are excluded.
+
+- Web, inference and scheduled invocations persist a fenced attempt before dispatch. Queue claims use the same attempt record. A stale socket cannot unregister its replacement.
+- Reconnection reports the active attempts and unacknowledged terminal messages. Only unexpired attempts with matching fences survive reconciliation. Disconnect recovery may already have invalidated an attempt by the time a worker reconnects. An acknowledgement of a stale report stops retransmission and does not commit its result. Workloads with external effects still need idempotency.
+- Restart recovery closes abandoned attempts and releases GPU allocations transactionally. A replicated cancellation updates the receiving control plane's local task and wakes its waiters. Per-function limits are scoped by organization.
+- Workflow step updates serialize on the parent row. A resumed step reopens an interrupted workflow. An identical completion retry is safe. Conflicting terminal changes return HTTP 409.
+
+CI measures statement coverage across the twelve critical-path modules listed in the workflow, separately for each supported Python job. The threshold is 95%. This gate does not qualify physical GPU operation, cross-host storage, database promotion or long-duration availability.
+
 ## Key rotation
 
 Stop every writer, including workers and replicas. Back up the database and escrow its current key. Set FERELD_MASTER_KEY to the active key and FERELD_NEW_MASTER_KEY to a new random key of at least 32 characters using a secret manager. Run `python -m fereld_server.rotate_secrets` from the installed wheel. The transaction rewrites encrypted fields in secrets, tasks, endpoints, environments and managed services. A failed decryption aborts the transaction. After success replace the current key everywhere, unset the replacement variable and restart. Verify a protected secret read before reopening traffic. To roll back, restore the matching database and key together.

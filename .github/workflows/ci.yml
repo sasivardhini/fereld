@@ -95,7 +95,7 @@ jobs:
           docker pull caddy:2-alpine
           docker pull redis:7-alpine
           docker pull jaegertracing/jaeger:2.23.0
-      - name: Run unit, PostgreSQL integration tests, and 90% critical-path coverage gate
+      - name: Run unit, PostgreSQL integration tests, and 95% critical-path coverage gate
         env:
           FERELD_TEST_POSTGRES_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
           FERELD_POSTGRES_TEST_URL: postgresql://fereld:fereld_ci_password@localhost:5432/fereld_test
@@ -103,7 +103,7 @@ jobs:
           FERELD_REQUIRE_LIVE_DOCKER: "1"
         run: |
           coverage run --source=control_plane -m unittest discover -s tests -v
-          coverage report --fail-under=90 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
+          coverage report --precision=2 --fail-under=95 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
 
       - name: Build fereld Package
         run: |

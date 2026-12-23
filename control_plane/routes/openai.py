@@ -229,11 +229,8 @@ async def _dispatch_llm_task(
         worker_id=worker.worker_id,
         started_at=time.time(),
     )
-    task.lease_owner = task.lease_owner or worker.worker_id
     stamp_sync_request(task)
-    state.tasks[task_id] = task
-    Database.save_task(task.model_dump())
-    worker.active_tasks += 1
+    dispatch = state.start_direct_task(task, worker)
 
     wait_event = asyncio.Event()
     yield_queue = asyncio.Queue()
@@ -242,8 +239,7 @@ async def _dispatch_llm_task(
 
     try:
         await ws.send_json({
-            "type": "RUN_TASK",
-            "task_id": task_id,
+            **dispatch,
             "org_id": org_id,
             "app_name": task.app_name,
             "function_name": task.function_name,
@@ -259,14 +255,10 @@ async def _dispatch_llm_task(
             "invocation": invocation,
         })
     except Exception as e:
-        worker.active_tasks = max(0, worker.active_tasks - 1)
         state.task_wait_events.pop(task_id, None)
         state.task_yield_queues.pop(task_id, None)
-        task.status = "FAILED"
-        task.error = f"Worker dispatch failed: {e}"
-        task.completed_at = time.time()
-        Database.save_task(task.model_dump())
-        GPUInventoryManager.release_gpu(task_id)
+        await state.notify_task_failed(task_id, f"Worker dispatch failed: {e}", worker_id=worker.worker_id,
+                                       attempt_id=task.attempt_id, fencing_token=task.fencing_token)
         raise HTTPException(status_code=503, detail=f"Failed to dispatch inference task: {e}")
 
     return task_id, task, wait_event, yield_queue

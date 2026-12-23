@@ -3,7 +3,7 @@ import re
 import hashlib
 from pathlib import Path, PurePosixPath
 from fastapi import APIRouter, HTTPException, Depends, Request
-from fastapi.responses import StreamingResponse
+from .file_response import OpenFileResponse
 from ..storage import publish_file, staged_upload
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -58,17 +58,6 @@ def _verified_blob(sha: str, org_id: str):
         stream, blob = result
         stream.close()
         return blob
-
-
-class BlobResponse(StreamingResponse):
-    def __init__(self, stream, size: int):
-        self.stream = stream
-        super().__init__(iter(lambda: stream.read(1024 * 1024), b""),
-                         headers={"Content-Length": str(size)}, media_type="application/octet-stream")
-
-    async def __call__(self, scope, receive, send):
-        with self.stream:
-            await super().__call__(scope, receive, send)
 
 
 class ArtifactRegisterRequest(BaseModel):
@@ -175,8 +164,8 @@ async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only")))
     result = await run_in_threadpool(_open_verified_blob, sha_clean, auth["org_id"])
     if not result:
         raise HTTPException(status_code=404, detail="Blob not found")
-    stream, blob = result
-    return BlobResponse(stream, blob["size_bytes"])
+    stream, _ = result
+    return OpenFileResponse(stream)
 
 
 @router.get("")

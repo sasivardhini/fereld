@@ -2,6 +2,7 @@ import logging
 import asyncio
 import json
 import time
+import uuid
 from typing import Dict, List, Optional, Any, Union
 from fastapi import HTTPException, WebSocket
 from pydantic import BaseModel, Field
@@ -182,13 +183,29 @@ class SystemState:
         except Exception as e:
             log.warning("Could not load state from the database: %s", e)
 
-    async def register_worker(self, info: WorkerInfo, ws: WebSocket) -> bool:
+    def start_direct_task(self, task: TaskRecord, worker: WorkerInfo) -> dict:
+        """Persist an attempt before dispatching a synchronous or scheduled invocation."""
+        task.worker_id = task.lease_owner = worker.worker_id
+        task.attempt_id = f"att_{uuid.uuid4().hex}"
+        task.fencing_token = 1
+        task.heartbeat_at = time.time()
+        if task.lease_expires_at is None:
+            task.lease_expires_at = task.heartbeat_at + DEFAULT_LEASE_TTL_SECONDS
+        try:
+            Database.save_task(task.model_dump())
+        except Exception:
+            GPUInventoryManager.release_gpu(task.task_id)
+            raise
+        self.tasks[task.task_id] = task
+        worker.active_tasks += 1
+        return {"type": "RUN_TASK", "task_id": task.task_id, "attempt_id": task.attempt_id,
+                "fencing_token": task.fencing_token}
+
+    async def register_worker(self, info: WorkerInfo, ws: WebSocket, live_attempts: Optional[dict] = None) -> bool:
         async with self.lock:
             # A revocation can commit while the handshake is waiting for this lock.
             if WorkerIdentityManager.is_worker_revoked(info.worker_id):
                 return False
-            self.workers[info.worker_id] = info
-            self.worker_sockets[info.worker_id] = ws
             DurableScheduler.upsert_worker_state(
                 worker_id=info.worker_id,
                 hostname=info.hostname,
@@ -200,77 +217,58 @@ class SystemState:
                 ping_ms=info.ping_ms,
             )
             HACoordinator.set_worker_owner_node(info.worker_id)
+            reclaimed = DurableScheduler.reclaim_expired_leases(worker_id=info.worker_id, live_attempts=live_attempts or {})
+            failures = self._apply_lease_reclaim_locked(reclaimed)
+            info.active_tasks = reclaimed["kept"]
+            self.workers[info.worker_id] = info
+            self.worker_sockets[info.worker_id] = ws
             gpu_desc = ", ".join(g.get("name", "GPU") for g in info.gpus) if info.gpus else "None"
             log.info("Worker %s registered (%s), GPUs: [%s]", info.worker_id, info.hostname, gpu_desc)
+        for task in failures:
+            await self._emit_terminal_failure(task, task.error)
         if self.pending_queue:
             asyncio.create_task(self.dispatch_next_pending())
 
         return True
 
-    def _recover_or_fail_worker_tasks_locked(self, worker_id: str, reason: str) -> tuple[bool, list[dict]]:
-        """
-        Re-queues or explicitly fails RUNNING tasks owned by a lost worker while holding self.lock.
-        Returns (should_dispatch_pending, fail_notifications_to_emit).
-        """
-        should_dispatch = False
-        fail_notifications = []
-
-        for task in self.tasks.values():
-            if task.status != "RUNNING" or task.worker_id != worker_id:
+    def _apply_lease_reclaim_locked(self, reclaimed: dict) -> list[TaskRecord]:
+        """Publish only the attempts whose durable transition committed."""
+        failed = []
+        for row in reclaimed["requeued"] + reclaimed["failed"]:
+            tid = row["task_id"]
+            task = self.tasks.get(tid)
+            if task and task.fencing_token > row["fencing_token"]:
                 continue
-
-            if task.task_id in self.asgi_ws_out_queues:
-                try:
-                    self.asgi_ws_out_queues[task.task_id].put_nowait({
-                        "event": "close",
-                        "code": 1011,
-                        "reason": f"Worker disconnected ({reason})",
-                    })
-                except Exception:
-                    pass
-
-            GPUInventoryManager.release_gpu(task.task_id)
-
-            has_payload = bool(task.payload_b64)
-            can_recover = (
-                has_payload
-                and (not task.invocation or task.invocation.get("mode") != "asgi_ws")
-                and task.worker_recovery_count < task.max_worker_recoveries
-            )
-            if can_recover:
-                task.worker_recovery_count += 1
-                task.attempt_count += 1
-                task.status = "QUEUED"
-                task.worker_id = None
-                task.started_at = None
-                rec_msg = (
-                    f"\n[Recovery] Worker '{worker_id}' lost ({reason}). "
-                    f"Re-queuing task {task.task_id[:8]} (attempt {task.attempt_count}, "
-                    f"recovery {task.worker_recovery_count}/{task.max_worker_recoveries})...\n"
-                )
-                task.logs.append(rec_msg)
-                Database.save_task(task.dict())
-                if task.task_id not in self.pending_queue:
-                    self.pending_queue.append(task.task_id)
-                should_dispatch = True
-                log.warning("Task %s requeued after losing worker %s (%s)", task.task_id[:8], worker_id, reason)
+            if task is None:
+                task = self.tasks[tid] = TaskRecord(**row)
             else:
-                err_msg = (
-                    f"Worker '{worker_id}' lost ({reason}); "
-                    f"bounded recovery attempts ({task.max_worker_recoveries}) exhausted"
-                    if has_payload
-                    else f"Worker '{worker_id}' lost ({reason}) and task cannot be recovered without payload"
-                )
-                task.status = "FAILED"
-                task.worker_id = None
-                task.completed_at = time.time()
-                task.error = err_msg
-                Database.save_task(task.dict())
-                Database.record_compute_telemetry(task.dict())
-                fail_notifications.append({"task": task, "error": err_msg})
-                log.warning("Task %s failed: %s", task.task_id[:8], err_msg)
+                worker = self.workers.get(task.worker_id)
+                if worker and task.status == "RUNNING":
+                    worker.active_tasks = max(0, worker.active_tasks - 1)
+                for field in ("status", "worker_id", "lease_owner", "lease_expires_at", "attempt_id",
+                              "attempt_count", "worker_recovery_count", "fencing_token", "started_at",
+                              "completed_at", "dead_lettered", "error"):
+                    setattr(task, field, row[field])
+            if task.status == "QUEUED":
+                if tid not in self.pending_queue:
+                    self.pending_queue.append(tid)
+            else:
+                if tid in self.pending_queue:
+                    self.pending_queue.remove(tid)
+                failed.append(task)
+        return failed
 
-        return should_dispatch, fail_notifications
+    async def reclaim_expired_attempts(self, now: float):
+        async with self.lock:
+            failed = self._apply_lease_reclaim_locked(DurableScheduler.reclaim_expired_leases(now=now))
+        for task in failed:
+            await self._emit_terminal_failure(task, task.error)
+
+    def _disconnect_locked(self, worker_id: str):
+        reclaimed = DurableScheduler.reclaim_expired_leases(worker_id=worker_id, live_attempts={}, disconnect=True)
+        self.workers.pop(worker_id, None)
+        self.worker_sockets.pop(worker_id, None)
+        return self._apply_lease_reclaim_locked(reclaimed)
 
     async def _emit_terminal_failure(self, task: TaskRecord, error: str):
         if task.task_id in self.task_wait_events:
@@ -290,21 +288,15 @@ class SystemState:
             except Exception:
                 pass
 
-    async def unregister_worker(self, worker_id: str, reason: str = "WebSocket disconnected"):
-        should_dispatch = False
-        fail_notifications = []
+    async def unregister_worker(self, worker_id: str, reason: str = "WebSocket disconnected", *, socket=None):
         async with self.lock:
-            if worker_id in self.workers:
-                del self.workers[worker_id]
-            if worker_id in self.worker_sockets:
-                del self.worker_sockets[worker_id]
-            DurableScheduler.mark_worker_offline(worker_id)
-            log.info("Worker %s disconnected", worker_id)
-            should_dispatch, fail_notifications = self._recover_or_fail_worker_tasks_locked(worker_id, reason)
-
-        for item in fail_notifications:
-            await self._emit_terminal_failure(item["task"], item["error"])
-        if should_dispatch:
+            if socket is not None and self.worker_sockets.get(worker_id) is not socket:
+                return
+            failed = self._disconnect_locked(worker_id)
+            log.info("Worker %s disconnected (%s)", worker_id, reason)
+        for task in failed:
+            await self._emit_terminal_failure(task, task.error)
+        if self.pending_queue:
             await self.dispatch_next_pending()
 
     def find_available_worker(self, require_gpu: Union[bool, str, None] = False, require_region: Optional[str] = None) -> Optional[WorkerInfo]:
@@ -369,27 +361,23 @@ class SystemState:
     async def check_evict_dead_workers(self, timeout_seconds: float = 90.0) -> List[str]:
         now = time.time()
         evicted = []
-        should_dispatch = False
-        fail_notifications = []
+        failed = []
+        sockets = []
         async with self.lock:
-            for wid, w in list(self.workers.items()):
-                if now - w.last_heartbeat > timeout_seconds:
-                    log.warning("Evicting worker %s: no heartbeat for %ds", wid, int(now - w.last_heartbeat))
+            for wid, worker in list(self.workers.items()):
+                if now - worker.last_heartbeat > timeout_seconds:
                     evicted.append(wid)
                     if wid in self.worker_sockets:
-                        try:
-                            await self.worker_sockets[wid].close()
-                        except Exception:
-                            pass
-                        del self.worker_sockets[wid]
-                    del self.workers[wid]
-                    d, fails = self._recover_or_fail_worker_tasks_locked(wid, "heartbeat timeout")
-                    should_dispatch = should_dispatch or d
-                    fail_notifications.extend(fails)
-
-        for item in fail_notifications:
-            await self._emit_terminal_failure(item["task"], item["error"])
-        if should_dispatch:
+                        sockets.append(self.worker_sockets[wid])
+                    failed.extend(self._disconnect_locked(wid))
+        for socket in sockets:
+            try:
+                await socket.close()
+            except (OSError, RuntimeError):
+                log.warning("Evicted worker socket was already closed")
+        for task in failed:
+            await self._emit_terminal_failure(task, task.error)
+        if evicted and self.pending_queue:
             asyncio.create_task(self.dispatch_next_pending())
 
         return evicted
@@ -492,7 +480,27 @@ class SystemState:
             try:
                 await ws.send_json(msg)
             except Exception as e:
-                await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}")
+                await self.unregister_worker(worker.worker_id, reason=f"dispatch send failed: {e}", socket=ws)
+
+    async def apply_remote_cancellation(self, task_id: str, worker_id: str):
+        """Release the local slot once, using the remote transaction's actual outcome."""
+        from .db_backend import db_transaction
+
+        async with self.lock:
+            task = self.tasks.get(task_id)
+            if not task or task.worker_id != worker_id or task.status != "RUNNING":
+                return
+            with db_transaction() as (_, cur):
+                cur.execute("SELECT status, completed_at, error FROM tasks WHERE task_id = ? "
+                            "AND fencing_token = ? AND status IN ('CANCELED', 'FAILED')", (task_id, task.fencing_token))
+                row = cur.fetchone()
+            if not row:
+                return
+            task.status, task.completed_at, task.error = row["status"], row["completed_at"], row["error"]
+            worker = self.workers.get(worker_id)
+            if worker:
+                worker.active_tasks = max(0, worker.active_tasks - 1)
+        await self._emit_terminal_failure(task, task.error or task.status)
 
     async def send_to_worker(self, worker_id: str, payload: dict) -> bool:
         """Sends a command to a worker locally or routes it across control-plane replicas."""

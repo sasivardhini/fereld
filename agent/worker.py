@@ -647,6 +647,10 @@ class FereldWorker:
                     # 1. Send Handshake
                     handshake = {
                         "type": "REGISTER",
+                        "attempts": {
+                            **{attempt: fence for attempt, fence in self._attempts.values()},
+                            **{key: report["fencing_token"] for key, report in self._unacknowledged.items()},
+                        },
                         "worker_id": self.worker_id,
                         "hostname": self.specs["hostname"],
                         "cpu_count": self.specs["cpu_count"],

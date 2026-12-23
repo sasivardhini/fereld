@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 from starlette.requests import ClientDisconnect
 from fastapi import APIRouter, HTTPException, Query, Request, Depends
-from fastapi.responses import FileResponse
+from .file_response import OpenFileResponse
 from ..auth import verify_api_key, require_role
 from starlette.concurrency import run_in_threadpool
 from ..storage import publish_file, staged_upload
@@ -77,9 +77,11 @@ async def upload_volume_file(
 async def download_volume_file(name: str, path: str = Query(...), auth: dict = Depends(require_role("read_only"))):
     target_file = _get_vol_path(name, path)
     authorize_volume(name, auth["org_id"], is_root=auth.get("is_root_admin") is True)
-    if not os.path.exists(target_file) or os.path.isdir(target_file):
-        raise HTTPException(status_code=404, detail=f"File not found on volume '{name}': {path}")
-    return FileResponse(target_file, filename=os.path.basename(target_file))
+    try:
+        stream = open(target_file, "rb")
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail=f"File not found on volume '{name}': {path}") from None
+    return OpenFileResponse(stream, filename=os.path.basename(target_file))
 
 @router.delete("/v1/volumes/{name}/file")
 async def delete_volume_file(name: str, path: str = Query(...), auth: dict = Depends(verify_api_key)):

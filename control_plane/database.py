@@ -140,9 +140,16 @@ def init_db():
 # Database helper functions
 class Database:
     @staticmethod
+    def insert_running_attempt(cursor, attempt_id, task_id, org_id, worker_id, fence, now, expires_at):
+        cursor.execute("""
+            INSERT INTO task_attempts (
+                attempt_id, task_id, org_id, worker_id, fencing_token,
+                status, claimed_at, lease_expires_at, heartbeat_at
+            ) VALUES (?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?)
+        """, (attempt_id, task_id, org_id, worker_id, fence, now, expires_at, now))
+
+    @staticmethod
     def save_task(task: dict):
-        conn = get_db()
-        cursor = conn.cursor()
         gpu_val = task.get("gpu")
         if isinstance(gpu_val, bool):
             gpu_str = "1" if gpu_val else "0"
@@ -151,6 +158,16 @@ class Database:
         else:
             gpu_str = "0"
 
+        with db_transaction(immediate=True) as (_, cursor):
+            Database._write_task(cursor, task, gpu_str)
+            if task.get("status") == "RUNNING" and task.get("attempt_id"):
+                Database.insert_running_attempt(
+                    cursor, task["attempt_id"], task["task_id"], task.get("org_id") or "default-org",
+                    task["worker_id"], task["fencing_token"], task["heartbeat_at"], task["lease_expires_at"],
+                )
+
+    @staticmethod
+    def _write_task(cursor, task, gpu_str):
         cursor.execute("""
         INSERT INTO tasks (
             task_id, org_id, idempotency_key, app_name, function_name, image, image_recipe,
@@ -270,8 +287,7 @@ class Database:
             task.get("region"),
             task.get("sandbox") or "docker",
         ))
-        conn.commit()
-        conn.close()
+
 
     @staticmethod
     def _decrypt_task_column(r, keys, col, decode, default):
@@ -426,84 +442,88 @@ class Database:
           AND persisted payload_b64.
         - Marks exhausted or unrecoverable RUNNING/QUEUED tasks (missing payload_b64) as FAILED explicitly.
         """
-        conn = get_db()
-        cursor = conn.cursor()
-        now = time.time()
-        cursor.execute("SELECT * FROM tasks WHERE status IN ('RUNNING', 'QUEUED') ORDER BY created_at ASC")
-        rows = cursor.fetchall()
-        requeued = 0
-        failed = 0
-        skipped_active_leases = 0
-        for r in rows:
-            t = Database._hydrate_task_row(r)
-            is_sync_request = (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES
-            if is_sync_request and respect_active_leases and sync_request_owner_alive(t, now):
-                # Another live control plane is still serving this request's caller.
-                skipped_active_leases += 1
-                continue
-            if t["status"] == "RUNNING" and respect_active_leases and not is_sync_request:
-                lease_exp = t.get("lease_expires_at")
-                if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
+        with db_transaction(immediate=True) as (conn, cursor):
+            now = time.time()
+            cursor.execute("SELECT * FROM tasks WHERE status IN ('RUNNING', 'QUEUED') ORDER BY task_id" + (" FOR UPDATE" if conn.is_postgres else ""))
+            rows = cursor.fetchall()
+            requeued = 0
+            failed = 0
+            skipped_active_leases = 0
+            for r in rows:
+                t = Database._hydrate_task_row(r)
+                is_sync_request = (t.get("invocation") or {}).get("mode") in WEB_REQUEST_INVOCATION_MODES
+                if is_sync_request and respect_active_leases and sync_request_owner_alive(t, now):
+                    # Another live control plane is still serving this request's caller.
                     skipped_active_leases += 1
                     continue
+                if t["status"] == "RUNNING" and respect_active_leases and not is_sync_request:
+                    lease_exp = t.get("lease_expires_at")
+                    if t.get("lease_owner") and lease_exp is not None and float(lease_exp) > now:
+                        skipped_active_leases += 1
+                        continue
 
-            if is_sync_request:
-                # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
-                cursor.execute(
-                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-                    "completed_at = ?, error = ? WHERE task_id = ?",
-                    (now, "Control plane restarted while this web request was in flight", t["task_id"]),
-                )
-                cursor.execute(
-                    "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
-                    (now, t["task_id"]),
-                )
-                failed += 1
-                continue
+                if t["status"] == "RUNNING" or is_sync_request:
+                    if t.get("attempt_id"):
+                        cursor.execute(
+                            "UPDATE task_attempts SET status = 'LEASE_EXPIRED', completed_at = ?, error = ? "
+                            "WHERE attempt_id = ? AND status = 'RUNNING'",
+                            (now, "Control plane restarted", t["attempt_id"]),
+                        )
+                    cursor.execute(
+                        "UPDATE gpu_devices SET allocated_task_id = NULL, updated_at = ? WHERE allocated_task_id = ?",
+                        (now, t["task_id"]),
+                    )
+                if is_sync_request:
+                    # The HTTP/WebSocket caller waiting on this request is gone; never re-run it.
+                    cursor.execute(
+                        "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                        "completed_at = ?, error = ? WHERE task_id = ?",
+                        (now, "Control plane restarted while this web request was in flight", t["task_id"]),
+                    )
+                    failed += 1
+                    continue
 
-            has_payload = bool(t.get("payload_b64"))
-            if not has_payload:
-                cursor.execute(
-                    "UPDATE tasks SET status = 'FAILED', completed_at = COALESCE(completed_at, ?), "
-                    "error = COALESCE(error, 'Control plane restarted and task payload was not persisted') "
-                    "WHERE task_id = ?",
-                    (now, t["task_id"]),
-                )
-                failed += 1
-                continue
-            if t["status"] == "QUEUED":
-                requeued += 1
-                continue
-            # Interrupted RUNNING task: apply bounded recovery budget
-            rec_count = int(t.get("worker_recovery_count") or 0)
-            max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
-            if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
-                cursor.execute(
-                    "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-                    "started_at = NULL, worker_recovery_count = ?, attempt_count = ?, "
-                    "error = NULL WHERE task_id = ?",
-                    (rec_count + 1, int(t.get("attempt_count") or 1) + 1, t["task_id"]),
-                )
-                requeued += 1
-            else:
-                cursor.execute(
-                    "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-                    "completed_at = ?, error = ? WHERE task_id = ?",
-                    (now, ("Control plane restarted during a non-resumable WebSocket invocation" if (t.get("invocation") or {}).get("mode") == "asgi_ws" else f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})"), t["task_id"]),
-                )
-                failed += 1
+                has_payload = bool(t.get("payload_b64"))
+                if not has_payload:
+                    cursor.execute(
+                        "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, completed_at = COALESCE(completed_at, ?), "
+                        "error = COALESCE(error, 'Control plane restarted and task payload was not persisted') "
+                        "WHERE task_id = ?",
+                        (now, t["task_id"]),
+                    )
+                    failed += 1
+                    continue
+                if t["status"] == "QUEUED":
+                    requeued += 1
+                    continue
+                # Interrupted RUNNING task: apply bounded recovery budget
+                rec_count = int(t.get("worker_recovery_count") or 0)
+                max_rec = int(t.get("max_worker_recoveries") if t.get("max_worker_recoveries") is not None else 2)
+                if rec_count < max_rec and (t.get("invocation") or {}).get("mode") != "asgi_ws":
+                    cursor.execute(
+                        "UPDATE tasks SET status = 'QUEUED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                        "started_at = NULL, worker_recovery_count = ?, attempt_id = NULL, "
+                        "error = NULL WHERE task_id = ?",
+                        (rec_count + 1, t["task_id"]),
+                    )
+                    requeued += 1
+                else:
+                    cursor.execute(
+                        "UPDATE tasks SET status = 'FAILED', worker_id = NULL, lease_owner = NULL, lease_expires_at = NULL, "
+                        "completed_at = ?, error = ? WHERE task_id = ?",
+                        (now, ("Control plane restarted during a non-resumable WebSocket invocation" if (t.get("invocation") or {}).get("mode") == "asgi_ws" else f"Control plane restarted after exhausting bounded recovery attempts ({max_rec})"), t["task_id"]),
+                    )
+                    failed += 1
 
-        if skipped_active_leases == 0:
-            cursor.execute(
-                """
-                UPDATE workflows
-                SET status = 'INTERRUPTED'
-                WHERE status = 'RUNNING'
-                """
-            )
-        conn.commit()
-        conn.close()
-        return {"requeued": requeued, "failed": failed, "skipped_active_leases": skipped_active_leases}
+            if skipped_active_leases == 0:
+                cursor.execute(
+                    """
+                    UPDATE workflows
+                    SET status = 'INTERRUPTED'
+                    WHERE status = 'RUNNING'
+                    """
+                )
+            return {"requeued": requeued, "failed": failed, "skipped_active_leases": skipped_active_leases}
 
     @staticmethod
     def mark_orphaned_tasks_failed(reason: str = "Control plane restarted before task completed") -> int:
@@ -1202,28 +1222,34 @@ class Database:
                     ))
             """, (status, completed_at, workflow_id, org_id, workflow_id, status, status, workflow_id))
             if cursor.rowcount != 1:
-                raise ValueError("Workflow has no matching terminal step state")
+                cursor.execute("SELECT status, completed_at FROM workflows WHERE workflow_id = ? AND org_id = ?",
+                               (workflow_id, org_id))
+                row = cursor.fetchone()
+                if not row or row["status"] != status or row["completed_at"] != completed_at:
+                    raise ValueError("Workflow has no matching terminal step state")
 
     @staticmethod
     def update_workflow_step(workflow_id: str, step_name: str, task_id: Optional[str], status: str, duration_seconds: float = 0.0, result_json: str = "", error: Optional[str] = None):
-        conn = get_db()
-        cursor = conn.cursor()
-        cursor.execute("SELECT id FROM workflow_steps WHERE workflow_id = ? AND step_name = ?", (workflow_id, step_name))
-        existing = cursor.fetchone()
-        now = time.time()
-        if existing:
-            cursor.execute("""
-            UPDATE workflow_steps
-            SET task_id = COALESCE(?, task_id), status = ?, duration_seconds = ?, result_json = ?, error = ?, updated_at = ?
-            WHERE workflow_id = ? AND step_name = ?
-            """, (task_id, status, duration_seconds, result_json, error, now, workflow_id, step_name))
-        else:
-            cursor.execute("""
-            INSERT INTO workflow_steps (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, now))
-        conn.commit()
-        conn.close()
+        with db_transaction(immediate=True) as (_, cursor):
+            # Serialize the step update against completion, including duplicate deliveries.
+            cursor.execute("UPDATE workflows SET status = CASE WHEN status = 'INTERRUPTED' THEN 'RUNNING' "
+                           "ELSE status END WHERE workflow_id = ? AND status <> 'COMPLETED'", (workflow_id,))
+            if cursor.rowcount != 1:
+                raise ValueError("Workflow no longer accepts steps")
+            cursor.execute("SELECT id FROM workflow_steps WHERE workflow_id = ? AND step_name = ?", (workflow_id, step_name))
+            existing = cursor.fetchone()
+            now = time.time()
+            if existing:
+                cursor.execute("""
+                UPDATE workflow_steps
+                SET task_id = COALESCE(?, task_id), status = ?, duration_seconds = ?, result_json = ?, error = ?, updated_at = ?
+                WHERE workflow_id = ? AND step_name = ?
+                """, (task_id, status, duration_seconds, result_json, error, now, workflow_id, step_name))
+            else:
+                cursor.execute("""
+                INSERT INTO workflow_steps (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (workflow_id, step_name, task_id, status, duration_seconds, result_json, error, now))
 
     @staticmethod
     def get_workflow(workflow_id: str):

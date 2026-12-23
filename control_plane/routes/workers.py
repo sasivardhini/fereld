@@ -50,7 +50,11 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             region=handshake.get("region", "local"),
             sandbox_runtimes=handshake.get("sandbox_runtimes", ["docker"])
         )
-        if not await state.register_worker(worker_info, websocket):
+        attempts = handshake.get("attempts", {})
+        if not isinstance(attempts, dict) or any(type(fence) is not int for fence in attempts.values()):
+            await websocket.close(code=4002, reason="Invalid attempt inventory")
+            return
+        if not await state.register_worker(worker_info, websocket, attempts):
             AuditLog.record(actor_id=worker_id, actor_role="worker", action="WORKER_REGISTER", resource_type="worker", resource_id=worker_id, status="DENIED")
             await websocket.close(code=4003, reason="Worker identity revoked")
             return
@@ -184,4 +188,4 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
         log.warning("Worker socket error: %s", exc)
     finally:
         if worker_id and state.worker_sockets.get(worker_id) is websocket:
-            await state.unregister_worker(worker_id)
+            await state.unregister_worker(worker_id, socket=websocket)

@@ -490,7 +490,9 @@ class HostingPlatform:
                 )
                 if chk.returncode == 0 and (chk.stdout or "").strip() == digest:
                     return digest
-            repo = image_tag.split("@", 1)[0].split(":", 1)[0]
+            repo = image_tag.split("@", 1)[0]
+            if repo.rfind(":") > repo.rfind("/"):
+                repo = repo.rsplit(":", 1)[0]
             return f"{repo}@{digest}" if repo else digest
         return image_tag
 
