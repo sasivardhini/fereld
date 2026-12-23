@@ -1,12 +1,22 @@
 """Durability boundary for publishing a staged file on a local POSIX filesystem."""
 
 from contextlib import ExitStack, contextmanager
+import hashlib
 import os
 import stat
 import tempfile
 from pathlib import Path
 
 STAGING_DIRECTORY = ".fereld-uploads"
+
+
+def download_digest(stream) -> str:
+    """Hash the very descriptor that will be sent, then rewind it."""
+    checksum = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        checksum.update(block)
+    stream.seek(0)
+    return checksum.hexdigest()
 
 
 def publish_file(staged: Path, destination: str | Path) -> None:

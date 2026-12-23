@@ -73,8 +73,9 @@ async def upload_volume_file(
     except OSError:
         raise HTTPException(status_code=500, detail="Failed to write file to volume") from None
 
+@router.head("/v1/volumes/{name}/download", include_in_schema=False)
 @router.get("/v1/volumes/{name}/download")
-async def download_volume_file(name: str, path: str = Query(...), auth: dict = Depends(require_role("read_only"))):
+def download_volume_file(name: str, path: str = Query(...), auth: dict = Depends(require_role("read_only"))):
     target_file = _get_vol_path(name, path)
     authorize_volume(name, auth["org_id"], is_root=auth.get("is_root_admin") is True)
     try:

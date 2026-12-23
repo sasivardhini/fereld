@@ -9,14 +9,14 @@ import urllib.error
 from typing import Optional, Dict, Any
 from .config import config
 
-_CHUNK_BYTES = 1024 * 1024
+from .download import CHUNK_BYTES, download_file
 
 
 def _hash_stream(stream):
     digest = hashlib.sha256()
     size = 0
     while True:
-        chunk = stream.read(_CHUNK_BYTES)
+        chunk = stream.read(CHUNK_BYTES)
         if not chunk:
             break
         digest.update(chunk)
@@ -152,7 +152,7 @@ class Artifact:
             raise FileExistsError(f"Restore requires a new destination: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-            self.download(staging)
+            self._download(Path(staging), destination.parent)
             if not self._manifest:
                 raise ValueError("Cannot restore an empty artifact")
             os.rename(staging, destination)
@@ -160,7 +160,10 @@ class Artifact:
 
     def download(self, dest_dir: str):
         """Downloads all artifact files to a local directory verifying checksums."""
-        destination = Path(dest_dir).resolve()
+        self._download(Path(dest_dir))
+
+    def _download(self, destination: Path, partial_root: Path | None = None):
+        destination = destination.resolve()
         destination.mkdir(parents=True, exist_ok=True)
         m = self.manifest()
         file_manifest = m.get("manifest", {})
@@ -182,37 +185,8 @@ class Artifact:
             entries.append((out_file, sha256.lower(), size))
         for out_file, sha256, size in entries:
             out_file.parent.mkdir(parents=True, exist_ok=True)
-            self._download_blob(out_file, sha256, size)
-
-    def _download_blob(self, out_file, sha256, expected_size):
-        blob_url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
-        req = urllib.request.Request(
-            blob_url, headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"},
-        )
-        staged = None
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with urllib.request.urlopen(req, timeout=120) as response:
-                with tempfile.NamedTemporaryFile(dir=out_file.parent, delete=False) as stream:
-                    staged = Path(stream.name)
-                    while True:
-                        chunk = response.read(_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        size += len(chunk)
-                        if expected_size is not None and size > expected_size:
-                            raise ValueError("Artifact exceeds recorded size")
-                        digest.update(chunk)
-                        stream.write(chunk)
-                    if digest.hexdigest() != sha256 or (expected_size is not None and size != expected_size):
-                        raise ValueError(f"Checksum or size mismatch for '{out_file.name}'")
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            os.replace(staged, out_file)
-        finally:
-            if staged is not None:
-                staged.unlink(missing_ok=True)
+            download_file(f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}", out_file,
+                          expected_sha=sha256, expected_size=size, partial_root=partial_root)
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:
         """

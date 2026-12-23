@@ -43,6 +43,18 @@ if __name__ == "__main__":
 - Deploy apps, web endpoints and scheduled functions to the control plane.
 - Use the `fereld` command to manage workers, apps, volumes, secrets and logs.
 
+## Resume interrupted downloads
+
+On Linux and macOS, repeat the original command with the same account and destination.
+
+```sh
+fereld volume get models checkpoints/model.bin ./model.bin
+```
+
+The CLI, `Artifact.download()` and `Artifact.restore()` keep unfinished bytes in a private `.fereld-*.part` directory beside the destination. They request only the remaining bytes when the server confirms the same SHA-256 ETag. A changed file starts at byte zero. The client checks the completed digest before replacing a file. An interrupted restore may fetch previously completed files again. If a partial file is corrupt, the client discards it and reports the mismatch. Repeat the command to start clean.
+
+Authenticated volume and artifact downloads support `HEAD`, single byte ranges, `If-Range` with a strong ETag, `If-Match` and `If-None-Match`. A valid range returns 206. Invalid, unsatisfiable and multipart ranges return 416. The server reads the file to verify its digest even for a small range. Use a matching server and client.
+
 See the [recovery guide](https://github.com/sasivardhini/fereld/blob/main/docs/REHEARSAL.md) for encrypted backup and scheduled rehearsals with Docker Compose and Restic.
 
 Fereld is a developer preview. Read the [support boundaries](https://github.com/sasivardhini/fereld/blob/main/docs/DEPLOYMENT_PROFILES.md) before deployment.

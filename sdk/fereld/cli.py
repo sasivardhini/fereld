@@ -6,11 +6,13 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Optional
 import urllib.request
 import urllib.error
 import urllib.parse
 from .config import config
+from .download import download_file
 from ._ws import connect_authenticated
 from .hosting import add_host_parser, run_host
 from .compose_import import add_import_parser, run_import
@@ -334,8 +336,14 @@ def deploy_script(script_path: str):
                 print(f"    • {app.name}/{fn_name} (Image: {fn_obj.image if isinstance(fn_obj.image, str) else fn_obj.image.tag}){meta_str}")
         print()
 
+def _volume_path(volume: str, operation: str, path: str) -> str:
+    name = urllib.parse.quote(volume, safe="")
+    query = urllib.parse.urlencode({"path": path})
+    return f"/v1/volumes/{name}/{operation}?{query}"
+
+
 def volume_ls(vol_name: str, path: str = ""):
-    res = api_request(f"/v1/volumes/{vol_name}/ls?path={path}")
+    res = api_request(_volume_path(vol_name, "ls", path))
     files = res.get("files", [])
     print(f"\n\033[1mVolume: {vol_name}\033[0m (Path: /{path.lstrip('/')}) [{len(files)} items]")
     print(f"{'TYPE':<8} {'SIZE':<14} {'NAME'}")
@@ -353,38 +361,29 @@ def volume_put(vol_name: str, local_path: str, remote_path: str = ""):
         sys.exit(1)
 
     dest = remote_path or os.path.basename(abs_local)
-    url = f"{config.control_plane_url}/v1/volumes/{vol_name}/upload?path={dest}"
+    url = config.control_plane_url + _volume_path(vol_name, "upload", dest)
+    with open(abs_local, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        req = urllib.request.Request(
+            url, data=stream, method="POST",
+            headers={"Authorization": f"Bearer {config.api_key}", "Content-Type": "application/octet-stream",
+                     "Content-Length": str(size), "User-Agent": "Fereld-CLI"},
+        )
+        with urllib.request.urlopen(req, timeout=120):
+            print(f"Uploaded {local_path} ({size:,} B) -> {vol_name}:{dest}")
 
-    with open(abs_local, "rb") as f:
-        file_bytes = f.read()
-
-    req = urllib.request.Request(
-        url,
-        data=file_bytes,
-        headers={
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/octet-stream",
-            "User-Agent": "Fereld-CLI"
-        },
-        method="POST"
-    )
-    with urllib.request.urlopen(req, timeout=30):
-        print(f"\033[32mSuccessfully uploaded\033[0m {local_path} ({len(file_bytes):,} B) -> \033[36m{vol_name}:{dest}\033[0m")
 
 def volume_get(vol_name: str, remote_path: str, local_path: str):
-    url = f"{config.control_plane_url}/v1/volumes/{vol_name}/download?path={remote_path}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-CLI"})
-    with urllib.request.urlopen(req, timeout=30) as res:
-        content = res.read()
-    dest = os.path.abspath(os.path.expanduser(local_path))
-    if os.path.isdir(dest):
-        dest = os.path.join(dest, os.path.basename(remote_path))
-    with open(dest, "wb") as f:
-        f.write(content)
-    print(f"\033[32mDownloaded\033[0m \033[36m{vol_name}:{remote_path}\033[0m -> {dest} ({len(content):,} B)")
+    url = config.control_plane_url + _volume_path(vol_name, "download", remote_path)
+    dest = Path(local_path).expanduser().absolute()
+    if dest.is_dir():
+        dest = dest / Path(remote_path).name
+    size = download_file(url, dest)
+    print(f"Downloaded {vol_name}:{remote_path} -> {dest} ({size:,} B)")
+
 
 def volume_rm(vol_name: str, remote_path: str):
-    api_request(f"/v1/volumes/{vol_name}/file?path={remote_path}", method="DELETE")
+    api_request(_volume_path(vol_name, "file", remote_path), method="DELETE")
     print(f"\033[33mDeleted\033[0m \033[36m{vol_name}:{remote_path}\033[0m")
 
 def show_ps():

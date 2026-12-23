@@ -487,3 +487,167 @@ class ReleaseInvariants(IsolatedDatabaseTestCase):
                 self.assertEqual(row["status"], "CANCELED")
 
         asyncio.run(exercise())
+
+
+class DownloadIntegration(IsolatedDatabaseTestCase):
+    """Exercise real HTTP, CLI and SDK processes with isolated storage and credentials."""
+
+    def setUp(self):
+        import sys
+        import requests
+        from control_plane.volume_access import VOLUMES_DIR
+
+        super().setUp()
+        self.root = Path(self._tmp.name)
+        self.volume = "resume-" + uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, VOLUMES_DIR / self.volume, ignore_errors=True)
+        self.access = self.root / "server.log"
+        with socket.socket() as listener, self.access.open("wb") as log:
+            listener.bind(("127.0.0.1", 0))
+            self.base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+            self.env = dict(os.environ, FERELD_ARTIFACTS_DIR=str(self.root / "artifacts"),
+                            FERELD_DB_PATH=str(self.root / "server.db"), FERELD_DATABASE_URL="",
+                            FERELD_CONTROL_PLANE_URL=self.base, FERELD_API_KEY=uuid.uuid4().hex,
+                            FERELD_CLUSTER_TOKEN=uuid.uuid4().hex, FERELD_MASTER_KEY=uuid.uuid4().hex,
+                            PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1", NO_PROXY="127.0.0.1")
+            fd = listener.fileno()
+            proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "control_plane.main:app", "--fd", str(fd)],
+                                    env=self.env, pass_fds=(fd,), stdout=log, stderr=subprocess.STDOUT)
+            self.addCleanup(proc.wait, timeout=15)
+            self.addCleanup(proc.terminate)
+            self.auth = {"Authorization": "Bearer " + self.env["FERELD_API_KEY"]}
+            for _ in range(200):
+                if proc.poll() is not None:
+                    break
+                try:
+                    requests.get(self.base + "/health", timeout=1)
+                    return
+                except requests.ConnectionError:
+                    time.sleep(0.05)
+            self.fail(self.access.read_text()[-1500:])
+
+    def client(self, *args, interrupt=False):
+        import sys
+
+        cmd = [sys.executable, *args]
+        if interrupt:
+            # Only the client process gets a file-size ceiling. Its socket and the server stay live.
+            cmd = [sys.executable, "-c", "import resource,sys,os; "
+                   "resource.setrlimit(resource.RLIMIT_FSIZE,(1572864,1572864)); "
+                   "os.execv(sys.executable,sys.argv[1:])", *cmd]
+        result = subprocess.run(cmd, env=self.env, capture_output=True, timeout=60)
+        if interrupt:
+            self.assertNotEqual(result.returncode, 0)
+            parts = list(self.root.glob(".fereld-*.part/*"))
+            self.assertEqual(len(parts), 1, result.stderr[-500:])
+            self.assertGreater(parts[0].stat().st_size, 0)
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+
+    def test_ranges_conditionals_and_same_size_replacement(self):
+        import requests
+
+        url = f"{self.base}/v1/volumes/{self.volume}"
+        path = {"path": "data.bin"}
+        download = url + "/download"
+        for data in (b"0123456789", b"abcdefghij", b""):
+            requests.post(url + "/upload", params=path, headers=self.auth, data=data, timeout=10).raise_for_status()
+            head = requests.head(download, params=path, headers=self.auth, timeout=10)
+            self.assertEqual(head.status_code, 200)
+            self.assertEqual(head.headers["Content-Length"], str(len(data)))
+            self.assertEqual(head.headers["Accept-Ranges"], "bytes")
+            self.assertEqual(head.content, b"")
+            tag = head.headers["ETag"]
+
+            def fetch(**headers):
+                return requests.get(download, params=path, headers=self.auth | headers, timeout=10)
+
+            self.assertEqual(fetch(**{"If-None-Match": tag}).status_code, 304)
+            self.assertEqual(fetch(**{"If-Match": '"absent"'}).status_code, 412)
+            for invalid in ("bytes=99-", "bytes=4-3", "bytes=-0", "bytes=1-2,4-5", "bytes=-", "bytes=+1-"):
+                response = fetch(Range=invalid)
+                self.assertEqual(response.status_code, 416)
+                self.assertEqual(response.headers["Content-Range"], f"bytes */{len(data)}")
+            if not data:
+                self.assertEqual(fetch(Range="bytes=0-").status_code, 416)
+                continue
+            for bounds, start, end in (("2-5", 2, 6), ("-3", 7, 10), ("7-", 7, 10), ("6-99", 6, 10)):
+                part = fetch(Range="bytes=" + bounds, **{"If-Range": tag})
+                self.assertEqual((part.status_code, part.content), (206, data[start:end]))
+                self.assertEqual(part.headers["Content-Range"], f"bytes {start}-{end-1}/10")
+            if data == b"0123456789":
+                first = tag
+            else:
+                self.assertNotEqual(tag, first)
+                changed = fetch(Range="bytes=3-", **{"If-Range": first})
+                self.assertEqual((changed.status_code, changed.content), (200, data))
+        org = requests.post(self.base + "/v1/orgs", headers=self.auth, json={"name": "other"}, timeout=10).json()
+        key = requests.post(self.base + "/v1/keys", headers=self.auth, timeout=10,
+                            json={"name": "reader", "org_id": org["org_id"], "role": "read_only"}).json()
+        for method in ("HEAD", "GET"):
+            denied = requests.request(method, download, params=path, timeout=10,
+                                      headers={"Authorization": "Bearer " + key["token"], "Range": "bytes=0-"})
+            self.assertEqual(denied.status_code, 403)
+            self.assertNotIn("ETag", denied.headers)
+        self.assertIn(requests.get(download, params=path, headers={"Range": "bytes=0-"}, timeout=10).status_code,
+                      (401, 403))
+
+    def test_interrupted_cli_and_artifact_restore_resume_over_http(self):
+        source = self.root / "source"
+        data = os.urandom(3 * 1024 * 1024 + 37)
+        source.write_bytes(data)
+        remote = "folder/part & #1.bin"
+        cli = ("-m", "fereld.cli", "volume")
+        self.client(*cli, "put", self.volume, str(source), remote)
+        dest = self.root / "result"
+        dest.write_bytes(b"old")
+        get = (*cli, "get", self.volume, remote, str(dest))
+        self.client(*get, interrupt=True)
+        self.assertEqual(dest.read_bytes(), b"old")
+        self.client(*get)
+        self.assertEqual(dest.read_bytes(), data)
+        self.assertEqual(list(self.root.glob(".fereld-*.part")), [])
+        self.assertIn(" 206 ", self.access.read_text())
+        self.client(*cli, "ls", self.volume, "--path", "folder")
+        self.client(*cli, "rm", self.volume, remote)
+
+        artifact = "from fereld.artifact import Artifact; import sys; model=Artifact('model'); "
+        self.client("-c", artifact + "model.upload_file(sys.argv[1])", str(source))
+        target = self.root / "restored"
+        restore = ("-c", artifact + "model.restore(sys.argv[1])", str(target))
+        self.client(*restore, interrupt=True)
+        self.assertFalse(target.exists())
+        self.client(*restore)
+        self.assertEqual((target / source.name).read_bytes(), data)
+        self.assertEqual(list(self.root.glob(".fereld-*.part")), [])
+        self.assertTrue(any("/artifacts/blobs/" in line and " 206 " in line
+                            for line in self.access.read_text().splitlines()))
+
+    def test_corrupt_prefix_and_changed_remote_cannot_publish_mixed_bytes(self):
+        import sys
+
+        source = self.root / "source.bin"
+        original = os.urandom(2 * 1024 * 1024)
+        source.write_bytes(original)
+        cli = ("-m", "fereld.cli", "volume")
+        upload = (*cli, "put", self.volume, str(source), "data")
+        self.client(*upload)
+        target = self.root / "dest.bin"
+        target.write_bytes(b"previous")
+        get = (*cli, "get", self.volume, "data", str(target))
+        self.client(*get, interrupt=True)
+        partial, = self.root.glob(".fereld-*.part/*")
+        with partial.open("r+b") as stream:
+            stream.write(bytes([original[0] ^ 1]))
+        result = subprocess.run([sys.executable, *get], env=self.env, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Checksum mismatch", result.stderr)
+        self.assertEqual(target.read_bytes(), b"previous")
+        self.assertFalse(partial.exists())
+        self.client(*get, interrupt=True)
+        replacement = os.urandom(len(original))
+        source.write_bytes(replacement)
+        self.client(*upload)
+        self.client(*get)
+        self.assertEqual(target.read_bytes(), replacement)
+        self.assertEqual(list(self.root.glob(".fereld-*.part")), [])

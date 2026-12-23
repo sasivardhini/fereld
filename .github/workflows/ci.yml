@@ -359,6 +359,8 @@ jobs:
         env:
           FERELD_POSTGRES_TEST_URL: postgresql://fereld:ci-only-password@127.0.0.1:5432/fereld_test
         run: python -m unittest tests.test_postgresql -v
+      - name: Rehearse PostgreSQL promotion and fenced task recovery
+        run: bash scripts/rehearse_postgres_promotion.sh
       - name: Create separate runtime database
         run: |
           python - <<'PY'

@@ -117,6 +117,7 @@ app.add_middleware(
     allow_credentials=("*" not in _cors_origins),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Accept-Ranges", "Content-Range", "ETag", "Content-Disposition"],
 )
 
 # Include routes

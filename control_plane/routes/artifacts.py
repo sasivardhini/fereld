@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from fastapi import APIRouter, HTTPException, Depends, Request
 from .file_response import OpenFileResponse
-from ..storage import publish_file, staged_upload
+from ..storage import download_digest, publish_file, staged_upload
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
@@ -39,12 +39,8 @@ def _open_verified_blob(sha: str, org_id: str):
     try:
         if os.fstat(stream.fileno()).st_size != blob["size_bytes"]:
             return None
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-        if digest.hexdigest() != sha:
+        if download_digest(stream) != sha:
             return None
-        stream.seek(0)
         verified = True
         return stream, blob
     finally:
@@ -158,6 +154,7 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
         "size_bytes": size_bytes
     }
 
+@router.head("/blobs/{sha256}", include_in_schema=False)
 @router.get("/blobs/{sha256}")
 async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
@@ -165,7 +162,7 @@ async def get_blob(sha256: str, auth: dict = Depends(require_role("read_only")))
     if not result:
         raise HTTPException(status_code=404, detail="Blob not found")
     stream, _ = result
-    return OpenFileResponse(stream)
+    return OpenFileResponse(stream, digest=sha_clean)
 
 
 @router.get("")

@@ -28,3 +28,26 @@ Use public, static suite names, role names, case IDs and release labels. Reports
 The [reusable approval workflow](../.github/workflows/ai-approval.yml) runs in the caller's repository. Pin the workflow by commit. Configure the ai-release environment with required reviewers, trusted branch restrictions, ASSISTANT_URL, MANAGER_TOKEN and GUEST_TOKEN. Commit a reviewed fereld-requirements.lock with hashes for the CLI and all dependencies. Supply suite and baseline paths and make deployment depend on the verification job. Keep untrusted branches away from credentials.
 
 For host restore or host rehearse, keep the application data check and add --ai-suite /app/ai-suite.yaml --ai-baseline approvals/policy-12.json. The selected Linux verification service needs this CLI, trusted suite, read-only test credentials and stable internal endpoint names. Fereld streams the local approval through standard input and opens no host ports. It records preparation, data restoration, startup, application and AI timing separately. These timings exclude external incident detection and any prior snapshot download. Confirm the application check covers a known database record and uploaded file. A separate operator should reproduce the result with the same contract.
+
+### Exercise the contract in a restored application
+
+The [private AI example](../examples/hosting/private-ai-recovery/README.md) includes a curl-based checker. To run the CLI gate too, include a separate verification service in the backed-up deployment. Use a digest-pinned Linux image with Fereld from this checkout, the reviewed suite and an application data check. Provide the same internal service URLs and credentials during approval and restore. In the example, the API is `http://api:3000/rpc/search` and the model URL is `http://model:11434`. The checker must have access to the expected upload and its checksum.
+
+Run the following from the deployed application directory before the backup. Replace the service and paths with your actual verification service. The CLI creates the approval only when all cases pass. Review it and retain it separately from the application backup.
+
+```sh
+umask 077
+docker compose -p "$PROJECT" exec -T verifier fereld verify-ai /app/ai-suite.yaml \
+  --repeat 3 --no-history --approve-baseline /tmp/approved.json --json
+docker compose -p "$PROJECT" cp verifier:/tmp/approved.json "$APPROVAL_FILE"
+```
+
+Keep the approval outside the deployment repository before you take the backup. With a fresh restore project name and a trusted backup, supply both paths to the restore command.
+
+```sh
+fereld host restore --project "$RESTORE_PROJECT" --backup-dir "$BACKUP_DIR" \
+  --verify-service verifier --verify-argv '["/app/check-data"]' \
+  --ai-suite /app/ai-suite.yaml --ai-baseline "$APPROVAL_FILE"
+```
+
+Confirm that both `verification` and `ai_verification` are `passed` and that `ai_contract` matches the approval. A retrieval check against PostgREST alone cannot prove model generation or writes. Run the example's `python3 setup.py check "$RESTORE_PROJECT"` on the isolated copy to exercise both. This last command writes a note.

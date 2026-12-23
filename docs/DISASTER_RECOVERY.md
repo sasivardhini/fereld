@@ -18,6 +18,14 @@ python -c "import os; from control_plane.durable_scheduler import DurableSchedul
 
 Restore the matching artifact directory before connecting a control plane to the destination. Verify application records, download a known artifact, compare its SHA-256 with the original and perform a new write. Record the restore time and the most recent recovered write. Keep traffic off the destination until those checks pass.
 
+### Rehearse a PostgreSQL promotion
+
+Run `bash scripts/rehearse_postgres_promotion.sh` from a checkout with the Python environment active and Docker running. The drill creates a private Docker network, a PostgreSQL 17 primary and a physical streaming replica. It uses random credentials, temporary volumes and loopback ports. It never connects to the configured application database.
+
+After a real Fereld claim, the drill waits for the replica to replay the primary's flushed WAL position. It kills the primary, confirms it has stopped, promotes the replica and opens a new Fereld process against the promoted database. The old attempt must be rejected and the new one must complete exactly once in the task ledger. The timer includes waiting for the five-second task lease to expire.
+
+The script explicitly performs promotion and connection switching on one Docker host. It cannot establish automated failover, cross-host availability, a recovery objective under replication lag or exactly-once effects outside the ledger.
+
 ### Continuous WAL Archiving (PITR)
 Use a physical base backup and a continuous WAL archive for timestamp recovery. A logical dump alone cannot replay WAL. Store the archive on independent durable storage, restrict access to the database service account, and monitor archiver failures. Never overwrite a different segment of the same name. Retain every segment needed by the oldest supported base backup.
 
