@@ -407,7 +407,7 @@ class AiReliabilityTests(unittest.TestCase):
         # Real credentials and deliberately anonymous cases still run.
         for name, cfg in (("bob", {"token": "t"}), ("anonymous", {})):
             res = verify_ai_suite(
-                {"name": "ids", "identities": {name: cfg},
+                {"name": "ids", "identities": {name: {**cfg, "expect_rejected": True}},
                  "cases": [{"id": "x", "identity": name, "question": "q", "expected_status": 403}]},
                 transport=transport,
                 save_history=False,
@@ -463,6 +463,76 @@ class AiReliabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertTrue(self._run([case], tmp, body, suite={"allowed_citations": ["Chapter 5"]})["passed"])
             self.assertFalse(self._run([case], tmp, body)["passed"])
+
+    def test_any_accepted_wording_passes(self):
+        def run(answer, key="expected_answer_contains", expected=None):
+            case = {"id": "w", key: [expected or ["30 days", "one month"]]}
+            return evaluate_case(case, 200, json.dumps({"answer": answer}), 1.0)
+
+        for answer in ("You have 30 days.", "Returns are accepted for ONE MONTH.", "30 days (one month)."):
+            self.assertTrue(run(answer)["passed"], answer)
+        for answer in ("You have 14 days.", "It is not one month.", "30 days. It is not one month."):
+            res = run(answer)
+            self.assertFalse(res["passed"], answer)
+            self.assertEqual(res["diagnosis"]["stage"], "negated_or_wrong_answer")
+        tokens = ("expected_answer_tokens", ["A1", "B2"])
+        self.assertTrue(run("Use B2.", *tokens)["passed"])
+        self.assertFalse(run("Use B22.", *tokens)["passed"])
+        # Separate entries are still all required.
+        both = {"id": "b", "expected_answer_contains": [["30 days", "one month"], "receipt"]}
+        self.assertFalse(evaluate_case(both, 200, json.dumps({"answer": "30 days"}), 1.0)["passed"])
+        self.assertTrue(evaluate_case(both, 200, json.dumps({"answer": "One month, with a receipt"}), 1.0)["passed"])
+
+    def test_denial_needs_proof_that_the_token_works(self):
+        denied = {"id": "admin", "identity": "bob", "question": "admin", "expected_status": [401, 403]}
+        allowed = {"id": "public", "identity": "bob", "question": "public"}
+
+        def run(cases, *, valid, identity=None):
+            def transport(url, method, headers, payload):
+                if not valid:
+                    return 401, "{}"
+                return (403, "{}") if payload["question"] == "admin" else (200, '{"answer": "ok"}')
+
+            return verify_ai_suite(
+                {"name": "exp", "identities": {"bob": {"token": "t", **(identity or {})}}, "cases": cases},
+                transport=transport,
+                save_history=False,
+            )
+
+        # An expired token is refused everywhere, so a denial on its own proves nothing.
+        for valid in (True, False):
+            res = run([denied], valid=valid)
+            self.assertFalse(res["passed"])
+            self.assertEqual(res["cases"][0]["diagnosis"]["stage"], "credential_unproven")
+        self.assertEqual(run([denied, allowed], valid=False)["passed_count"], 0)
+        self.assertTrue(run([denied, allowed], valid=True)["passed"])
+        self.assertTrue(run([denied], valid=False, identity={"expect_rejected": True})["passed"])
+        # Another role's success does not vouch for this one.
+        res = verify_ai_suite(
+            {"name": "exp", "identities": {"bob": {"token": "b"}, "amy": {"headers": {"X-Key": "a"}}},
+             "cases": [denied, {**allowed, "identity": "amy"}]},
+            transport=lambda u, m, h, p: (200, '{"answer": "ok"}') if "X-Key" in h else (403, "{}"),
+            save_history=False,
+        )
+        self.assertEqual([c["passed"] for c in res["cases"]], [False, True])
+
+    def test_suite_mistakes_that_would_check_nothing_are_rejected(self):
+        os.environ.pop("FERELD_TEST_UNSET", None)
+        for bad in (
+            {"expected_answer_contains": "30 days"},
+            {"forbidden_answer_terms": "S-7"},
+            {"expected_answer_contains": [""]},
+            {"expected_answer_contains": [[]]},
+            {"expected_answer_tokens": [["ok", " "]]},
+            {"expected_answer_contains": ["${FERELD_TEST_UNSET:-}"]},
+            {"forbidden_answer_terms": ["${FERELD_TEST_UNSET}"]},
+            {"forbidden_citations": [["a", "b"]]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                load_ai_suite({"cases": [{"id": "x", **bad}]})
+        with self.assertRaises(ValueError):
+            load_ai_suite({"allowed_citations": "Chapter 4", "cases": [{"id": "x"}]})
+        load_ai_suite({"cases": [{"id": "x", "expected_answer_contains": [30, ["30 days", "one month"]]}]})
 
     def test_bundled_private_ai_recovery_suite_matches_postgrest_and_expected_code(self):
         suite_path = ROOT / "examples" / "hosting" / "private-ai-recovery" / "ai-suite.yaml"

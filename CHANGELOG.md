@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+`fereld verify-ai`:
+
+- Accept several correct wordings. An entry in `expected_answer_contains` or `expected_answer_tokens` can be a list, and any one wording is enough: `expected_answer_contains: [["30 days", "one month"]]`.
+- A 401 or 403 no longer passes when no request as that identity succeeded in the run, because an expired token looks the same. Add a question the identity is allowed to ask, or set `expect_rejected: true` on an identity that is meant to be refused.
+- Suites that would check nothing are rejected: a plain string where a list is needed, an empty term, or a forbidden term that uses an unset variable.
+
 ## 1.9.0
 
 New commands:

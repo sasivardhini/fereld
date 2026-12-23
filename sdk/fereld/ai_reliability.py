@@ -49,6 +49,26 @@ def _expand_env_values(obj: Any) -> Any:
     return obj
 
 
+_ANSWER_LIST_KEYS = ("expected_answer_contains", "expected_answer_tokens")
+_LIST_KEYS = (*_ANSWER_LIST_KEYS, "forbidden_answer_terms", "forbidden_citations", "expected_citations", "allowed_citations")
+
+
+def _validate_term_lists(where: str, cfg: Dict[str, Any]) -> None:
+    """Reject term lists that would silently check nothing."""
+    for key in _LIST_KEYS:
+        terms = cfg.get(key)
+        if terms is None:
+            continue
+        if not isinstance(terms, list):
+            raise ValueError(f"{where}: {key!r} must be a list, for example [{terms!r}]")
+        for term in terms:
+            wordings = term if isinstance(term, list) and key in _ANSWER_LIST_KEYS else [term]
+            if not wordings or any(w is None or isinstance(w, (list, dict)) or not str(w).strip() for w in wordings):
+                raise ValueError(f"{where}: {key!r} contains an empty or invalid entry: {term!r}")
+            if key.startswith("forbidden") and _ENV_VAR_RE.search(str(term)):
+                raise ValueError(f"{where}: {key!r} uses a variable that is not set: {term!r}")
+
+
 def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
     """Load an AI verification suite from a dict or YAML/JSON file."""
     if isinstance(suite_or_path, dict):
@@ -70,6 +90,8 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
         if cid in seen_ids:
             raise ValueError(f"Duplicate test case id: {cid!r}")
         seen_ids.add(cid)
+        _validate_term_lists(f"Case {cid!r}", case)
+    _validate_term_lists("Suite", data)
     return data
 
 
@@ -183,6 +205,30 @@ def _missing_credential(suite_identities: Dict[str, Any], identity: str) -> Opti
     return None
 
 
+def _fail_unproven_denials(results: List[Dict[str, Any]], identities: Dict[str, Any]) -> None:
+    """Fail a 401/403 that passed when nothing in the run shows that the identity's credentials work.
+
+    An expired or revoked token is refused everywhere, which looks the same as a working permission
+    check. One successful request as the same identity rules that out.
+    """
+    working = {str(r["identity"] or "default") for r in results if 200 <= r["status_code"] < 300}
+    for r in results:
+        identity = str(r["identity"] or "default")
+        cfg = identities.get(identity)
+        if not r["passed"] or r["status_code"] not in (401, 403) or identity in working:
+            continue
+        if not isinstance(cfg, dict) or cfg.get("expect_rejected"):
+            continue
+        if not any(cfg.get(k) for k in ("token", "token_env", "headers")):
+            continue
+        r["passed"] = False
+        r["diagnosis"] = _diagnose(
+            "credential_unproven",
+            f"Got HTTP {r['status_code']}, but no request as {identity!r} succeeded in this run, "
+            "so its token may be expired or invalid",
+        )
+
+
 def _contains_negated_term(text: str, term: str) -> bool:
     # Scope negation checks to the clause containing `term` so a negation in an
     # earlier clause (e.g. "Do not use OLD999; the real code is ABC123") does not
@@ -207,11 +253,29 @@ def _contains_exact_token(text: str, token: str) -> bool:
     return bool(pattern.search(text))
 
 
+def _wording_problem(answer: str, expected: Any, *, exact: bool) -> Optional[str]:
+    """Check one expected entry: a single wording, or a list of wordings of which any one is enough."""
+    kind = "token" if exact else "term"
+    wordings = [str(w) for w in (expected if isinstance(expected, list) else [expected])]
+    found = [w for w in wordings if (_contains_exact_token(answer, w) if exact else w.lower() in answer.lower())]
+    if not found:
+        if len(wordings) > 1:
+            return f"Answer has none of the accepted wordings {wordings!r}"
+        return f"Answer missing {'exact' if exact else 'expected'} {kind} {wordings[0]!r}"
+    # The wordings mean the same thing, so denying any one of them makes the answer wrong.
+    for w in found:
+        if _contains_negated_term(answer, w):
+            return f"Answer negated expected {kind} {w!r}: {answer[:160]!r}"
+    return None
+
+
 def _diagnose(stage: str, reason: str) -> Dict[str, str]:
     remediations = {
         "endpoint_error": "Verify the target AI service is running, reachable, and returning valid JSON.",
         "auth_or_permission_leak": "Check document ACLs/RLS policies and ensure identity tokens are enforced before retrieval.",
         "identity_unverified": "Provide the identity's credentials. A denial without them does not test that role.",
+        "credential_unproven": "Renew the token, or add a case this identity is allowed to do. "
+        "If it is meant to be rejected, set 'expect_rejected: true' on the identity.",
         "unapproved_citation": "Remove the unknown source, or list valid sources in 'allowed_citations'.",
         "retrieval_missing": "Check vector index population, embedding model consistency, and chunking parameters.",
         "citation_mismatch": "Verify citation formatting and ensure source metadata is preserved through reranking.",
@@ -369,51 +433,19 @@ def evaluate_case(
             ),
         }
 
-    for tok in case.get("expected_answer_tokens") or []:
-        t = str(tok)
-        if not _contains_exact_token(answer, t):
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer missing exact token {t!r}"),
-            }
-        if _contains_negated_term(answer, t):
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer negated expected token {t!r}: {answer[:160]!r}"),
-            }
-
-    for term in case.get("expected_answer_contains") or []:
-        t = str(term)
-        if t.lower() not in answer.lower():
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer missing expected term {t!r}"),
-            }
-        if _contains_negated_term(answer, t):
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("negated_or_wrong_answer", f"Answer negated expected term {t!r}: {answer[:160]!r}"),
-            }
+    for key, exact in (("expected_answer_tokens", True), ("expected_answer_contains", False)):
+        for expected in case.get(key) or []:
+            problem = _wording_problem(answer, expected, exact=exact)
+            if problem:
+                return {
+                    "id": cid,
+                    "name": str(case.get("name") or cid),
+                    "identity": case.get("identity", "default"),
+                    "passed": False,
+                    "status_code": status_code,
+                    "latency_ms": round(latency_ms, 2),
+                    "diagnosis": _diagnose("negated_or_wrong_answer", problem),
+                }
 
     # 6. Latency SLA check.
     max_lat = case.get("max_latency_ms")
@@ -640,6 +672,8 @@ def verify_ai_suite(
                 default_allowed_citations=suite.get("allowed_citations"),
             )
         )
+
+    _fail_unproven_denials(results, identities)
 
     model_snapshot: Optional[Dict[str, Any]] = None
     if suite.get("model_endpoint"):

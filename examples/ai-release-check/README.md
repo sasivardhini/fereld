@@ -29,3 +29,17 @@ Add `--html --out report.html` for a report you can send to a client.
 Copy [ai-suite.yaml](ai-suite.yaml), set `endpoint` to your URL, and replace the cases with questions
 your users ask. Use `token_env` instead of `token` so that real credentials stay out of the file.
 Checks compare text, status codes and sources. They do not judge whether a differently worded answer means the same thing.
+
+These two need a version after 1.9.0:
+
+- **List the correct wordings yourself.** Any one of an inner list is enough, and separate entries are all required:
+
+  ```yaml
+  expected_answer_contains:
+    - ["30 days", "one month"]
+    - receipt
+  ```
+
+- **A refusal has to be proven.** If every request as an identity gets a 401 or 403, the check fails, because an
+  expired token looks the same. Include one question that identity is allowed to ask. For an identity that is meant to
+  be refused, set `expect_rejected: true` on it.
