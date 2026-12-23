@@ -8,6 +8,8 @@ uvx fereld@1.10.0 verify-ai ai-suite.yaml
 
 It works with any assistant that answers JSON requests over HTTP, and exits 1 on failure so it can block a release in CI. [Try the two-minute demo](examples/ai-release-check/README.md), which needs no Docker or API key.
 
+For source builds, see [approved release checks and recovery evidence](docs/AI_RELEASE_APPROVAL.md). Build the dashboard with `cd dashboard-ui && npm ci && npm run build` before starting the control plane from source.
+
 Fereld is also a self-hosted platform for [deploying apps and running Python jobs](#run-apps-and-python-jobs) on machines you control, with [application backup and restore](#application-recovery).
 
 Status: [developer preview](docs/DEPLOYMENT_PROFILES.md). Run only code you trust. See [Limitations](docs/LIMITATIONS.md).

@@ -25,6 +25,10 @@ class HACoordinator:
     """Manages control-plane leadership leases, draining, and cross-replica worker routing."""
 
     _draining_local: bool = False
+    # Fencing token this process last acquired per (pid, lease_name, holder_id). A lease is renewed only
+    # by the process that holds that token, so a paused process and its replacement started with the
+    # same FERELD_NODE_ID can never both renew one lease and both act as leader.
+    _held_tokens: Dict[tuple, int] = {}
 
     @classmethod
     def get_node_id(cls) -> str:
@@ -60,14 +64,16 @@ class HACoordinator:
         expires_at = ts + ttl_seconds
 
         with db_transaction(immediate=True) as (conn, cur):
+            key = (os.getpid(), lease_name, nid)
+            my_token = HACoordinator._held_tokens.get(key, -1)
             transfer_to = HACoordinator._active_transfer_target(cur, lease_name, ts)
             if transfer_to and transfer_to != nid:
                 # A leadership transfer to another node is pending: the current holder steps down
                 # here (between scheduler iterations, never mid-iteration) and no other node may take
                 # the lease. The row and fencing token are kept, so the target's token is strictly higher.
                 cur.execute(
-                    "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? AND holder_id = ?",
-                    (lease_name, nid),
+                    "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? AND holder_id = ? AND fencing_token = ?",
+                    (lease_name, nid, my_token),
                 )
                 stepped_down = cur.rowcount > 0
                 cur.execute("SELECT * FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
@@ -83,29 +89,42 @@ class HACoordinator:
                     "transfer_pending_to": transfer_to,
                     "stepped_down": stepped_down,
                 }
+            # Renewal: same holder, same token, not yet expired -> keep the token. Anything else that
+            # takes the lease (another node, or this node id after expiry or from a new process)
+            # gets a strictly higher token.
             cur.execute(
                 """
                 INSERT INTO scheduler_leases (lease_name, holder_id, fencing_token, acquired_at, expires_at)
                 VALUES (?, ?, 1, ?, ?)
                 ON CONFLICT (lease_name) DO UPDATE SET
                     fencing_token = CASE
-                        WHEN scheduler_leases.holder_id = EXCLUDED.holder_id THEN scheduler_leases.fencing_token
+                        WHEN scheduler_leases.holder_id = EXCLUDED.holder_id
+                             AND scheduler_leases.fencing_token = ?
+                             AND scheduler_leases.expires_at >= ?
+                        THEN scheduler_leases.fencing_token
                         ELSE scheduler_leases.fencing_token + 1
                     END,
-                    holder_id = EXCLUDED.holder_id,
                     acquired_at = CASE
-                        WHEN scheduler_leases.holder_id = EXCLUDED.holder_id THEN scheduler_leases.acquired_at
+                        WHEN scheduler_leases.holder_id = EXCLUDED.holder_id
+                             AND scheduler_leases.fencing_token = ?
+                             AND scheduler_leases.expires_at >= ?
+                        THEN scheduler_leases.acquired_at
                         ELSE EXCLUDED.acquired_at
                     END,
+                    holder_id = EXCLUDED.holder_id,
                     expires_at = EXCLUDED.expires_at
-                WHERE scheduler_leases.holder_id = ?
+                WHERE (scheduler_leases.holder_id = ? AND scheduler_leases.fencing_token = ?)
                    OR scheduler_leases.expires_at < ?
                 """,
-                (lease_name, nid, ts, expires_at, nid, ts),
+                (lease_name, nid, ts, expires_at, my_token, ts, my_token, ts, nid, my_token, ts),
             )
+            is_leader = cur.rowcount == 1
             cur.execute("SELECT * FROM scheduler_leases WHERE lease_name = ?", (lease_name,))
             row = dict(cur.fetchone())
-            is_leader = row["holder_id"] == nid and float(row["expires_at"]) >= ts
+            if is_leader:
+                HACoordinator._held_tokens[key] = int(row["fencing_token"])
+            else:
+                HACoordinator._held_tokens.pop(key, None)
             if transfer_to == nid and is_leader:
                 # The transfer target now holds the lease: the request is fulfilled.
                 cur.execute("DELETE FROM scheduler_leases WHERE lease_name = ?", (HACoordinator.transfer_lease_name(lease_name),))
@@ -234,10 +253,13 @@ class HACoordinator:
         """Releases leadership while preserving the row & fencing_token so tokens never reset."""
         nid = holder_id or HACoordinator.get_node_id()
         with db_transaction(immediate=True) as (conn, cur):
+            key = (os.getpid(), lease_name, nid)
             cur.execute(
-                "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? AND holder_id = ?",
-                (lease_name, nid),
+                "UPDATE scheduler_leases SET holder_id = '', expires_at = 0 WHERE lease_name = ? "
+                "AND holder_id = ? AND fencing_token = ?",
+                (lease_name, nid, HACoordinator._held_tokens.get(key, -1)),
             )
+            HACoordinator._held_tokens.pop(key, None)
             return cur.rowcount > 0
 
     @staticmethod

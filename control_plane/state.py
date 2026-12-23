@@ -365,7 +365,6 @@ class SystemState:
             self.workers[worker_id].last_heartbeat = time.time()
             self.workers[worker_id].ping_ms = ping_ms
         DurableScheduler.update_worker_heartbeat(worker_id, ping_ms=ping_ms)
-        DurableScheduler.renew_worker_leases(worker_id)
 
     async def check_evict_dead_workers(self, timeout_seconds: float = 90.0) -> List[str]:
         now = time.time()
@@ -619,7 +618,12 @@ class SystemState:
     ) -> bool:
         task = self.tasks.get(task_id)
         if not task:
-            return False
+            if not worker_id or not attempt_id or fencing_token is None:
+                return False
+            return DurableScheduler.fail_task_attempt(
+                task_id=task_id, worker_id=worker_id, error=error, debug_context=debug_context,
+                attempt_id=attempt_id, fencing_token=fencing_token,
+            )["accepted"]
 
         async with self.lock:
             effective_worker = worker_id or source_worker or task.lease_owner or task.worker_id

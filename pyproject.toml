@@ -36,6 +36,9 @@ fereld-mcp = "fereld.mcp_server:main"
 packages = ["fereld", "fereld_server", "fereld_server.routes", "fereld_agent"]
 package-dir = {fereld = "sdk/fereld", fereld_server = "control_plane", fereld_agent = "agent"}
 
+[tool.setuptools.package-data]
+fereld_server = ["dist/index.html", "dist/assets/*"]
+
 [tool.setuptools.dynamic]
 dependencies = {file = ["control_plane/requirements.txt", "agent/requirements.txt"]}
 

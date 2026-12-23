@@ -1,0 +1,241 @@
+{
+  "benchmark": "restorebench",
+  "timestamp_utc": "20261223T132448Z",
+  "runs_per_contender": 3,
+  "dataset": {
+    "tables": {
+      "customers": 20000,
+      "orders": 80000
+    },
+    "total_rows": 100000,
+    "seed": "seed.sql"
+  },
+  "image": "postgres:17.2-alpine@sha256:7e5df973a74872482e320dcbdeb055e178d6f42de0558b083892c50cda833c96",
+  "source_checksums": [
+    [
+      "customers",
+      "20000",
+      "bf04e31d899e959f85708f4c111a6bf9"
+    ],
+    [
+      "orders",
+      "80000",
+      "f852cdcd0529f944f41c85bae2b372ea"
+    ]
+  ],
+  "hardware": {
+    "uname": "Darwin 27.2.0 arm64",
+    "cpu_model": "Apple M5",
+    "cpu_count": "10",
+    "memory_bytes": "17179869184",
+    "docker_server_version": "29.5.2",
+    "docker_compose_version": "5.1.3",
+    "docker_info": "Docker Desktop; 10 CPUs; 16748032000 bytes"
+  },
+  "summary": {
+    "plain-compose": {
+      "runs": 3,
+      "all_passed": true,
+      "operator_steps": 10,
+      "operator_commands": [
+        "docker compose exec -T db pg_dump -U bench -Fc bench > backup.dump",
+        "docker network create --internal restore-check",
+        "docker run -d --name restore-target --network restore-check -e POSTGRES_PASSWORD=... postgres:17.2-alpine",
+        "docker exec restore-target pg_isready -h 127.0.0.1   (repeat until ready)",
+        "docker exec -i restore-target pg_restore -U bench -d bench --no-owner --exit-on-error < backup.dump",
+        "docker compose exec -T db psql -c \"<row count + md5 query>\" > source.txt",
+        "docker exec restore-target psql -c \"<row count + md5 query>\" > target.txt",
+        "diff source.txt target.txt",
+        "docker rm -f restore-target",
+        "docker network rm restore-check"
+      ],
+      "median_backup_seconds": 0.7089,
+      "median_restore_seconds": 2.9964,
+      "median_verify_seconds": 0.5036,
+      "median_total_seconds": 4.2315,
+      "median_backup_bytes": 4641842
+    },
+    "fereld": {
+      "runs": 3,
+      "all_passed": true,
+      "operator_steps": 2,
+      "operator_commands": [
+        "fereld host db-backup --project P --file compose.yaml --service db",
+        "fereld host drill --project P --file compose.yaml --service db --json"
+      ],
+      "median_backup_seconds": 2.48,
+      "median_restore_seconds": 4.254,
+      "median_total_seconds": 9.149,
+      "median_backup_command_seconds": 3.465,
+      "median_drill_wall_seconds": 10.0599
+    }
+  },
+  "runs": [
+    {
+      "contender": "plain-compose",
+      "run": 1,
+      "backup_seconds": 0.5934,
+      "restore_seconds": 3.1248,
+      "verify_seconds": 0.5133,
+      "total_seconds": 4.2315,
+      "passed": true,
+      "backup_bytes": 4641842,
+      "integrity_checked_by": "run.sh"
+    },
+    {
+      "contender": "plain-compose",
+      "run": 2,
+      "backup_seconds": 0.8606,
+      "restore_seconds": 2.9964,
+      "verify_seconds": 0.3961,
+      "total_seconds": 4.2531,
+      "passed": true,
+      "backup_bytes": 4641842,
+      "integrity_checked_by": "run.sh"
+    },
+    {
+      "contender": "plain-compose",
+      "run": 3,
+      "backup_seconds": 0.7089,
+      "restore_seconds": 2.9412,
+      "verify_seconds": 0.5036,
+      "total_seconds": 4.1537,
+      "passed": true,
+      "backup_bytes": 4641842,
+      "integrity_checked_by": "run.sh"
+    },
+    {
+      "contender": "fereld",
+      "run": 1,
+      "backup_command_seconds": 3.465,
+      "drill_wall_seconds": 8.4208,
+      "drill_exit_status": 0,
+      "backup_seconds": 1.825,
+      "restore_seconds": 3.555,
+      "total_seconds": 7.311,
+      "passed": true,
+      "checks": [
+        {
+          "name": "checksum",
+          "passed": true,
+          "detail": "c5ac85d0ddcb0e13d71ac0c2b435971255c5439bd0825372f53c29e6e91fb3ad"
+        },
+        {
+          "name": "restore",
+          "passed": true,
+          "detail": "restored into isolated container fereld-drill-3459d6447c57-6a24d0 (no network)"
+        },
+        {
+          "name": "rows:bench:public.customers",
+          "passed": true,
+          "detail": "expected 20000, restored 20000"
+        },
+        {
+          "name": "rows:bench:public.orders",
+          "passed": true,
+          "detail": "expected 80000, restored 80000"
+        },
+        {
+          "name": "checksum:bench:public.customers",
+          "passed": true,
+          "detail": "expected 656620559acda47bc03df9ae4ac64cb8, restored 656620559acda47bc03df9ae4ac64cb8"
+        },
+        {
+          "name": "checksum:bench:public.orders",
+          "passed": true,
+          "detail": "expected 4fa5ad36ef6415b3428900f17b7417e9, restored 4fa5ad36ef6415b3428900f17b7417e9"
+        }
+      ],
+      "integrity_checked_by": "fereld host drill report (not independently re-checked by run.sh)"
+    },
+    {
+      "contender": "fereld",
+      "run": 2,
+      "backup_command_seconds": 3.0973,
+      "drill_wall_seconds": 10.0599,
+      "drill_exit_status": 0,
+      "backup_seconds": 2.48,
+      "restore_seconds": 4.254,
+      "total_seconds": 9.149,
+      "passed": true,
+      "checks": [
+        {
+          "name": "checksum",
+          "passed": true,
+          "detail": "4e3fc8f099a67744a9410d3de09c866f5508bde71f6a35da22070215a4dfd626"
+        },
+        {
+          "name": "restore",
+          "passed": true,
+          "detail": "restored into isolated container fereld-drill-b316bc276646-54347e (no network)"
+        },
+        {
+          "name": "rows:bench:public.customers",
+          "passed": true,
+          "detail": "expected 20000, restored 20000"
+        },
+        {
+          "name": "rows:bench:public.orders",
+          "passed": true,
+          "detail": "expected 80000, restored 80000"
+        },
+        {
+          "name": "checksum:bench:public.customers",
+          "passed": true,
+          "detail": "expected 656620559acda47bc03df9ae4ac64cb8, restored 656620559acda47bc03df9ae4ac64cb8"
+        },
+        {
+          "name": "checksum:bench:public.orders",
+          "passed": true,
+          "detail": "expected 4fa5ad36ef6415b3428900f17b7417e9, restored 4fa5ad36ef6415b3428900f17b7417e9"
+        }
+      ],
+      "integrity_checked_by": "fereld host drill report (not independently re-checked by run.sh)"
+    },
+    {
+      "contender": "fereld",
+      "run": 3,
+      "backup_command_seconds": 4.9188,
+      "drill_wall_seconds": 12.7882,
+      "drill_exit_status": 0,
+      "backup_seconds": 3.784,
+      "restore_seconds": 5.594,
+      "total_seconds": 11.919,
+      "passed": true,
+      "checks": [
+        {
+          "name": "checksum",
+          "passed": true,
+          "detail": "244e051de0cd68541f570587313247785844aa978321c8d85a46e02cb4557bd2"
+        },
+        {
+          "name": "restore",
+          "passed": true,
+          "detail": "restored into isolated container fereld-drill-0af81715f788-5e64ef (no network)"
+        },
+        {
+          "name": "rows:bench:public.customers",
+          "passed": true,
+          "detail": "expected 20000, restored 20000"
+        },
+        {
+          "name": "rows:bench:public.orders",
+          "passed": true,
+          "detail": "expected 80000, restored 80000"
+        },
+        {
+          "name": "checksum:bench:public.customers",
+          "passed": true,
+          "detail": "expected 656620559acda47bc03df9ae4ac64cb8, restored 656620559acda47bc03df9ae4ac64cb8"
+        },
+        {
+          "name": "checksum:bench:public.orders",
+          "passed": true,
+          "detail": "expected 4fa5ad36ef6415b3428900f17b7417e9, restored 4fa5ad36ef6415b3428900f17b7417e9"
+        }
+      ],
+      "integrity_checked_by": "fereld host drill report (not independently re-checked by run.sh)"
+    }
+  ],
+  "notes": "Timings are wall-clock seconds measured with python3 time.time() around each command; each timestamp adds roughly 20-50 ms of interpreter start-up. Medians over all runs."
+}

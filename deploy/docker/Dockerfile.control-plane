@@ -1,4 +1,12 @@
 # Fereld Control Plane Production Dockerfile
+FROM node:22-slim AS dashboard
+WORKDIR /build/dashboard-ui
+COPY dashboard-ui/package*.json ./
+RUN npm ci
+COPY dashboard-ui/index.html dashboard-ui/tsconfig.json dashboard-ui/vite.config.ts dashboard-ui/package-dashboard.mjs ./
+COPY dashboard-ui/src ./src
+RUN npm run build
+
 FROM python:3.10-slim
 
 WORKDIR /app
@@ -13,6 +21,7 @@ COPY pyproject.toml LICENSE /app/
 COPY sdk /app/sdk
 COPY agent /app/agent
 COPY control_plane /app/control_plane
+COPY --from=dashboard /build/control_plane/dist /app/control_plane/dist
 RUN pip install --no-cache-dir .
 
 ENV FERELD_PORT=8080

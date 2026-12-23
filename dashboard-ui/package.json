@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "vite",
+    "postbuild": "node package-dashboard.mjs",
     "build": "tsc --strict --noEmit && vite build"
   },
   "dependencies": {

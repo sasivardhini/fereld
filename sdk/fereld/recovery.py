@@ -266,6 +266,8 @@ def _restored_compose(project, directory, recovery):
 
 
 def _verification(args):
+    if bool(getattr(args, "ai_suite", None)) != bool(getattr(args, "ai_baseline", None)):
+        raise ValueError("Supply --ai-suite and --ai-baseline together")
     if not 1 <= args.wait_timeout <= 3600:
         raise ValueError("Wait timeout must be 1-3600 seconds")
     argv = json.loads(args.verify_argv)
@@ -291,6 +293,11 @@ def _restore(args, directory, state, destination, *, rehearsal_digest=None):
     if args.project == metadata["project"]:
         raise ValueError("The restore project must differ from the original project")
     argv = _verification(args)
+    approval = None
+    if getattr(args, "ai_suite", None):
+        approval = Path(args.ai_baseline).read_bytes()
+        if json.loads(approval).get("passed") is not True:
+            raise ValueError("A passing AI approval is required")
     volumes = metadata["volumes"]
     if not isinstance(volumes, list) or not all(
         isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", key) for key in volumes
@@ -355,6 +362,9 @@ def _restore(args, directory, state, destination, *, rehearsal_digest=None):
         state["recovery"] = recovery
         _save(directory, state)
         pending.pop_all()
+        phases = recovery["phase_seconds"] = {}
+        phase = time.monotonic()
+        phases["prepare"] = round(phase - started, 3)
         try:
             _run(base + ["create", "--no-build"])
             for key in volumes:
@@ -365,11 +375,29 @@ def _restore(args, directory, state, destination, *, rehearsal_digest=None):
             with (destination / _DATABASE).open("rb") as stream:
                 _run(base + ["exec", "-T", database, "sh", "-ec", _PG_ENV +
                              'exec pg_restore --single-transaction --exit-on-error --no-owner --no-privileges --host=127.0.0.1 --username="$user" --dbname="$db"'], stdin=stream)
+            phases["restore_data"] = round(time.monotonic() - phase, 3)
+            phase = time.monotonic()
             _run(base + ["up", "--detach", "--no-build", *wait])
+            phases["startup"] = round(time.monotonic() - phase, 3)
+            phase = time.monotonic()
             try:
                 _run(base + ["exec", "-T", args.verify_service, *argv], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except subprocess.SubprocessError:
                 raise ValueError("Application verification failed or timed out") from None
+            phases["application"] = round(time.monotonic() - phase, 3)
+            if approval:
+                phase = time.monotonic()
+                recovery["ai_contract"] = json.loads(approval)["contract"]
+                recovery["ai_verification"] = "failed"
+                try:
+                    _run(base + ["exec", "-T", args.verify_service, "fereld", "verify-ai", args.ai_suite,
+                                 "--baseline", "/dev/stdin", "--no-history", "--json"],
+                         input=approval, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except subprocess.SubprocessError:
+                    raise ValueError("Restored AI service failed its approved checks") from None
+                finally:
+                    phases["ai"] = round(time.monotonic() - phase, 3)
+                recovery["ai_verification"] = "passed"
         except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt):
             recovery["status"] = "failed"
             _save(directory, state)
@@ -379,7 +407,8 @@ def _restore(args, directory, state, destination, *, rehearsal_digest=None):
     _save(directory, state)
     return {"project": args.project, "release": release, "captured_at": recovery["captured_at"],
             "duration_seconds": recovery["duration_seconds"], "verification": "passed",
-            "verification_service": args.verify_service}
+            "phase_seconds": phases, "ai_verification": recovery.get("ai_verification", "unobserved"),
+            "ai_contract": recovery.get("ai_contract"), "verification_service": args.verify_service}
 
 
 def run_recovery_lifecycle(args, directory, state):

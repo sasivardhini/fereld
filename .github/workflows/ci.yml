@@ -35,6 +35,7 @@ jobs:
           name: fereld-clients
           path: |
             dashboard-ui/dist/
+            control_plane/dist/
             sdk-ts/dist/
           if-no-files-found: error
       - name: Run Playwright dashboard browser E2E test against live FastAPI backend

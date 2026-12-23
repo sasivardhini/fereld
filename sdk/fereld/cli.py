@@ -806,21 +806,19 @@ def autoscale_status():
     print(f"  • Enabled:            {'Yes' if res.get('enabled') else 'No'}")
     print(f"  • Queue Depth:        {res.get('queue_depth', 0)} task(s)")
     print(f"  • Available Capacity: {res.get('total_available_capacity', 0)} slots")
-    print(f"  • Cloud Workers:      {res.get('active_cloud_workers_count', 0)} / {res.get('max_cloud_workers', 4)} max")
-    print(f"  • Idle Timeout:       {res.get('idle_timeout_seconds', 4.0)}s (Scale-to-zero)")
+    print(f"  • Last observed in-service instances: {res.get('in_service_instances_at_last_check')}")
+    print(f"  • Instance limit: {res['max_cloud_workers']} · Scale-in requires operator draining")
     events = res.get("recent_events", [])
     if events:
         print(f"  • Recent Scaling Events ({len(events)}):")
         for ev in events[-5:]:
-            ev_type = f"\033[32m{ev['type']}\033[0m" if ev['type'] == "SCALE_UP" else f"\033[36m{ev['type']}\033[0m"
-            print(f"    - [{ev_type}] Worker: {ev.get('worker_id', 'unknown')} | {ev.get('reason', '')}")
+            print(f"    - {ev['type']} {ev.get('reason', '')}")
     print("=" * 60)
 
 def autoscale_check():
     res = api_request("/v1/autoscaler/check", method="POST")
     print("\n\033[1mCloud-Burst Autoscaler Evaluation Triggered\033[0m")
-    print(f"  • New Worker: {res.get('new_worker_provisioned') or 'None (Queue capacity healthy)'}")
-    print(f"  • Workers Reaped: {res.get('workers_reaped') or 'None'}")
+    print(f"  • Decision: {res['status']}")
     print()
 
 def artifact_list():
@@ -1113,6 +1111,12 @@ def main():
 
     vai_parser = subparsers.add_parser("verify-ai", help="Run AI quality, permission, citation, and regression checks")
     vai_parser.add_argument("suite", help="Path to AI verification suite YAML/JSON file")
+    approval = vai_parser.add_mutually_exclusive_group()
+    approval.add_argument("--baseline", help="Require a previously reviewed contract")
+    approval.add_argument("--approve-baseline", help="Create a new approval after all checks pass")
+    vai_parser.add_argument("--metrics-out", help="Write Prometheus textfile metrics")
+    vai_parser.add_argument("--repeat", type=int, help="Repeat every case in order and block drift")
+    vai_parser.add_argument("--release", help="Public release identifier")
     vai_parser.add_argument("--json", action="store_true", help="Output report as JSON")
     vai_parser.add_argument("--html", action="store_true", help="Output customer-ready HTML report")
     vai_parser.add_argument("--out", default="", help="Optional output file path")
@@ -1528,20 +1532,26 @@ def main():
             print(out_txt)
 
     elif args.command == "verify-ai":
-        from .ai_reliability import render_ai_verification_report, verify_ai_suite
+        from pathlib import Path
+        from .ai_reliability import render_ai_verification_report, verify_ai_suite, write_evidence
 
-        res = verify_ai_suite(
-            args.suite,
-            history_dir=getattr(args, "history_dir", "") or None,
-            webhook_url=getattr(args, "webhook", "") or None,
-            save_history=not getattr(args, "no_history", False),
-            accept_removed=getattr(args, "accept_removed", False),
-        )
+        try:
+            paths = [Path(x).resolve() for x in (args.suite, args.baseline, args.approve_baseline, args.out, args.metrics_out) if x]
+            if len(set(paths)) != len(paths):
+                raise ValueError("Output overlaps inputs")
+            res = verify_ai_suite(
+                args.suite, history_dir=args.history_dir or None, webhook_url=args.webhook or None,
+                save_history=not args.no_history, accept_removed=args.accept_removed, repeat=args.repeat,
+                baseline=args.baseline, approve_baseline=args.approve_baseline, release=args.release,
+            )
+        except Exception:
+            sys.exit("Verification blocked. Check suite, approval, repetition count and endpoint configuration.")
         fmt = "json" if getattr(args, "json", False) else ("html" if getattr(args, "html", False) else "markdown")
+        if args.metrics_out:
+            write_evidence(Path(args.metrics_out), render_ai_verification_report(res, fmt="prometheus") + "\n")
         out_txt = render_ai_verification_report(res, fmt=fmt)
         if getattr(args, "out", ""):
-            with open(args.out, "w", encoding="utf-8") as fh:
-                fh.write(out_txt + "\n")
+            write_evidence(Path(args.out), out_txt + "\n")
             print(f"Wrote AI reliability report to {args.out}")
         else:
             print(out_txt)

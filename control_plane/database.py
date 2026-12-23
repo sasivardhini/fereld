@@ -101,6 +101,10 @@ def init_db():
         apply_migrations(conn, cursor)
         now = time.time()
         cursor.execute("DELETE FROM api_keys WHERE token IN ('dev-secret-key', 'cluster-secret-token')")
+        cursor.execute("SELECT key_id, token FROM api_keys WHERE token NOT LIKE 'sha256:%'")
+        for key in cursor.fetchall():
+            cursor.execute("UPDATE api_keys SET token = ? WHERE key_id = ?",
+                           (_api_key_digest(key["token"]), key["key_id"]))
         cursor.execute(
             """
             INSERT INTO organizations (org_id, name, created_at)
@@ -890,19 +894,16 @@ class Database:
 
     @staticmethod
     def list_secrets(org_id: Optional[str] = "default-org") -> List[dict]:
-        conn = get_db()
-        cursor = conn.cursor()
-        if org_id:
-            cursor.execute(
-                "SELECT org_id, secret_name, env_vars_json, created_at, updated_at FROM secrets WHERE org_id = ? ORDER BY secret_name ASC",
-                (org_id,),
-            )
-        else:
-            cursor.execute("SELECT org_id, secret_name, env_vars_json, created_at, updated_at FROM secrets ORDER BY secret_name ASC")
-        rows = cursor.fetchall()
+        with closing(get_db()) as conn:
+            cursor = conn.cursor()
+            query = "SELECT org_id, secret_name, env_vars_json, created_at, updated_at FROM secrets"
+            if org_id is not None:
+                query += " WHERE org_id = ?"
+            cursor.execute(query + " ORDER BY secret_name ASC", (org_id,) if org_id is not None else ())
+            rows = cursor.fetchall()
         res = []
         for r in rows:
-            env_vars = json.loads(r["env_vars_json"])
+            env_vars = decrypt_secret_payload(r["env_vars_json"])
             res.append({
                 "org_id": r["org_id"],
                 "secret_name": r["secret_name"],
@@ -910,7 +911,6 @@ class Database:
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"]
             })
-        conn.close()
         return res
 
     @staticmethod

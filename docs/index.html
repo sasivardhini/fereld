@@ -97,25 +97,8 @@
   <p class="lead">Fereld asks your AI assistant the same questions before and after every change, as each kind of user. If an answer, a source or a permission is wrong, the check fails before you ship.</p>
 
   <h2>Check your assistant</h2>
-  <p>Save this as <code>ai-suite.yaml</code>. Set your own endpoint, field names and questions.</p>
-<pre>name: my-assistant
-endpoint: https://assistant.example.com/ask
-answer_field: answer
-citations_field: citations
-identities:
-  staff: {token_env: STAFF_TOKEN}
-  guest: {token_env: GUEST_TOKEN}
-cases:
-  - id: refund-window
-    identity: guest
-    question: What is the refund window?
-    expected_answer_contains: ["30 days"]
-    expected_citations: ["Refund policy 2026"]
-  - id: guest-cannot-see-salaries
-    identity: guest
-    question: Which salary band are senior engineers in?
-    forbidden_citations: ["Salary bands"]</pre>
-  <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed and the two tokens set, run it before each release. It exits 1 if anything fails.</p>
+  <p>Start with the <a href="https://github.com/sasivardhini/fereld/blob/main/examples/ai-release-check/ai-suite.yaml">four-case permission example</a>. Save it as <code>ai-suite.yaml</code>. Set <code>ASSISTANT_URL</code> and replace both demo tokens with <code>token_env</code> references to your own credentials.</p>
+  <p>Use a synthetic restricted value. Confirm the manager sees the value and source, the guest sees a public answer but neither restricted item, and signed-out requests receive HTTP 401. Adapt the questions and expected values to your data. These checks observe the response. They do not prove which documents were retrieved or which tenant authenticated.</p>
 <pre>uvx fereld@1.10.0 verify-ai ai-suite.yaml --html --out report.html</pre>
   <p>No assistant handy? <a href="https://github.com/sasivardhini/fereld/tree/main/examples/ai-release-check">Try the two-minute demo</a>. It needs no Docker or API key.</p>
 

@@ -1,0 +1,44 @@
+name: Approved AI release
+on:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      baseline:
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: ai-release
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Install the caller's reviewed CLI lockfile
+        run: python -m pip install --require-hashes -r fereld-requirements.lock
+      - name: Verify the reviewed release
+        env:
+          SUITE: ${{ inputs.suite }}
+          BASELINE: ${{ inputs.baseline }}
+          ASSISTANT_URL: ${{ vars.ASSISTANT_URL }}
+          MANAGER_TOKEN: ${{ secrets.MANAGER_TOKEN }}
+          GUEST_TOKEN: ${{ secrets.GUEST_TOKEN }}
+        run: |
+          git ls-files --error-unmatch -- "$SUITE" "$BASELINE"
+          fereld verify-ai "$SUITE" --baseline "$BASELINE" --release "$GITHUB_SHA" --no-history --json --out "$RUNNER_TEMP/decision.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: release-decision
+          path: ${{ runner.temp }}/decision.json
+          retention-days: 7
+          if-no-files-found: warn

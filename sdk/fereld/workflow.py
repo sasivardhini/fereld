@@ -63,9 +63,21 @@ class Workflow:
             "User-Agent": "Fereld-SDK"
         }
         body = json.dumps(data).encode("utf-8") if data is not None else None
-        req = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=5) as res:
-            return json.loads(res.read().decode())
+        # Only repeat status assignments. A lost submission response is ambiguous.
+        deadline = time.monotonic() + 60
+        delay = 0.5
+        while True:
+            req = urllib.request.Request(url, data=body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=5) as res:
+                    return json.loads(res.read().decode())
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
+                if method != "PATCH" or time.monotonic() + delay >= deadline:
+                    raise
+                if isinstance(exc, urllib.error.HTTPError) and exc.code not in (502, 503, 504):
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 5)
 
     def run_dag(self, terminal_nodes: Any) -> Any:
         """Executes the DAG of steps in topological dependency order."""

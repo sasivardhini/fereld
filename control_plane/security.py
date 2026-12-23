@@ -28,8 +28,8 @@ from . import config
 from .db_backend import db_transaction, get_db
 
 
-def _master_key_bytes() -> bytes:
-    raw = (
+def _master_key_bytes(raw: Optional[str] = None) -> bytes:
+    raw = raw if raw is not None else (
         os.getenv("FERELD_MASTER_KEY", "").strip()
         or getattr(config, "ADMIN_API_KEY", "")
         or getattr(config, "CLUSTER_TOKEN", "")
@@ -48,9 +48,9 @@ def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
     return b"".join(blocks)[:length]
 
 
-def encrypt_secret_payload(data: Dict[str, str]) -> str:
+def encrypt_secret_payload(data: Dict[str, str], *, master_key: Optional[str] = None) -> str:
     """Encrypts a secret dict using authenticated encryption (`enc_v1:<nonce>.<ct>.<tag>`)."""
-    key = _master_key_bytes()
+    key = _master_key_bytes(master_key)
     enc_key = hashlib.sha256(key + b":enc").digest()
     mac_key = hashlib.sha256(key + b":mac").digest()
 

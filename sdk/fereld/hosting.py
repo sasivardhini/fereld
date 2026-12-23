@@ -123,6 +123,8 @@ def add_host_parser(subparsers):
             p.add_argument("--allow-downtime", action="store_true", help="Allow stopping app services while backing up")
         if action in ("restore", "rehearse"):
             p.add_argument("--verify-service", required=True, help="Compose service containing the application check")
+            p.add_argument("--ai-suite", help="Path to a Fereld suite inside the verification service")
+            p.add_argument("--ai-baseline", help="Local approved contract for the restored service")
             p.add_argument("--verify-argv", required=True, help="JSON array for a read-only command that checks data, files and inference")
         if action in ("git-deploy", "rollback", "restore", "rehearse"):
             p.add_argument("--wait-timeout", type=int, default=120)

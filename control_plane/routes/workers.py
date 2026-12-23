@@ -79,7 +79,12 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
             task_id = data.get("task_id")
             if state.worker_sockets.get(worker_id) is not websocket:
                 return
-            if msg_type in ("LOG", "YIELD", "TASK_COMPLETE", "TASK_FAILED", "ASGI_WS_EVENT"):
+            terminal = msg_type in ("TASK_COMPLETE", "TASK_FAILED")
+            if terminal or msg_type in ("TASK_HEARTBEAT", "RENEW_LEASE"):
+                if not task_id or not isinstance(data.get("attempt_id"), str) or not data["attempt_id"] or type(data.get("fencing_token")) is not int:
+                    await websocket.close(code=4002, reason="Missing task attempt or fence")
+                    return
+            if msg_type in ("LOG", "YIELD", "ASGI_WS_EVENT"):
                 task = state.tasks.get(task_id)
                 if not task or task.status != "RUNNING" or task.worker_id != worker_id:
                     continue
@@ -167,6 +172,11 @@ async def worker_websocket(websocket: WebSocket, token: Optional[str] = Query(No
                 req_id = data.get("request_id")
                 if req_id:
                     state.set_debug_response(req_id, data)
+
+            if terminal:
+                # Both committed and stale attempts are final. A database error leaves
+                # the report unacknowledged so the agent can resend after reconnect.
+                await websocket.send_json({"type": "TASK_ACK", "attempt_id": data["attempt_id"]})
 
     except WebSocketDisconnect:
         pass

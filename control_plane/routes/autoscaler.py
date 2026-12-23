@@ -29,31 +29,27 @@ async def trigger_scale_check(key_info: dict = Depends(require_role("admin"))):
             "workers_reaped": [],
             "current_status": autoscaler.get_status(),
         }
-    new_wid = await autoscaler.check_and_scale()
-    reaped = await autoscaler.reap_idle_workers()
-    return {
-        "status": "unimplemented",
-        "configured": True,
-        "new_worker_provisioned": new_wid,
-        "workers_reaped": reaped,
-        "current_status": autoscaler.get_status()
-    }
+    outcome = await autoscaler.check_and_scale()
+    if outcome == "error":
+        raise HTTPException(status_code=502, detail="Scale-out check failed. Inspect recent autoscaler events.")
+    return {"status": outcome, "configured": True, "current_status": autoscaler.get_status()}
+
 
 @router.post("/config")
 async def configure_autoscaler(req: AutoscalerConfigRequest, key_info: dict = Depends(require_role("admin"))):
     if not key_info.get("is_root_admin"):
         raise HTTPException(status_code=403, detail="Root administrator required")
-    if req.enabled is True:
+    if req.enabled is True and not autoscaler.is_provider_configured():
         raise HTTPException(
             status_code=501,
-            detail="Cannot enable cloud bursting: no infrastructure provisioning adapter is implemented.",
+            detail="Configure an AWS group, scale-out policy and region first.",
         )
+    if req.idle_timeout_seconds is not None:
+        raise HTTPException(status_code=422, detail="Scale-in requires operator-managed worker draining")
     if req.enabled is not None:
         autoscaler.enabled = req.enabled
     if req.scale_up_queue_threshold is not None:
         autoscaler.scale_up_queue_threshold = req.scale_up_queue_threshold
-    if req.idle_timeout_seconds is not None:
-        autoscaler.idle_timeout_seconds = req.idle_timeout_seconds
     if req.max_cloud_workers is not None:
         autoscaler.max_cloud_workers = req.max_cloud_workers
     return {"status": "configured", "current_config": autoscaler.get_status()}

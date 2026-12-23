@@ -7,6 +7,13 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      window.openFereldShell = function (token) {
+        const endpoint = new URL('/ws/shell', location.origin)
+        endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+        return new WebSocket(endpoint, ['fereld.v1', 'fereld.auth.' + token])
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

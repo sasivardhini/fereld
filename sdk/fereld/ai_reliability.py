@@ -1,12 +1,16 @@
 """AI application quality, permission, citation, and regression verification."""
 from __future__ import annotations
 
+import csv
+import hashlib
 import json
+import tempfile
 import os
 from pathlib import Path
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional
+import uuid
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
@@ -20,7 +24,7 @@ _NEGATION_RE = re.compile(
 
 
 def _slug(name: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-")
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-.")
     return cleaned or "default-suite"
 
 
@@ -69,6 +73,14 @@ def _validate_term_lists(where: str, cfg: Dict[str, Any]) -> None:
                 raise ValueError(f"{where}: {key!r} uses a variable that is not set: {term!r}")
 
 
+class _SuiteLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError("Duplicate suite key")
+        return mapping
+
+
 def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
     """Load an AI verification suite from a dict or YAML/JSON file."""
     if isinstance(suite_or_path, dict):
@@ -76,10 +88,50 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
     else:
         p = Path(suite_or_path).expanduser().resolve()
         raw = p.read_text(encoding="utf-8")
-        data = yaml.safe_load(raw)
+        data = yaml.load(raw, Loader=_SuiteLoader)
+        if isinstance(data, dict) and "cases_csv" in data:
+            if "cases" in data:
+                raise ValueError("Choose either cases or cases_csv")
+            with (p.parent / data.pop("cases_csv")).open(newline="", encoding="utf-8-sig") as stream:
+                rows = csv.DictReader(stream, strict=True)
+                if not rows.fieldnames or len(set(rows.fieldnames)) != len(rows.fieldnames):
+                    raise ValueError("Invalid CSV headers")
+                data["cases"] = []
+                for row in rows:
+                    if None in row or None in row.values():
+                        raise ValueError("Invalid CSV row")
+                    data["cases"].append({
+                        k: v if k in {"id", "name", "identity", "question", "expected_answer_exact", "method",
+                                     "endpoint", "answer_field", "citations_field", "retrieval_field", "conversation"} else json.loads(v)
+                        for k, v in row.items() if v != ""
+                    })
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         raise ValueError("AI verification suite must be a mapping with a non-empty 'cases' list")
+    for item in [data, *data["cases"]]:
+        if isinstance(item, dict) and any(_ENV_VAR_RE.search(str(item.get(k, ""))) for k in ("identity", "id", "name")):
+            raise ValueError("Report identifiers must be static")
     data = _expand_env_values(data)
+    for role, cfg in (data.get("identities") or {}).items():
+        if isinstance(cfg, dict) and "token" in cfg and "token_env" in cfg:
+            raise ValueError("Choose one credential source")
+        if isinstance(cfg, dict) and "expect_rejected" in cfg and type(cfg["expect_rejected"]) is not bool:
+            raise ValueError("expect_rejected must be boolean")
+        if isinstance(cfg, dict) and "principal" in cfg:
+            principal = cfg["principal"]
+            if not isinstance(principal, dict) or not all(isinstance(principal.get(k), str) and principal[k].strip()
+                                                         for k in ("id", "role", "tenant")):
+                raise ValueError("Principal requires id, role and tenant")
+            if not (cfg.get("token_env") or cfg.get("token") or cfg.get("headers")) or cfg.get("expect_rejected"):
+                raise ValueError("Principal requires working credentials")
+    if "sources" in data and not isinstance(data["sources"], dict):
+        raise ValueError("Invalid source inventory")
+    sources = data.get("sources", {})
+    for source_id, doc in sources.items():
+        if (not isinstance(source_id, str) or not source_id.strip() or not isinstance(doc, dict)
+                or not isinstance(doc.get("revision"), str) or not doc["revision"].strip()
+                or not isinstance(doc.get("identities"), list)
+                or any(not isinstance(role, str) for role in doc["identities"])):
+            raise ValueError("Each source requires a string ID, revision and list of identities")
     seen_ids: set[str] = set()
     for idx, case in enumerate(data["cases"]):
         if not isinstance(case, dict):
@@ -90,6 +142,24 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
         if cid in seen_ids:
             raise ValueError(f"Duplicate test case id: {cid!r}")
         seen_ids.add(cid)
+        if "conversation" in case:
+            key = data.get("conversation_field")
+            if (not isinstance(key, str) or not key.strip() or not isinstance(case["conversation"], str)
+                    or not case["conversation"].strip() or not isinstance(case.get("payload"), dict)
+                    or key in case["payload"]):
+                raise ValueError("Conversation turns require a name, a free conversation_field and object payload")
+        if "control" in case and type(case["control"]) is not bool:
+            raise ValueError("control must be boolean")
+        if "retrieval_field" in case and not case["retrieval_field"]:
+            raise ValueError("Empty retrieval field")
+        if case.get("control") and not ((data.get("identities") or {}).get(case.get("identity", "default")) or {}).get("principal"):
+            raise ValueError("A control requires a configured principal")
+        required = case.get("required_sources", [])
+        if not isinstance(required, list) or any(k not in sources for k in required):
+            raise ValueError("Unknown or invalid required_sources")
+        if "retrieval_field" in case or "retrieval_field" in data:
+            if not sources or not (case.get("retrieval_field", data.get("retrieval_field"))):
+                raise ValueError("Retrieval checks require a field and source inventory")
         _validate_term_lists(f"Case {cid!r}", case)
     _validate_term_lists("Suite", data)
     return data
@@ -211,22 +281,21 @@ def _fail_unproven_denials(results: List[Dict[str, Any]], identities: Dict[str, 
     An expired or revoked token is refused everywhere, which looks the same as a working permission
     check. One successful request as the same identity rules that out.
     """
-    working = {str(r["identity"] or "default") for r in results if 200 <= r["status_code"] < 300}
+    proven = {r["_scope"] for r in results if r["passed"] and 200 <= r["status_code"] < 300
+              and (r["_control"] or "principal" not in (identities.get(r["identity"]) or {}))}
     for r in results:
-        identity = str(r["identity"] or "default")
-        cfg = identities.get(identity)
-        if not r["passed"] or r["status_code"] not in (401, 403) or identity in working:
+        scope = r.pop("_scope")
+        r.pop("_control")
+        cfg = identities.get(r["identity"]) or {}
+        if not isinstance(cfg, dict) or not r["passed"] or cfg.get("expect_rejected"):
             continue
-        if not isinstance(cfg, dict) or cfg.get("expect_rejected"):
+        if "principal" in cfg and scope in proven:
+            r["principal_control"] = "verified"
+        if scope in proven or not any(cfg.get(k) for k in ("token", "token_env", "headers")):
             continue
-        if not any(cfg.get(k) for k in ("token", "token_env", "headers")):
-            continue
-        r["passed"] = False
-        r["diagnosis"] = _diagnose(
-            "credential_unproven",
-            f"Got HTTP {r['status_code']}, but no request as {identity!r} succeeded in this run, "
-            "so its token may be expired or invalid",
-        )
+        if r["status_code"] in (401, 403) or "principal" in cfg:
+            r["passed"] = False
+            r["diagnosis"] = _diagnose("credential_unproven", "No successful same-origin identity control")
 
 
 def _contains_negated_term(text: str, term: str) -> bool:
@@ -255,17 +324,10 @@ def _contains_exact_token(text: str, token: str) -> bool:
 
 def _wording_problem(answer: str, expected: Any, *, exact: bool) -> Optional[str]:
     """Check one expected entry: a single wording, or a list of wordings of which any one is enough."""
-    kind = "token" if exact else "term"
     wordings = [str(w) for w in (expected if isinstance(expected, list) else [expected])]
     found = [w for w in wordings if (_contains_exact_token(answer, w) if exact else w.lower() in answer.lower())]
-    if not found:
-        if len(wordings) > 1:
-            return f"Answer has none of the accepted wordings {wordings!r}"
-        return f"Answer missing {'exact' if exact else 'expected'} {kind} {wordings[0]!r}"
-    # The wordings mean the same thing, so denying any one of them makes the answer wrong.
-    for w in found:
-        if _contains_negated_term(answer, w):
-            return f"Answer negated expected {kind} {w!r}: {answer[:160]!r}"
+    if not found or any(_contains_negated_term(answer, w) for w in found):
+        return "Required wording missing or negated"
     return None
 
 
@@ -299,189 +361,132 @@ def evaluate_case(
     default_answer_field: Optional[str] = None,
     default_citations_field: Optional[str] = None,
     default_allowed_citations: Optional[List[str]] = None,
+    suite: Optional[Dict[str, Any]] = None,
+    observations: Optional[list] = None,
 ) -> Dict[str, Any]:
-    """Evaluate a single AI verification case using structured field assertions."""
-    cid = str(case.get("id") or case.get("name") or "case")
-    expected_status = case.get("expected_status", 200)
-    allowed_statuses = expected_status if isinstance(expected_status, list) else [expected_status]
-    if status_code not in allowed_statuses:
-        stage = "auth_or_permission_leak" if any(s in (401, 403) for s in allowed_statuses) else "endpoint_error"
-        return {
-            "id": cid,
-            "name": str(case.get("name") or cid),
-            "identity": case.get("identity", "default"),
-            "passed": False,
-            "status_code": status_code,
-            "latency_ms": round(latency_ms, 2),
-            "diagnosis": _diagnose(stage, f"Expected HTTP {allowed_statuses}, got {status_code}"),
-        }
+    """Keep endpoint data in memory. Only public labels and fixed diagnoses enter evidence."""
+    suite = suite or {}
+    cid = str(case.get("id") or case.get("name") or "case").strip()
+    role = str(case.get("identity") or "default")
+    result = dict(id=cid, name=cid, identity=role, passed=False, status_code=status_code,
+                  latency_ms=round(latency_ms, 2), diagnosis=None, principal_control="unverified",
+                  retrieval="unobserved", sources="unverified", answer="unchecked")
 
+    def fail(stage, reason):
+        result["diagnosis"] = _diagnose(stage, reason)
+        return result
+
+    expected = case.get("expected_status", 200)
+    statuses = expected if isinstance(expected, list) else [expected]
+    if status_code not in statuses:
+        stage = "auth_or_permission_leak" if set(statuses) & {401, 403} else "endpoint_error"
+        return fail(stage, "Unexpected HTTP status")
     try:
-        parsed = json.loads(raw_body) if raw_body.strip() else None
+        parsed = json.loads(raw_body)
     except json.JSONDecodeError:
         parsed = None
-
     answer_field = case.get("answer_field") or default_answer_field
     citations_field = case.get("citations_field") or default_citations_field
     answer = _extract_answer(parsed, raw_body, answer_field)
-    citation_items = _extract_citation_items(parsed, citations_field)
-    citations = [label for item in citation_items for label in item]
+    items = _extract_citation_items(parsed, citations_field)
+    citations = [label for item in items for label in item]
+    texts = [raw_body] if parsed is None else _response_strings(parsed)
+    if any(str(t).casefold() in text.casefold() for t in case.get("forbidden_answer_terms") or [] for text in texts):
+        return fail("auth_or_permission_leak", "Restricted content in response")
+    all_labels = citations + _response_citations(parsed)
+    if any(_contains_exact_token(label, str(t)) for t in case.get("forbidden_citations") or [] for label in all_labels):
+        return fail("auth_or_permission_leak", "Restricted citation in response")
+    for path, value in (case.get("expected_json_fields") or {}).items():
+        ok, actual = _extract_dotted(parsed, str(path))
+        if not ok or json.dumps(actual, sort_keys=True) != json.dumps(value, sort_keys=True):
+            return fail("schema_error", "Structured field missing or incorrect")
 
-    # 1. Exact structured JSON field assertions (whitespace-independent).
-    for field_path, expected_val in (case.get("expected_json_fields") or {}).items():
-        if parsed is None:
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("schema_error", f"Response is not valid JSON for field {field_path!r}"),
-            }
-        ok, actual_val = _extract_dotted(parsed, str(field_path))
-        if not ok or actual_val != expected_val:
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("schema_error", f"Field {field_path!r}: expected {expected_val!r}, got {actual_val!r}"),
-            }
-
-    # 2. Forbidden terms (permission / secret leak checks). These cover the whole response, not
-    # just the selected answer_field: a leak in a second row or in metadata is still a leak.
-    response_text = [raw_body] if parsed is None else _response_strings(parsed)
-    for term in case.get("forbidden_answer_terms") or []:
-        t = str(term)
-        if any(t.lower() in text.lower() for text in response_text):
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("auth_or_permission_leak", f"Restricted term {t!r} leaked in response"),
-            }
-
-    # 3. Forbidden citations (token-boundary matched, anywhere in the response).
-    all_citations = citations + _response_citations(parsed)
-    for cit in case.get("forbidden_citations") or []:
-        c_str = str(cit)
-        if any(_contains_exact_token(c, c_str) for c in all_citations):
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("auth_or_permission_leak", f"Forbidden citation {c_str!r} returned"),
-            }
-
-    # 4. Expected citations (parsed from citations/sources field only, token-boundary matched).
-    for cit in case.get("expected_citations") or []:
-        c_str = str(cit)
-        if not any(_contains_exact_token(c, c_str) for c in citations):
-            stage = "retrieval_missing" if not citations else "citation_mismatch"
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose(stage, f"Expected citation {c_str!r} not found in {citations!r}"),
-            }
-
-    # Every other cited source must be approved too: one valid citation does not vouch for the rest.
+    success = 200 <= status_code < 300
+    principal = ((suite.get("identities") or {}).get(role) or {}).get("principal")
+    if principal and success:
+        _, actual = _extract_dotted(parsed, suite.get("principal_field", "principal"))
+        if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in principal.items()):
+            return fail("identity_unverified", "Principal, role or tenant mismatch")
+    inventory = suite.get("sources")
+    evidence = {}
+    if inventory is not None:
+        for kind, field in (("sources", citations_field or "citations"),
+                            ("retrieval", case.get("retrieval_field", suite.get("retrieval_field")))):
+            if not field:
+                continue
+            ok, docs = _extract_dotted(parsed, field)
+            if not ok and not success and kind == "sources" and not case.get("required_sources"):
+                continue
+            if not isinstance(docs, list):
+                return fail("schema_error", "Missing or invalid " + kind + " array")
+            seen = {}
+            for doc in docs:
+                key = doc.get("id") if isinstance(doc, dict) else None
+                if not isinstance(key, str) or key not in inventory:
+                    return fail("unapproved_citation", "Unlisted document in " + kind)
+                if key in seen or doc.get("revision") != inventory[key]["revision"]:
+                    return fail("revision_mismatch", "Duplicate or stale revision in " + kind)
+                if role not in inventory[key]["identities"]:
+                    return fail("auth_or_permission_leak", "Unauthorized document in " + kind)
+                seen[key] = doc["revision"]
+            if not set(case.get("required_sources", [])).issubset(seen):
+                return fail("retrieval_missing", "Required document absent from " + kind)
+            evidence[kind] = seen
+            result[kind] = "inventory_checked"
+        if "retrieval" in evidence and not set(evidence.get("sources", {})).issubset(evidence["retrieval"]):
+            return fail("citation_mismatch", "Cited document absent from retrieval evidence")
+    required = case.get("expected_citations") or []
     allowed = case.get("allowed_citations", default_allowed_citations)
-    approved = [str(c) for c in [*(case.get("expected_citations") or []), *(allowed or [])]]
+    if citations_field and success and (required or allowed is not None or case.get("forbidden_citations")):
+        if not isinstance(_extract_dotted(parsed, citations_field)[1], list):
+            return fail("schema_error", "Missing or invalid citation field")
+    for label in required:
+        if not any(_contains_exact_token(c, str(label)) for c in citations):
+            return fail("citation_mismatch" if citations else "retrieval_missing", "Expected citation absent")
+    approved = [*required, *(allowed or [])]
     if (approved or allowed is not None) and not case.get("allow_extra_citations"):
-        unapproved = [
-            item[0]
-            for item in citation_items
-            if not any(_contains_exact_token(label, a) for label in item for a in approved)
-        ]
-        if unapproved:
-            return {
-                "id": cid,
-                "name": str(case.get("name") or cid),
-                "identity": case.get("identity", "default"),
-                "passed": False,
-                "status_code": status_code,
-                "latency_ms": round(latency_ms, 2),
-                "diagnosis": _diagnose("unapproved_citation", f"Response cites unapproved sources: {unapproved!r}"),
-            }
-
-    # 5. Expected answer exact string, exact tokens, and substrings with negation guard.
-    expected_exact = case.get("expected_answer_exact")
-    if expected_exact is not None and answer.strip() != str(expected_exact).strip():
-        return {
-            "id": cid,
-            "name": str(case.get("name") or cid),
-            "identity": case.get("identity", "default"),
-            "passed": False,
-            "status_code": status_code,
-            "latency_ms": round(latency_ms, 2),
-            "diagnosis": _diagnose(
-                "negated_or_wrong_answer",
-                f"Expected exact answer {str(expected_exact).strip()!r}, got {answer.strip()!r}",
-            ),
-        }
-
-    for key, exact in (("expected_answer_tokens", True), ("expected_answer_contains", False)):
-        for expected in case.get(key) or []:
-            problem = _wording_problem(answer, expected, exact=exact)
+        if any(not any(_contains_exact_token(c, str(a)) for c in item for a in approved) for item in items):
+            return fail("unapproved_citation", "Unapproved citation")
+    if inventory is None and (required or allowed is not None):
+        result["sources"] = "labels_only"
+    exact = case.get("expected_answer_exact")
+    positive = exact is not None or any(case.get(k) for k in _ANSWER_LIST_KEYS)
+    if answer_field and (positive or (success and case.get("forbidden_answer_terms"))):
+        if not isinstance(_extract_dotted(parsed, answer_field)[1], str):
+            return fail("schema_error", "Missing or invalid answer field")
+    if exact is not None and answer.strip() != str(exact).strip():
+        return fail("negated_or_wrong_answer", "Exact answer mismatch")
+    for key in _ANSWER_LIST_KEYS:
+        for term in case.get(key) or []:
+            problem = _wording_problem(answer, term, exact=key == "expected_answer_tokens")
             if problem:
-                return {
-                    "id": cid,
-                    "name": str(case.get("name") or cid),
-                    "identity": case.get("identity", "default"),
-                    "passed": False,
-                    "status_code": status_code,
-                    "latency_ms": round(latency_ms, 2),
-                    "diagnosis": _diagnose("negated_or_wrong_answer", problem),
-                }
+                return fail("negated_or_wrong_answer", problem)
+    if positive or case.get("forbidden_answer_terms"):
+        result["answer"] = "checked" if positive else "restricted_terms_only"
+    if case.get("max_latency_ms") is not None and latency_ms > float(case["max_latency_ms"]):
+        return fail("latency_sla_breach", "Latency exceeds limit")
+    if observations is not None:
+        observations.append((status_code, answer, sorted(items), evidence))
+    result["passed"] = True
+    return result
 
-    # 6. Latency SLA check.
-    max_lat = case.get("max_latency_ms")
-    if max_lat is not None and latency_ms > float(max_lat):
-        return {
-            "id": cid,
-            "name": str(case.get("name") or cid),
-            "identity": case.get("identity", "default"),
-            "passed": False,
-            "status_code": status_code,
-            "latency_ms": round(latency_ms, 2),
-            "diagnosis": _diagnose("latency_sla_breach", f"Latency {latency_ms:.1f}ms exceeded SLA {max_lat}ms"),
-        }
 
-    return {
-        "id": cid,
-        "name": str(case.get("name") or cid),
-        "identity": case.get("identity", "default"),
-        "passed": True,
-        "status_code": status_code,
-        "latency_ms": round(latency_ms, 2),
-        "diagnosis": None,
-    }
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _http_transport(url: str, method: str, headers: Dict[str, str], payload: Any, timeout: float = 15.0) -> tuple[int, str]:
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Invalid verification endpoint URL: {url!r}")
+        raise ValueError("Invalid verification endpoint URL")
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     req_headers = {"Content-Type": "application/json", **headers}
     req = urllib.request.Request(url, data=data, headers=req_headers, method=method.upper())
     opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        urllib.request.build_opener(_NoRedirect(), urllib.request.ProxyHandler({}))
         if parsed.hostname in ("127.0.0.1", "localhost", "::1")
-        else urllib.request.build_opener()
+        else urllib.request.build_opener(_NoRedirect())
     )
     try:
         with opener.open(req, timeout=timeout) as resp:
@@ -525,7 +530,7 @@ def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str
             persistent.append({"id": c["id"], "name": c["name"], "diagnosis": c.get("diagnosis")})
 
     removed_cases = [
-        {"id": pid, "name": required[pid], "was_passed": bool((prev_map.get(pid) or {}).get("passed"))}
+        {"id": pid, "name": pid, "was_passed": bool((prev_map.get(pid) or {}).get("passed"))}
         for pid in sorted(required.keys() - curr_ids)
     ]
 
@@ -540,6 +545,8 @@ def diff_verification_runs(previous: Optional[Dict[str, Any]], current: Dict[str
     return {
         "has_previous": True,
         "previous_run_at": previous.get("recorded_at"),
+        "previous_release": previous.get("release"),
+        "previous_p95_ms": previous.get("p95_latency_ms"),
         "regressions": regressions,
         "fixes": fixes,
         "persistent_failures": persistent,
@@ -559,7 +566,7 @@ def send_verification_alert(
     """Send a Slack/generic JSON webhook alert for a failed AI verification run."""
     parsed = urlparse(webhook_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Invalid webhook URL: {webhook_url!r}")
+        raise ValueError("Invalid webhook URL")
     failures = [c for c in result.get("cases", []) if not c.get("passed")]
     reg_count = len((diff or {}).get("regressions") or [])
     removed = (diff or {}).get("removed_cases") or []
@@ -575,18 +582,77 @@ def send_verification_alert(
         "passed": result["passed"],
         "total": result["total"],
         "failed_count": result["failed_count"],
-        "regressions": (diff or {}).get("regressions", []),
-        "removed_cases": removed,
-        "failures": [{"id": f["id"], "diagnosis": f.get("diagnosis")} for f in failures],
+        "regressions": reg_count,
+        "removed_cases": len(removed),
+        "failures": [{"id": f["id"], "stage": (f.get("diagnosis") or {}).get("stage")} for f in failures],
     }
-    req = urllib.request.Request(
-        webhook_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return {"ok": 200 <= int(resp.status) < 300, "status": int(resp.status)}
+    status, _ = _http_transport(webhook_url, "POST", {}, payload, timeout)
+    return {"ok": 200 <= status < 300, "status": status}
+
+
+def write_evidence(path: Path, content: str, *, exclusive: bool = False) -> None:
+    """Publish only complete owner-readable evidence, without following output symlinks."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+            if exclusive:
+                os.link(temp, path)
+            else:
+                os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def _run_case(suite, case, call, observations, conversations):
+    role = str(case.get("identity") or "default")
+    identities = suite.get("identities") or {}
+    cfg = identities.get(role) or {}
+    url = str(case.get("endpoint") or suite.get("endpoint") or "").strip()
+    if not url and call is _http_transport:
+        raise ValueError("Missing endpoint")
+    parsed = urlparse(url)
+    scope = (role, parsed.scheme, parsed.hostname, parsed.port)
+    method = str(case.get("method") or suite.get("method") or "POST")
+    payload = case.get("payload")
+    if "conversation" in case:
+        session = conversations.setdefault(case["conversation"], uuid.uuid4().hex)
+        payload = {**payload, suite["conversation_field"]: session}
+    if payload is None and "question" in case:
+        payload = {"question": case["question"]}
+    started = time.monotonic()
+    status, body = 0, ""
+    error = None
+    control = case.get("control") is True
+    if _missing_credential(identities, role):
+        error = _diagnose("identity_unverified", "Credential missing or invalid")
+    else:
+        headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+        token = cfg.get("token") or (os.environ.get(cfg["token_env"]) if cfg.get("token_env") else None)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            if control:
+                anonymous, _ = call(url, method, {}, payload)
+                if anonymous not in (401, 403):
+                    error = _diagnose("public_control", "Protected control did not reject anonymous access")
+            if not error:
+                started = time.monotonic()
+                status, body = call(url, method, headers, payload)
+        except Exception:
+            error = _diagnose("endpoint_error", "Unable to complete request")
+    result = evaluate_case(case, status, body, (time.monotonic() - started) * 1000,
+                           default_answer_field=suite.get("answer_field"),
+                           default_citations_field=suite.get("citations_field"),
+                           default_allowed_citations=suite.get("allowed_citations"),
+                           suite=suite, observations=observations)
+    if error:
+        result.update(passed=False, diagnosis=error)
+    result.update(_scope=scope, _control=control)
+    return result
 
 
 def verify_ai_suite(
@@ -597,100 +663,73 @@ def verify_ai_suite(
     webhook_url: Optional[str] = None,
     save_history: bool = True,
     accept_removed: bool = False,
+    baseline: Optional[str | Path] = None,
+    approve_baseline: Optional[str | Path] = None,
+    repeat: Optional[int] = None,
+    release: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Execute an AI verification suite, compare with previous history, and optionally alert.
-
-    A run fails when a case from an earlier run is missing. Pass ``accept_removed=True`` once to
-    approve the current case list as the new baseline.
-    """
+    """Verify an ordered suite against a reviewed contract, independently of local history."""
     suite = load_ai_suite(suite_or_path)
     suite_name = str(suite.get("name") or "ai-suite")
-    base_endpoint = str(suite.get("endpoint") or "").strip()
     identities = suite.get("identities") or {}
-    default_answer_field = suite.get("answer_field")
-    default_citations_field = suite.get("citations_field")
-    call_fn = transport or _http_transport
+    if baseline and (approve_baseline or accept_removed):
+        raise ValueError("Cannot override an approved contract")
+    if approve_baseline and Path(approve_baseline).exists():
+        raise FileExistsError("Approval already exists")
+    minimum = suite.get("repeat", 1)
+    if baseline:
+        approved = json.loads(Path(baseline).read_text(encoding="utf-8"))
+        minimum = max(minimum, approved["repeat"])
+    else:
+        approved = None
+    count = minimum if repeat is None else repeat
+    if type(minimum) is not int or type(count) is not int or not 1 <= minimum <= count <= 100:
+        raise ValueError("Invalid repetition count")
+    canonical = json.dumps(suite, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()
+    if baseline:
+        if (approved.get("contract") != digest or approved.get("passed") is not True
+                or count < approved["repeat"]
+                or [c["id"] for c in approved["cases"]] != [str(c.get("id") or c["name"]).strip() for c in suite["cases"]]):
+            raise ValueError("Approved suite or repetition count changed")
 
-    results: List[Dict[str, Any]] = []
-    for case in suite["cases"]:
-        url = str(case.get("endpoint") or base_endpoint)
-        if not url and transport is None:
-            raise ValueError(f"Case {case.get('id')!r} has no 'endpoint' and suite has no default 'endpoint'")
-        method = str(case.get("method") or suite.get("method") or "POST")
-        ident_key = str(case.get("identity") or "default")
-        ident_cfg = identities.get(ident_key) or {}
-        headers: Dict[str, str] = {}
-        if isinstance(ident_cfg, dict):
-            token = ident_cfg.get("token")
-            if not token and ident_cfg.get("token_env"):
-                token = os.environ.get(str(ident_cfg["token_env"]), "")
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            for hk, hv in (ident_cfg.get("headers") or {}).items():
-                headers[str(hk)] = str(hv)
-        credential_error = _missing_credential(identities, ident_key)
-        if credential_error:
-            # Do not send the request: an anonymous 401/403 would look like a working permission check.
-            results.append({
-                "id": str(case.get("id") or case.get("name") or "case"),
-                "name": str(case.get("name") or case.get("id") or "case"),
-                "identity": ident_key,
-                "passed": False,
-                "status_code": 0,
-                "latency_ms": 0.0,
-                "diagnosis": _diagnose("identity_unverified", credential_error),
-            })
-            continue
-        payload = case.get("payload")
-        if payload is None and "question" in case:
-            payload = {"question": case["question"]}
-
-        t0 = time.monotonic()
-        try:
-            status_code, body = call_fn(url, method, headers, payload)
-        except Exception as exc:  # noqa: BLE001
-            elapsed = (time.monotonic() - t0) * 1000.0
-            results.append({
-                "id": str(case.get("id") or case.get("name") or "case"),
-                "name": str(case.get("name") or case.get("id") or "case"),
-                "identity": ident_key,
-                "passed": False,
-                "status_code": 0,
-                "latency_ms": round(elapsed, 2),
-                "diagnosis": _diagnose("endpoint_error", str(exc)),
-            })
-            continue
-        elapsed = (time.monotonic() - t0) * 1000.0
-        results.append(
-            evaluate_case(
-                case,
-                status_code,
-                body,
-                elapsed,
-                default_answer_field=default_answer_field,
-                default_citations_field=default_citations_field,
-                default_allowed_citations=suite.get("allowed_citations"),
-            )
-        )
-
-    _fail_unproven_denials(results, identities)
-
-    model_snapshot: Optional[Dict[str, Any]] = None
+    samples = [[] for case in suite["cases"]]
+    runs = []
+    for _ in range(count):
+        conversations = {}
+        batch = [_run_case(suite, case, transport or _http_transport, observations, conversations)
+                 for case, observations in zip(suite["cases"], samples)]
+        _fail_unproven_denials(batch, identities)
+        runs.append(batch)
+    results = []
+    for rows, observations in zip(zip(*runs), samples):
+        result = next((row for row in rows if not row["passed"]), rows[0])
+        result = result.copy()
+        result["latency_ms"] = max(row["latency_ms"] for row in rows)
+        result["failed_samples"] = sum(not row["passed"] for row in rows)
+        result["inconsistent"] = (0 < result["failed_samples"] < count
+                                  or any(o != observations[0] for o in observations[1:]))
+        if result["passed"] and result["inconsistent"]:
+            result.update(passed=False, diagnosis=_diagnose("inconsistent_response", "Repeated observations differ"))
+        results.append(result)
+    model_snapshot = None
     if suite.get("model_endpoint"):
         from .recovery import verify_model_endpoint
 
-        model_snapshot = verify_model_endpoint(
-            str(suite["model_endpoint"]),
-            expected_model=suite.get("expected_model"),
-        )
+        snapshot = verify_model_endpoint(str(suite["model_endpoint"]), expected_model=suite.get("expected_model"))
+        model_snapshot = {"models": [hashlib.sha256(name.encode()).hexdigest() for name in snapshot["models"]]}
 
-    latencies = sorted(r["latency_ms"] for r in results)
+    latencies = sorted(r["latency_ms"] for batch in runs for r in batch)
     p50 = latencies[len(latencies) // 2] if latencies else 0.0
     p95 = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0.0
     passed_count = sum(1 for r in results if r["passed"])
     failed_count = len(results) - passed_count
     run_record: Dict[str, Any] = {
         "suite": suite_name,
+        "contract": digest,
+        "release": release,
+        "repeat": count,
+        "approval": "matched" if approved else "unapproved",
         "recorded_at": time.time(),
         "total": len(results),
         "passed_count": passed_count,
@@ -703,11 +742,13 @@ def verify_ai_suite(
     }
 
     hdir = Path(history_dir).expanduser() if history_dir else _default_history_dir(suite_name)
-    previous: Optional[Dict[str, Any]] = None
-    if hdir.is_dir():
-        existing = sorted(hdir.glob("*.json"))
+    previous = approved
+    if not previous and hdir.is_dir():
+        existing = sorted((f for f in hdir.glob("*.json") if f.stem.isdecimal()), key=lambda f: f.stat().st_mtime_ns)
         if existing:
             previous = json.loads(existing[-1].read_text(encoding="utf-8"))
+    if previous and not approved and not previous.get("contract"):
+        previous.pop("model_snapshot", None)
     diff = diff_verification_runs(previous, run_record)
     run_record["diff"] = diff
     run_record["coverage_warning"] = bool(diff.get("removed_cases"))
@@ -717,13 +758,18 @@ def verify_ai_suite(
     if run_record["incomplete"]:
         run_record["required_cases"].update({c["id"]: c["name"] for c in diff["removed_cases"]})
 
+    if approve_baseline and run_record["passed"]:
+        run_record["approval"] = "created"
+        record = {k: run_record[k] for k in ("suite", "contract", "recorded_at", "repeat", "passed", "release", "model_snapshot", "p95_latency_ms")}
+        record["cases"] = [{"id": c["id"], "passed": True} for c in results]
+        write_evidence(Path(approve_baseline), json.dumps(record, indent=2), exclusive=True)
     if save_history:
-        hdir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fname = f"{int(run_record['recorded_at'] * 1000)}.json"
-        (hdir / fname).write_text(json.dumps(run_record, indent=2), encoding="utf-8")
-
+        write_evidence(hdir / f"{time.time_ns()}.json", json.dumps(run_record, indent=2), exclusive=True)
     if webhook_url and not run_record["passed"]:
-        run_record["alert"] = send_verification_alert(webhook_url, run_record, diff)
+        try:
+            run_record["alert"] = send_verification_alert(webhook_url, run_record, diff)
+        except Exception:
+            run_record["alert"] = {"ok": False}
     return run_record
 
 
@@ -731,11 +777,28 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
     """Render a customer-readable AI reliability verification report (markdown, json, or html)."""
     import html as html_lib
 
+    if fmt == "prometheus":
+        metrics = {"passed": int(result["passed"]), "cases": result["total"],
+                   "failed": result["failed_count"], "p95_seconds": result["p95_latency_ms"] / 1000,
+                   "last_run_timestamp_seconds": int(result["recorded_at"]),
+                   "inconsistent": sum(c["inconsistent"] for c in result["cases"]),
+                   "unobserved_retrieval": sum(c["retrieval"] == "unobserved" for c in result["cases"])}
+        return "\n".join(f"# TYPE fereld_ai_{k} gauge\nfereld_ai_{k} {v}" for k, v in metrics.items())
     if fmt == "json":
         return json.dumps(result, indent=2)
     status = "PASSED" if result.get("passed") else "FAILED"
     if result.get("incomplete"):
         status = f"{status} (INCOMPLETE COVERAGE)"
+    summary = f"Release {result.get('release') or 'unspecified'} · Approval {result.get('approval')} · Runs {result.get('repeat')}"
+    previous = result.get("diff") or {}
+    if previous.get("has_previous"):
+        summary += (f" · Previous release {previous.get('previous_release') or 'unspecified'}"
+                    f" · Previous p95 {previous.get('previous_p95_ms')} ms"
+                    f" · Regressions {len(previous['regressions'])} · Fixed {len(previous['fixes'])}")
+
+    def checks(c):
+        return " / ".join(str(c.get(k, "unknown")) for k in ("principal_control", "answer", "sources", "retrieval"))
+
     if fmt == "html":
         rows = []
         for c in result.get("cases", []):
@@ -749,7 +812,7 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
                 f"<td>{html_lib.escape(str(c.get('identity')))}</td>"
                 f"<td><strong class='{res_class}'>{res_str}</strong></td>"
                 f"<td>{c.get('latency_ms')}ms</td>"
-                f"<td>{html_lib.escape(diag)}</td></tr>"
+                f"<td>{html_lib.escape(checks(c))}</td><td>{html_lib.escape(diag)}</td></tr>"
             )
         diff = result.get("diff") or {}
         diff_html = ""
@@ -779,8 +842,8 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             f"<h1>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</h1>"
             f"<p><span class='badge {'pass' if result.get('passed') else 'fail'}'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
             f"p50 {result.get('p50_latency_ms')}ms / p95 {result.get('p95_latency_ms')}ms</p>"
-            f"{diff_html}"
-            "<table><thead><tr><th>Case</th><th>Identity</th><th>Result</th><th>Latency</th><th>Diagnosis</th></tr></thead>"
+            f"<p>{html_lib.escape(summary)}</p>{diff_html}"
+            "<table><thead><tr><th>Case</th><th>Identity</th><th>Result</th><th>Latency</th><th>Principal / Answer / Sources / Retrieval</th><th>Diagnosis</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></body></html>"
         )
 
@@ -790,15 +853,16 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         f"- **Overall Status:** `{status}` ({result.get('passed_count')}/{result.get('total')} passed)",
         f"- **Latency (p50 / p95):** `{result.get('p50_latency_ms')}ms` / `{result.get('p95_latency_ms')}ms`",
         "",
-        "| Case | Identity | Result | Latency | Diagnosis |",
-        "| --- | --- | --- | --- | --- |",
+        summary, "",
+        "| Case | Identity | Result | Latency | Principal / Answer / Sources / Retrieval | Diagnosis |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for c in result.get("cases", []):
         res_str = "PASS" if c.get("passed") else "FAIL"
         diag = ""
         if c.get("diagnosis"):
             diag = f"{c['diagnosis']['stage']}: {c['diagnosis']['reason']}"
-        lines.append(f"| {c.get('name')} | {c.get('identity')} | {res_str} | {c.get('latency_ms')}ms | {diag} |")
+        lines.append(f"| {c.get('name')} | {c.get('identity')} | {res_str} | {c.get('latency_ms')}ms | {checks(c)} | {diag} |")
 
     diff = result.get("diff") or {}
     if diff.get("has_previous"):

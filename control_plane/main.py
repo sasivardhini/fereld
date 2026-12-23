@@ -147,22 +147,13 @@ app.include_router(security_route.router)
 app.include_router(hosting_route.router)
 app.include_router(platform_route.router)
 
-_UI_DIST_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dashboard-ui", "dist")
-_UI_ASSETS_DIR = os.path.join(_UI_DIST_DIR, "assets")
+serve_react_dashboard = dashboard.dashboard_ui
+_UI_ASSETS_DIR = os.path.join(dashboard.UI_DIST, "assets")
 if os.path.isdir(_UI_ASSETS_DIR):
     from fastapi.staticfiles import StaticFiles
 
     app.mount("/assets", StaticFiles(directory=_UI_ASSETS_DIR), name="dashboard-assets")
 
-
-@app.get("/app")
-async def serve_react_dashboard():
-    from fastapi.responses import FileResponse, JSONResponse
-
-    index_file = os.path.join(_UI_DIST_DIR, "index.html")
-    if not os.path.isfile(index_file):
-        return JSONResponse(status_code=404, content={"detail": "dashboard-ui/dist/index.html not built"})
-    return FileResponse(index_file, media_type="text/html")
 
 def start():
     validate_startup_credentials(HOST)

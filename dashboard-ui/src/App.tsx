@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 
 type Theme = "dark" | "light";
-type Tab = "overview" | "workers" | "tasks" | "hosting" | "billing" | "playground";
+type Tab = "overview" | "workers" | "tasks" | "hosting" | "billing" | "resources" | "shell" | "playground";
 
 interface WorkerInfo {
   worker_id: string;
@@ -45,6 +45,51 @@ interface StatusSummary {
   llms: Array<{ model_name?: string; engine?: string; status?: string }>;
 }
 
+declare global {
+  interface Window { openFereldShell(token: string): WebSocket }
+}
+
+function Shell({ token }: { token: string }) {
+  const [socket, setSocket] = useState<WebSocket | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [output, setOutput] = useState("");
+  const [command, setCommand] = useState("");
+  useEffect(() => () => { socket?.close(); }, [socket]);
+  function connect() {
+    try {
+      const ws = window.openFereldShell(token);
+      setSocket(ws);
+      setOutput("");
+      ws.onopen = () => setConnected(true);
+      ws.onmessage = event => setOutput(previous => (previous + event.data).slice(-65536));
+      ws.onclose = event => {
+        setConnected(false);
+        setSocket(null);
+        setOutput(previous => previous + "\nSession closed (" + event.code + ")");
+      };
+    } catch {
+      setOutput("Unable to open this session. Check the API key.");
+    }
+  }
+  return <section>
+    <h2>Worker shell</h2>
+    <button disabled={!token} onClick={() => socket ? socket.close() : connect()}>
+      {socket ? "Disconnect" : "Connect to a worker"}
+    </button>
+    <pre aria-live="polite" style={{ minHeight: "12rem", overflow: "auto", maxHeight: "50vh" }}>{output}</pre>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(command + "\n");
+        setCommand("");
+      }
+    }}>
+      <input aria-label="Shell command" disabled={!connected} value={command} onChange={e => setCommand(e.target.value)} />
+      <button disabled={!connected || !command}>Run command</button>
+    </form>
+  </section>;
+}
+
 export function App(): React.ReactElement {
   const [theme, setTheme] = useState<Theme>("dark");
   const [tab, setTab] = useState<Tab>("overview");
@@ -57,56 +102,82 @@ export function App(): React.ReactElement {
   const [playPath, setPlayPath] = useState<string>("/v1/cluster/ha/status");
   const [playOut, setPlayOut] = useState<string>("");
 
-  const refreshData = (key: string) => {
-    if (!key) return;
-    const hdrs = { Authorization: `Bearer ${key}` };
-    fetch("/api/status", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) {
-          setStatus({
-            workers: data.workers || [],
-            tasks: data.tasks || [],
-            apps: data.apps || [],
-            llms: data.llms || [],
-          });
-        }
-      })
-      .catch(() => {});
-    fetch("/v1/cluster/ha/status", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data) setHaStatus(data);
-      })
-      .catch(() => {});
-    fetch("/v1/hosting/templates", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && data.templates) setTemplates(Object.keys(data.templates));
-      })
-      .catch(() => {});
-    fetch("/v1/billing/wallet", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        const bal = data?.wallet?.balance_usd ?? data?.balance_usd;
-        if (typeof bal === "number") setWalletBalance(`$${bal.toFixed(2)}`);
-      })
-      .catch(() => {});
-    fetch("/v1/gpus", { headers: hdrs })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.gpus)) setGpuCount(data.gpus.length);
-      })
-      .catch(() => {});
-  };
+  const [revision, setRevision] = useState(0);
+  const [connection, setConnection] = useState("Enter an API key to load live data.");
+  const [resources, setResources] = useState<Record<string, Record<string, unknown>[]>>({});
+  const [action, setAction] = useState("");
 
   useEffect(() => {
-    refreshData(apiKey);
+    setPlayOut("");
+    setAction("");
+    setStatus({ workers: [], tasks: [], apps: [], llms: [] });
+    setResources({});
+    setWalletBalance("—");
+    setTemplates([]);
+    setGpuCount(0);
+    setHaStatus(null);
   }, [apiKey]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!apiKey) {
+      setConnection("Enter an API key to load live data.");
+      return;
+    }
+    const { signal } = controller;
+    const read = async (path: string) => {
+      const response = await fetch(path, { signal, headers: { Authorization: "Bearer " + apiKey }, redirect: "error" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    };
+    async function refresh() {
+      const [main, ha, hosting, wallet, gpu] = await Promise.allSettled([
+        read("/api/status"), read("/v1/cluster/ha/status"), read("/v1/hosting/templates"),
+        read("/v1/billing/wallet"), read("/v1/gpus")
+      ]);
+      if (signal.aborted) return;
+      if (main.status === "rejected") {
+        setConnection("Status unavailable. Check the API key and connection.");
+      } else {
+        const data = main.value;
+        setStatus(data);
+        setResources(Object.fromEntries(Object.entries(data).filter((item): item is [string, Record<string, unknown>[]] => Array.isArray(item[1]))));
+        const unavailable = [ha, hosting, wallet, gpu].filter(item => item.status === "rejected").length;
+        setConnection("Updated " + new Date().toLocaleTimeString() +
+          (unavailable ? " · " + unavailable + " optional services unavailable" : ""));
+      }
+      setHaStatus(ha.status === "fulfilled" ? ha.value : null);
+      setTemplates(hosting.status === "fulfilled" ? Object.keys(hosting.value.templates || {}) : []);
+      const balance = wallet.status === "fulfilled" ? wallet.value.wallet?.balance_usd ?? wallet.value.balance_usd : null;
+      setWalletBalance(typeof balance === "number" ? "$" + balance.toFixed(2) : "—");
+      setGpuCount(gpu.status === "fulfilled" ? gpu.value.gpus?.length ?? 0 : 0);
+      timer = window.setTimeout(refresh, 15000);
+    }
+    let timer = window.setTimeout(refresh, 250);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [apiKey, revision]);
+
+  async function remove(kind: "keys" | "apps", id: string) {
+    if (!confirm((kind === "keys" ? "Revoke key " : "Stop app ") + id + "?")) return;
+    try {
+      const response = await fetch("/v1/" + kind + "/" + encodeURIComponent(id), {
+        method: "DELETE", headers: { Authorization: "Bearer " + apiKey }, redirect: "error"
+      });
+      setAction(response.ok ? "Completed" : "Request failed (" + response.status + ")");
+      setRevision(value => value + 1);
+    } catch { setAction("Request failed. Refresh to check the current state."); }
+  }
+
   const runPlayground = async () => {
-    const res = await fetch(playPath, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} });
-    setPlayOut(await res.text());
+    try {
+      const url = new URL(playPath, location.origin);
+      if (url.origin !== location.origin || !["/api/", "/v1/", "/health/"].some(prefix => url.pathname.startsWith(prefix))) {
+        setPlayOut("Use a local API path.");
+        return;
+      }
+      const res = await fetch(url, { headers: apiKey ? { Authorization: "Bearer " + apiKey } : {}, redirect: "error" });
+      setPlayOut(await res.text());
+    } catch { setPlayOut("Request failed."); }
   };
 
   const runningTasks = useMemo(
@@ -156,7 +227,7 @@ export function App(): React.ReactElement {
           />
           <button
             type="button"
-            onClick={() => refreshData(apiKey)}
+            onClick={() => setRevision(value => value + 1)}
             disabled={!apiKey}
             style={{ padding: "0.45rem 0.75rem", borderRadius: "6px", border: `1px solid ${palette.border}`, background: palette.surface, color: palette.text, cursor: apiKey ? "pointer" : "not-allowed" }}
           >
@@ -173,7 +244,7 @@ export function App(): React.ReactElement {
       </header>
 
       <nav aria-label="Primary" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1.25rem" }}>
-        {(["overview", "workers", "tasks", "hosting", "billing", "playground"] as Tab[]).map((t) => (
+        {(["overview", "workers", "tasks", "hosting", "billing", "resources", "shell", "playground"] as Tab[]).map((t) => (
           <button
             key={t}
             type="button"
@@ -195,6 +266,22 @@ export function App(): React.ReactElement {
       </nav>
 
       <main>
+        <p role="status" style={{color: palette.muted}}>{connection}</p>
+        {tab === "shell" && <Shell key={apiKey} token={apiKey} />}
+        {tab === "resources" && <section style={cardStyle}>
+          <h2>Cluster resources</h2>
+          <p role="status">{action}</p>
+          {Object.entries(resources).map(([kind, records]) => <details key={kind} style={{padding: "0.7rem 0"}}>
+            <summary style={{cursor: "pointer"}}>{kind.split("_").join(" ")} ({records.length})</summary>
+            {records.map((record, i) => <article key={i}>
+              <pre style={{overflowX: "auto"}}>{JSON.stringify(record, null, 2)}</pre>
+              {kind === "api_keys" && typeof record.key_id === "string" && record.key_id !== "key-root" &&
+                <button onClick={() => remove("keys", String(record.key_id))}>Revoke key</button>}
+              {kind === "apps" && typeof record.app_name === "string" &&
+                <button onClick={() => remove("apps", String(record.app_name))}>Stop application</button>}
+            </article>)}
+          </details>)}
+        </section>}
         {tab === "overview" && (
           <section style={{ display: "grid", gap: "1rem" }}>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.85rem" }}>

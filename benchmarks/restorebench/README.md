@@ -93,3 +93,7 @@ This benchmark is written and maintained by the Fereld maintainer, who has an in
 - No results are committed to this repository without the full results JSON and hardware details. As of this writing, no results are published.
 
 If you think a contender is configured unfairly, open an issue or a pull request with the fix.
+
+## Local database recovery measurement
+
+[Six runs on Apple M5 and Docker Desktop](results/20261223T132448Z.json) used the pinned PostgreSQL image and 100,000 rows. All three runs per tool passed. Plain Compose recorded a median total of 4.2315 seconds and ten operator commands. Fereld recorded 9.149 seconds internally and two commands. Its median drill command wall time was 10.0599 seconds. The tools time different boundaries and Fereld reports its own integrity checks. The observed benefit was fewer manual commands. The measurement does not establish a speed advantage, independent-host recovery or parity with Coolify or Dokploy.

@@ -1312,13 +1312,17 @@ def get_schema_status() -> dict:
         applied = [dict(r) for r in cur.fetchall()]
         applied_versions = {r["version"] for r in applied}
         pending = [m.name for m in MIGRATIONS if m.version not in applied_versions]
+        known = {m.version for m in MIGRATIONS}
+        # Migrations recorded by a newer release (after a downgrade) are unknown to this code.
+        unknown = sorted(v for v in applied_versions if v not in known)
         return {
             "backend": "postgres" if conn.is_postgres else "sqlite",
             "current_version": max(applied_versions) if applied_versions else 0,
             "latest_version": MIGRATIONS[-1].version,
             "applied": applied,
             "pending": pending,
-            "compatible": len(pending) == 0,
+            "unknown": unknown,
+            "compatible": not pending and not unknown,
         }
     finally:
         cur.close()
