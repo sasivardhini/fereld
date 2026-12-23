@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fereld"
-version = "1.10.0"
+version = "1.11.0"
 description = "Python SDK and CLI for Fereld, a self-hosted platform for running Python functions and apps on your own machines"
 readme = "sdk/README.md"
 requires-python = ">=3.10"

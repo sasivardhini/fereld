@@ -7,7 +7,7 @@ controlPlane:
   replicaCount: 1
   image:
     repository: "fereld/control-plane"
-    tag: "1.10.0"
+    tag: "1.11.0"
     pullPolicy: "IfNotPresent"
   service:
     type: ClusterIP
@@ -50,7 +50,7 @@ workerDaemonSet:
   enabled: true
   image:
     repository: "fereld/worker-agent"
-    tag: "1.10.0"
+    tag: "1.11.0"
   resources:
     limits:
       nvidia.com/gpu: 1

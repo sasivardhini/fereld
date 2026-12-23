@@ -12,7 +12,7 @@ python3 app.py --release 1
 In a second terminal, in the same directory:
 
 ```sh
-uvx fereld@1.10.0 verify-ai ai-suite.yaml
+uvx fereld@1.11.0 verify-ai ai-suite.yaml
 ```
 
 All four checks pass. Now stop the assistant, start the next release with

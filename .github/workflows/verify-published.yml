@@ -1,0 +1,90 @@
+name: Verify published Fereld
+run-name: Verify Fereld ${{ inputs.version }} from PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version without a leading v
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  published:
+    name: Clean Linux install from PyPI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+    # No source checkout. All application code must come from the public wheel.
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - name: Verify GitHub release checksums and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets
+          cd assets
+          sha256sum -c SHA256SUMS
+          for package in "fereld-$VERSION-py3-none-any.whl" "fereld-$VERSION.tar.gz"; do
+            gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/v$VERSION"
+          done
+      - name: Install the public wheel in a fresh environment
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/fereld"
+          source "$RUNNER_TEMP/fereld/bin/activate"
+          python -m pip --isolated install --index-url https://pypi.org/simple --no-cache-dir --only-binary fereld --report install.json "fereld==$VERSION"
+          python -m pip check
+          python - <<'PY'
+          import hashlib, json, os, sys, urllib.request
+          from importlib.metadata import version
+          from pathlib import Path
+          import fereld, fereld_server, fereld_agent.worker
+          expected = os.environ["VERSION"]
+          assert version("fereld") == fereld.__version__ == fereld_server.__version__ == expected
+          assert Path(fereld.__file__).is_relative_to(sys.prefix)
+          with urllib.request.urlopen(f"https://pypi.org/pypi/fereld/{expected}/json", timeout=30) as response:
+              files = {f["filename"]: f["digests"]["sha256"] for f in json.load(response)["urls"]}
+          wheel = f"fereld-{expected}-py3-none-any.whl"
+          for name in [wheel, f"fereld-{expected}.tar.gz"]:
+              assert hashlib.sha256((Path("assets") / name).read_bytes()).hexdigest() == files[name]
+          package, = [p for p in json.loads(Path("install.json").read_text())["install"] if p["metadata"]["name"] == "fereld"]
+          assert package["download_info"]["archive_info"]["hashes"]["sha256"] == files[wheel]
+          print(f"Verified installed Fereld {expected}, wheel and source archive")
+          PY
+          echo "$RUNNER_TEMP/fereld/bin" >> "$GITHUB_PATH"
+      - name: Run the packaged control plane, dashboard, Docker worker and file transfers
+        run: |
+          set -euo pipefail
+          docker pull python:3.11-slim
+          trap 'fereld stop' EXIT
+          fereld setup
+          curl --fail --silent --show-error http://127.0.0.1:8080/health/ready
+          curl --fail --silent --show-error --location http://127.0.0.1:8080/dashboard -o dashboard.html
+          grep -q '/assets/' dashboard.html
+          fereld worker verify
+          fereld status --json
+          head -c 2097169 /dev/urandom > input.bin
+          fereld volume put smoke input.bin 'folder/check & verify.bin'
+          fereld volume get smoke 'folder/check & verify.bin' output.bin
+          cmp input.bin output.bin
+          python - <<'PY'
+          from pathlib import Path
+          from fereld.artifact import Artifact
+          item = Artifact("release-proof")
+          item.upload_file("input.bin")
+          item.restore("restored")
+          assert Path("restored/input.bin").read_bytes() == Path("input.bin").read_bytes()
+          print("Volume and artifact round trips verified")
+          PY
+          fereld stop
+          trap - EXIT

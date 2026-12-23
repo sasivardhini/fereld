@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.11.0
+
+- Resume interrupted volume downloads and artifact restores on Linux and macOS. Rerun the same command with the same credentials and destination. The client verifies SHA-256 before replacing a file.
+- Approve an AI release contract and check it during restores. Repeat CSV and conversation cases, validate document revisions and permissions, and export Prometheus metrics.
+- Fence worker attempts across reconnects and restarts, isolate per-organization concurrency limits, and handle duplicate workflow completion reports.
+- Rotate encrypted secrets offline and rehearse PostgreSQL promotion with a disposable streaming replica.
+
+Upgrade the control plane, workers and CLI together. Resuming a transfer requires the new server's strong ETag. Back up the database and master key before upgrading. Review the [recovery notes](https://github.com/sasivardhini/fereld/blob/v1.11.0/docs/PR70_RECONCILIATION.md) before rotating keys.
+
 ## 1.10.0
 
 Existing `verify-ai` suites may start failing because of the last two changes:

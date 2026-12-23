@@ -67,8 +67,8 @@ Steps for the maintainer:
 ```bash
 # 1. bump version in pyproject.toml, move "Unreleased" in CHANGELOG.md under the new version
 # 2. merge to main and wait for CI to pass
-git tag -a v1.10.0 -m "Fereld 1.10.0"
-git push origin v1.10.0
+git tag -a v1.11.0 -m "Fereld 1.11.0"
+git push origin v1.11.0
 ```
 
 The workflow does not publish to PyPI or npm. Publishing to a registry needs the maintainer's explicit decision and a trusted-publisher setup, added as its own reviewed change.
@@ -76,7 +76,7 @@ The workflow does not publish to PyPI or npm. Publishing to a registry needs the
 Verify a downloaded release artifact:
 
 ```bash
-gh attestation verify fereld-1.10.0-py3-none-any.whl --repo sasivardhini/fereld
+gh attestation verify fereld-1.11.0-py3-none-any.whl --repo sasivardhini/fereld
 sha256sum -c SHA256SUMS
 ```
 

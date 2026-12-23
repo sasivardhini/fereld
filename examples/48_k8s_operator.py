@@ -11,20 +11,19 @@ repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
-from deploy.k8s.operator import FereldK8sOperator
-
 def main():
+    from deploy.k8s.operator import FereldK8sOperator
+
     print("=" * 70)
     print("Fereld Example 48: Kubernetes (K8s) Operator & Helm Integration")
     print("=" * 70)
 
     # 1. Verify CRD Definitions and Helm Configuration Files
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     crd_path = os.path.join(repo_root, "deploy", "k8s", "crds", "fereld_crd.yaml")
     helm_chart_path = os.path.join(repo_root, "deploy", "k8s", "helm", "Chart.yaml")
     helm_values_path = os.path.join(repo_root, "deploy", "k8s", "helm", "values.yaml")
 
-    print(f"1. Validating CRD and Helm files on disk...")
+    print("1. Validating CRD and Helm files on disk...")
     assert os.path.exists(crd_path), f"CRD file missing at {crd_path}"
     assert os.path.exists(helm_chart_path), f"Helm Chart missing at {helm_chart_path}"
     assert os.path.exists(helm_values_path), f"Helm Values missing at {helm_values_path}"
@@ -33,7 +32,7 @@ def main():
         chart_data = yaml.safe_load(f)
         print(f"Helm Chart: {chart_data['name']} (v{chart_data['version']}) - {chart_data['description']}")
         assert chart_data["name"] == "fereld"
-        assert chart_data["version"] == "1.10.0"
+        assert chart_data["version"] == "1.11.0"
 
     with open(helm_values_path, "r") as f:
         values_data = yaml.safe_load(f)

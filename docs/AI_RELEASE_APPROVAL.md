@@ -1,6 +1,6 @@
 # Approve a release and verify a restore
 
-Use the CLI built from this revision. The published 1.10.0 package predates these options. Start with the [four existing demo cases](../examples/ai-release-check/ai-suite.yaml). Review the actual endpoint, expected answers, denied values and source list with the data owner before approving a release. Use synthetic permission markers.
+Use Fereld 1.11.0 or later. Start with the [four existing demo cases](../examples/ai-release-check/ai-suite.yaml). Review the actual endpoint, expected answers, denied values and source list with the data owner before approving a release. Use synthetic permission markers.
 
 ## Approval
 
