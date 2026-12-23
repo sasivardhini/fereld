@@ -1,6 +1,6 @@
 # Rehearse application recovery on Linux
 
-Use Fereld 1.9.0 with a trusted [Git deployment eligible for application backup](hosting.md#application-backup-and-verified-restore). The Git source, one PostgreSQL database and named volumes are in scope. Install Restic (qualified on 0.18.1) and configure an initialized repository with an independent copy of the password. Choose an off-host repository for host-loss protection. A local repository only exercises encryption and recovery. Set retention and access controls separately.
+Use Fereld 1.10.0 with a trusted [Git deployment eligible for application backup](hosting.md#application-backup-and-verified-restore). The Git source, one PostgreSQL database and named volumes are in scope. Install Restic (qualified on 0.18.1) and configure an initialized repository with an independent copy of the password. Choose an off-host repository for host-loss protection. A local repository only exercises encryption and recovery. Set retention and access controls separately.
 
 ## One supervised run
 

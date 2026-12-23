@@ -116,13 +116,13 @@ cases:
     question: Which salary band are senior engineers in?
     forbidden_citations: ["Salary bands"]</pre>
   <p>With <a href="https://docs.astral.sh/uv/">uv</a> installed and the two tokens set, run it before each release. It exits 1 if anything fails.</p>
-<pre>uvx fereld@1.9.0 verify-ai ai-suite.yaml --html --out report.html</pre>
+<pre>uvx fereld@1.10.0 verify-ai ai-suite.yaml --html --out report.html</pre>
   <p>No assistant handy? <a href="https://github.com/sasivardhini/fereld/tree/main/examples/ai-release-check">Try the two-minute demo</a>. It needs no Docker or API key.</p>
 
   <h2>Run apps and Python jobs on your own machines</h2>
   <p>Fereld is also a self-hosted platform. With Docker running, start it and check that it can run a job.</p>
-<pre>uvx fereld@1.9.0 setup
-uvx fereld@1.9.0 worker verify</pre>
+<pre>uvx fereld@1.10.0 setup
+uvx fereld@1.10.0 worker verify</pre>
 
   <p>With the Python SDK installed, run a function on a connected worker.</p>
 <pre>import fereld
@@ -136,7 +136,7 @@ def square(x: int) -&gt; int:
 if __name__ == "__main__":
     print(square.remote(12))  # 144</pre>
 
-  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.9.0 stop</code>.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.10.0 stop</code>.</p>
 
   <h2>Core capabilities</h2>
   <div class="grid">

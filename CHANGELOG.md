@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
-`fereld verify-ai`:
+Existing `verify-ai` suites may start failing because of the last two changes:
 
 - Accept several correct wordings. An entry in `expected_answer_contains` or `expected_answer_tokens` can be a list, and any one wording is enough: `expected_answer_contains: [["30 days", "one month"]]`.
 - A 401 or 403 no longer passes when no request as that identity succeeded in the run, because an expired token looks the same. Add a question the identity is allowed to ask, or set `expect_rejected: true` on an identity that is meant to be refused.

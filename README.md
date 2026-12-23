@@ -3,7 +3,7 @@
 Fereld checks your AI assistant before every release. It asks a fixed set of questions as each kind of user, and fails if an answer, a source or a permission is wrong.
 
 ```sh
-uvx fereld@1.9.0 verify-ai ai-suite.yaml
+uvx fereld@1.10.0 verify-ai ai-suite.yaml
 ```
 
 It works with any assistant that answers JSON requests over HTTP, and exits 1 on failure so it can block a release in CI. [Try the two-minute demo](examples/ai-release-check/README.md), which needs no Docker or API key.
@@ -36,16 +36,16 @@ The dashboard after running the quickstart example and `examples/02_parallel_map
 On Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) installed, start a control plane and a local worker with one command.
 
 ```sh
-uvx fereld@1.9.0 setup
+uvx fereld@1.10.0 setup
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.9.0 worker verify` to check Docker execution. Stop with `uvx fereld@1.9.0 stop`.
+Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.10.0 worker verify` to check Docker execution. Stop with `uvx fereld@1.10.0 stop`.
 
 ### Add a second machine
 
-1. On the first machine, run `uvx fereld@1.9.0 worker invite`.
-2. On the second machine, run `uvx fereld@1.9.0 worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
-3. On the first machine, run `uvx fereld@1.9.0 worker verify --region remote`. Expect 144 from the remote Docker worker.
+1. On the first machine, run `uvx fereld@1.10.0 worker invite`.
+2. On the second machine, run `uvx fereld@1.10.0 worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
+3. On the first machine, run `uvx fereld@1.10.0 worker verify --region remote`. Expect 144 from the remote Docker worker.
 
 See [worker enrollment and revocation](https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker) for requirements and the HTTPS option. Use only trusted machines.
 

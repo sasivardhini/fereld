@@ -12,7 +12,7 @@ python3 app.py --release 1
 In a second terminal, in the same directory:
 
 ```sh
-uvx fereld@1.9.0 verify-ai ai-suite.yaml
+uvx fereld@1.10.0 verify-ai ai-suite.yaml
 ```
 
 All four checks pass. Now stop the assistant, start the next release with
@@ -30,7 +30,7 @@ Copy [ai-suite.yaml](ai-suite.yaml), set `endpoint` to your URL, and replace the
 your users ask. Use `token_env` instead of `token` so that real credentials stay out of the file.
 Checks compare text, status codes and sources. They do not judge whether a differently worded answer means the same thing.
 
-These two need a version after 1.9.0:
+These two need Fereld 1.10.0 or later:
 
 - **List the correct wordings yourself.** Any one of an inner list is enough, and separate entries are all required:
 
