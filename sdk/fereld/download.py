@@ -16,12 +16,14 @@ def _digest_name(value: str) -> bool:
 
 
 def download_file(url: str, destination: Path, *, expected_sha: str | None = None,
-                  expected_size: int | None = None, partial_root: Path | None = None) -> int:
+                  expected_size: int | None = None, partial_root: Path | None = None,
+                  resume_path: Path | None = None) -> int:
     """Bind saved progress to the origin, credentials and destination. Never append across versions."""
     import fcntl
 
     root = destination.parent if partial_root is None else partial_root
-    identity = "\0".join((url, config.api_key, destination.name))
+    relative = (resume_path or destination).relative_to(root)
+    identity = "\0".join((url, config.api_key, str(relative)))
     workspace = root / f".fereld-{hashlib.sha256(identity.encode()).hexdigest()}.part"
     workspace.mkdir(mode=0o700, exist_ok=True)
     directory = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

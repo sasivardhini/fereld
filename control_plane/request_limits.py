@@ -1,7 +1,12 @@
 """Bound HTTP request bodies as they are consumed, including chunked uploads."""
 
+import os
+
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
+
+
+MAX_REQUEST_BYTES = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
 
 
 class BodyLimitExceeded(HTTPException):

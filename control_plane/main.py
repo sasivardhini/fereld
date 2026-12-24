@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
 from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
 from .security import SlidingWindowRateLimiter
-from .request_limits import RequestBodyLimitMiddleware
+from .request_limits import MAX_REQUEST_BYTES, RequestBodyLimitMiddleware
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
 from .scheduler import scheduler
 from .autoscaler import autoscaler
@@ -91,8 +91,7 @@ _RATE_LIMITER = SlidingWindowRateLimiter(
     max_requests=int(os.getenv("FERELD_RATE_LIMIT_RPM", "600")),
     window_seconds=60.0,
 )
-_MAX_REQUEST_BYTES = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
-app.add_middleware(RequestBodyLimitMiddleware, max_bytes=_MAX_REQUEST_BYTES)
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
 
 
 @app.middleware("http")

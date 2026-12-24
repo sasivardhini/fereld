@@ -62,9 +62,14 @@ class Artifact:
     def _upload_blob(self, stream, sha256, size_bytes):
         headers = {"Authorization": f"Bearer {config.api_key}", "User-Agent": "Fereld-SDK"}
         url = f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}"
-        check_req = urllib.request.Request(url + "/check", headers=headers)
-        with urllib.request.urlopen(check_req, timeout=120) as response:
-            existing = json.load(response)
+        check_req = urllib.request.Request(url + f"/check?size_bytes={size_bytes}", headers=headers)
+        try:
+            with urllib.request.urlopen(check_req, timeout=120) as response:
+                existing = json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 413:
+                raise ValueError(f"Blob size {size_bytes} exceeds the server upload limit (FERELD_MAX_REQUEST_BYTES)") from exc
+            raise
         if existing.get("exists"):
             if existing.get("size_bytes") != size_bytes:
                 raise ValueError("Stored blob size differs from local file")
@@ -152,7 +157,7 @@ class Artifact:
             raise FileExistsError(f"Restore requires a new destination: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-            self._download(Path(staging), destination.parent)
+            self._download(Path(staging), destination)
             if not self._manifest:
                 raise ValueError("Cannot restore an empty artifact")
             os.rename(staging, destination)
@@ -162,7 +167,7 @@ class Artifact:
         """Downloads all artifact files to a local directory verifying checksums."""
         self._download(Path(dest_dir))
 
-    def _download(self, destination: Path, partial_root: Path | None = None):
+    def _download(self, destination: Path, publish_root: Path | None = None):
         destination = destination.resolve()
         destination.mkdir(parents=True, exist_ok=True)
         m = self.manifest()
@@ -185,8 +190,12 @@ class Artifact:
             entries.append((out_file, sha256.lower(), size))
         for out_file, sha256, size in entries:
             out_file.parent.mkdir(parents=True, exist_ok=True)
+            # Staging is random on every attempt. Bind the lock to the stable final path.
+            resume_path = publish_root / out_file.relative_to(destination) if publish_root else out_file
             download_file(f"{config.control_plane_url}/v1/artifacts/blobs/{sha256}", out_file,
-                          expected_sha=sha256, expected_size=size, partial_root=partial_root)
+                          expected_sha=sha256, expected_size=size,
+                          partial_root=publish_root.parent if publish_root else out_file.parent,
+                          resume_path=resume_path)
 
     def mount(self, remote_mount_path: str = "/models") -> Dict[str, Any]:
         """

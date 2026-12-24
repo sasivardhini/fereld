@@ -10,6 +10,7 @@ from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 from typing import Dict, Any
 from ..database import Database
+from ..request_limits import MAX_REQUEST_BYTES, BodyLimitExceeded
 from ..auth import verify_api_key, require_role
 
 router = APIRouter(prefix="/v1/artifacts", tags=["artifacts"])
@@ -105,18 +106,19 @@ async def register_artifact(req: ArtifactRegisterRequest, auth=Depends(verify_ap
     }
 
 @router.get("/blobs/{sha256}/check")
-async def check_blob_exists(sha256: str, auth: dict = Depends(require_role("read_only"))):
+async def check_blob_exists(sha256: str, size_bytes: int = 0, auth: dict = Depends(require_role("read_only"))):
     sha_clean = _validate_sha256(sha256)
     existing = await run_in_threadpool(_verified_blob, sha_clean, auth["org_id"])
     if existing:
         return {"exists": True, "sha256": sha_clean, "size_bytes": existing["size_bytes"]}
+    if size_bytes > MAX_REQUEST_BYTES:
+        raise BodyLimitExceeded()
     return {"exists": False, "sha256": sha_clean}
 
 @router.post("/blobs/{sha256}")
 async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key)):
     sha_clean = _validate_sha256(sha256)
     blob_path = os.path.join(BLOBS_DIR, sha_clean)
-    limit = int(os.getenv("FERELD_MAX_REQUEST_BYTES", str(32 * 1024 * 1024)))
     digest = hashlib.sha256()
     size_bytes = 0
     try:
@@ -124,8 +126,8 @@ async def upload_blob(sha256: str, request: Request, auth=Depends(verify_api_key
             staged = Path(f.name)
             async for chunk in request.stream():
                 size_bytes += len(chunk)
-                if size_bytes > limit:
-                    raise HTTPException(status_code=413, detail="Request payload too large")
+                if size_bytes > MAX_REQUEST_BYTES:
+                    raise BodyLimitExceeded()
                 digest.update(chunk)
                 f.write(chunk)
             f.flush()
