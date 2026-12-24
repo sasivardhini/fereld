@@ -49,9 +49,9 @@ DATABASES: Dict[str, Dict[str, Any]] = {
               "env": {"MONGO_INITDB_ROOT_USERNAME", "MONGO_INITDB_ROOT_PASSWORD", "MONGO_INITDB_DATABASE"},
               "credentials": "root user 'fereld', generated password"},
     "redis": {"template": "redis", "managed_image": "redis:7-alpine", "data_dirs": ["/data"], "env": set(),
-              "credentials": "generated password for the 'default' user (--requirepass)"},
+              "credentials": "generated password for the 'default' user"},
     "valkey/valkey": {"template": "valkey", "managed_image": "valkey/valkey:8.0-alpine", "data_dirs": ["/data"], "env": set(),
-                      "credentials": "generated password for the 'default' user (--requirepass)"},
+                      "credentials": "generated password for the 'default' user"},
 }
 
 # Constructs that cannot be represented and whose loss would change behaviour or lose data.

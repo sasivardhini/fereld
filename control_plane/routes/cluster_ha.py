@@ -137,6 +137,10 @@ async def get_ha_status(auth: dict = Depends(require_role("read_only"))):
     leader = next((n for n in nodes if n["node_id"] == holder), None) if holder else None
     if holder and leader is None:
         leader = {"node_id": holder, "role": "LEADER", "registered": False}
+    if auth.get("is_root_admin") is not True:
+        # Addresses of the servers themselves are for the platform operator.
+        nodes = [{k: v for k, v in n.items() if k not in ("host", "port")} for n in nodes]
+        leader = leader and {k: v for k, v in leader.items() if k not in ("host", "port")}
     return {
         "status": "DRAINING" if HACoordinator.is_draining() else ("HEALTHY" if holder else "NO_LEADER"),
         "automatic_failover": bool(holder),

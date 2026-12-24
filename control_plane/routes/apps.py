@@ -18,7 +18,7 @@ async def list_apps(auth: dict = Depends(require_role("read_only"))):
         name = ep.app_name
         if name not in apps_map:
             apps_map[name] = {"app_name": name, "endpoints": [], "crons": [], "total_invocations": 0}
-        apps_map[name]["endpoints"].append(f"{ep.method} /web/{name}/{ep.function_name}")
+        apps_map[name]["endpoints"].append(f"{ep.method} {ep.path}")
         apps_map[name]["total_invocations"] += ep.total_invocations
 
     # Scan cron jobs belonging to org
@@ -42,7 +42,7 @@ async def stop_app(app_name: str, auth: dict = Depends(require_role("admin"))):
     for key in list(state.web_endpoints.keys()):
         ep = state.web_endpoints[key]
         if ep.app_name == app_name and (ep.org_id or "default-org") == org_id:
-            removed_endpoints.append(key)
+            removed_endpoints.append(f"{ep.app_name}/{ep.function_name}")
             del state.web_endpoints[key]
 
     # 2. Delete from SQLite database (removes endpoints and cron jobs for this org)

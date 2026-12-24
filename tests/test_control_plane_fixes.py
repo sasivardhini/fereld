@@ -174,7 +174,7 @@ class WebEndpointGpuTypeTests(_WebEndpointTestBase):
 
         self.on_run = complete
         self._register(gpu="A100")
-        self.assertEqual(self.state.web_endpoints["web-app/fn"].gpu, "A100")
+        self.assertEqual(self.state.web_endpoints["default-org/web-app/fn"].gpu, "A100")
         saved = [ep for ep in Database.load_endpoints() if ep["function_name"] == "fn"]
         self.assertEqual(saved[0]["gpu"], "A100")
 

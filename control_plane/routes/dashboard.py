@@ -47,7 +47,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
         name = ep.app_name
         if name not in apps_map:
             apps_map[name] = {"app_name": name, "endpoints": [], "crons": [], "total_invocations": 0}
-        apps_map[name]["endpoints"].append(f"{ep.method} /web/{name}/{ep.function_name}")
+        apps_map[name]["endpoints"].append(f"{ep.method} {ep.path}")
         apps_map[name]["total_invocations"] += ep.total_invocations
 
     for c in cron_jobs:
@@ -76,7 +76,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
     compute_summary = Database.get_compute_summary(org_id=org_id)
     artifacts = Database.list_artifacts(org_id=org_id)
     workflows = Database.list_workflows(limit=25, org_id=org_id)
-    ha_nodes = Database.list_ha_nodes()
+    ha_nodes = Database.list_ha_nodes() if is_root else []
     wallet = Database.get_wallet(org_id)
     llms = Database.list_registered_llms(org_id=org_id)
     sandboxes = Database.list_sandboxes(org_id=org_id)
@@ -84,7 +84,7 @@ async def get_system_status(auth: dict = Depends(require_role("read_only"))):
     domains = Database.list_custom_domains(org_id=org_id)
 
     return {
-        "workers": [w.dict() for w in state.workers.values()],
+        "workers": [w.model_dump() if is_root else w.public_view() for w in state.workers.values()],
         "tasks": [task.model_dump(include=_TASK_SUMMARY_FIELDS) for task in recent_tasks],
         "endpoints": [ep.model_dump(include=_ENDPOINT_SUMMARY_FIELDS) for ep in org_endpoints],
         "cron_jobs": [{key: value for key, value in job.items() if key in _CRON_SUMMARY_FIELDS} for job in cron_jobs],

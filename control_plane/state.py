@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 import uuid
-from typing import Dict, List, Optional, Any, Union
+from typing import Dict, List, Optional, Any, Tuple, Union
 from fastapi import HTTPException, WebSocket
 from pydantic import BaseModel, Field
 from .database import Database, init_db
@@ -30,6 +30,17 @@ class WorkerInfo(BaseModel):
     connected_at: float = Field(default_factory=time.time)
     last_heartbeat: float = Field(default_factory=time.time)
 
+    def public_view(self) -> dict:
+        """What an organization may see of a worker it shares with others: its capacity, not its host or devices."""
+        return {**self.model_dump(), "hostname": "", "gpus": [{"name": g.get("name")} for g in self.gpus]}
+
+DEFAULT_ORG = "default-org"
+
+
+def endpoint_key(org_id: str, app_name: str, function_name: str) -> str:
+    return f"{org_id}/{app_name}/{function_name}"
+
+
 class WebEndpointRecord(BaseModel):
     org_id: str = "default-org"
     app_name: str
@@ -49,6 +60,17 @@ class WebEndpointRecord(BaseModel):
     payload_b64: str
     registered_at: float = Field(default_factory=time.time)
     total_invocations: int = 0
+
+    @property
+    def key(self) -> str:
+        return endpoint_key(self.org_id, self.app_name, self.function_name)
+
+    @property
+    def path(self) -> str:
+        """The URL path that always reaches this endpoint, whatever other organizations register."""
+        org = "" if self.org_id == DEFAULT_ORG else f"@{self.org_id}/"
+        return f"/web/{org}{self.app_name}/{self.function_name}"
+
 
 class TaskRecord(BaseModel):
     task_id: str
@@ -178,10 +200,27 @@ class SystemState:
 
             db_endpoints = Database.load_endpoints()
             for ep in db_endpoints:
-                key = f"{ep['app_name']}/{ep['function_name']}"
-                self.web_endpoints[key] = WebEndpointRecord(**ep)
+                rec = WebEndpointRecord(**ep)
+                self.web_endpoints[rec.key] = rec
         except Exception as e:
             log.warning("Could not load state from the database: %s", e)
+
+    def find_web_endpoint(self, app_name: str, function_name: str, subpath: str = "") -> Tuple[Optional[WebEndpointRecord], str]:
+        """Resolves the parts of a /web/ path to an endpoint and the path left for its app.
+
+        /web/@org/app/function names the organization. /web/app/function belongs to the default
+        organization. Links other organizations shared before paths named them keep working: the
+        endpoint registered first answers, so a later one with the same name cannot take them over.
+        """
+        if app_name.startswith("@"):
+            name, _, rest = subpath.partition("/")
+            return self.web_endpoints.get(endpoint_key(app_name[1:], function_name, name)), rest
+        endpoint = self.web_endpoints.get(endpoint_key(DEFAULT_ORG, app_name, function_name))
+        if not endpoint:
+            same_name = [ep for ep in self.web_endpoints.values()
+                         if ep.app_name == app_name and ep.function_name == function_name]
+            endpoint = min(same_name, key=lambda ep: (ep.registered_at, ep.org_id), default=None)
+        return endpoint, subpath
 
     def start_direct_task(self, task: TaskRecord, worker: WorkerInfo) -> dict:
         """Persist an attempt before dispatching a synchronous or scheduled invocation."""

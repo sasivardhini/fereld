@@ -310,6 +310,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
         run = uuid.uuid4().hex[:8]
         org = Database.create_organization(f"compose-db-{run}")["org_id"]
         compose = "services:\n" + "".join(f"  {t}db:\n    image: {c[0]}\n" for t, c in cached.items())
+        from control_plane.hosting import HostingPlatform
         from fereld.compose_import import convert_compose, render_manifest
 
         conv = convert_compose(compose, name=f"compose-db-{run}")
@@ -324,6 +325,10 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
                 uri = urlsplit(decrypt_secret_payload(row["connection_uri_enc"])["uri"])
                 argv = cached[row["template_type"]][1](uri, uri.path.lstrip("/"))
                 name = f"fereld-svc-{row['service_id']}"
+                self.assertEqual(_docker("restart", name, timeout=60).returncode, 0)
+                self.assertTrue(HostingPlatform._managed_service_ready(name, row["template_type"], None), row["template_type"])
+                visible = _docker("top", name).stdout + _docker("inspect", "--format", "{{.Path}} {{.Args}}", name).stdout
+                self.assertNotIn(uri.password, visible, row["template_type"])
                 # No retry loop: provisioning only reports RUNNING once a real login succeeded.
                 proc = _docker("exec", name, *argv, timeout=30)
                 out = proc.returncode == 0 and proc.stdout.strip().splitlines()[-1]
@@ -332,8 +337,6 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             for row in _rows("SELECT service_id FROM managed_services WHERE org_id = ?", (org,)):
                 _docker("rm", "-f", f"fereld-svc-{row['service_id']}")
                 _docker("volume", "rm", "-f", f"fereld-svc-{row['service_id']}-data")
-            from control_plane.hosting import HostingPlatform
-
             self.assertTrue(HostingPlatform.remove_network_if_empty(M.stack_network_name(org, f"compose-db-{run}")))
 
     def test_image_that_cannot_be_pulled_fails_the_deploy_clearly(self):

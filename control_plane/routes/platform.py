@@ -53,8 +53,10 @@ async def list_gpus(worker_id: Optional[str] = None, auth: dict = Depends(requir
         require_platform_operator(auth)
     devices = GPUInventoryManager.list_devices(worker_id=worker_id)
     if auth.get("is_root_admin") is not True:
+        # Workers are shared, so an organization sees which GPU types it can ask for, not the inventory.
         fields = ("name", "vram_total_mb", "mig_profile")
-        devices = [{field: device[field] for field in fields} for device in devices]
+        types = {tuple(device[field] for field in fields) for device in devices}
+        devices = [dict(zip(fields, gpu)) for gpu in sorted(types, key=str)]
     return {"devices": devices}
 
 

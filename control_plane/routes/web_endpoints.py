@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebS
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List, Union
-from ..state import state, TaskRecord, WebEndpointRecord
+from ..state import DEFAULT_ORG, state, TaskRecord, WebEndpointRecord
 from ..database import Database, stamp_sync_request
 from ..durable_scheduler import DurableScheduler
 from ..gpu_manager import GPUInventoryManager
@@ -55,6 +55,12 @@ def _resolve_secret_env(secrets: List[Dict[str, Any]], org_id: str) -> Dict[str,
             env.update(s["env_vars"])
     return env
 
+def _root_path(app_name: str, endpoint: WebEndpointRecord) -> str:
+    """The part of the requested path that comes before the app's own paths."""
+    org = f"{app_name}/" if app_name.startswith("@") else ""
+    return f"/web/{org}{endpoint.app_name}/{endpoint.function_name}"
+
+
 async def _fail_unfinished_web_task(task_id: str, worker_id: str, error: str) -> bool:
     """Marks a still-running web task FAILED, frees its worker slot and GPUs, and cancels it on
     the worker. Returns False when the task already finished (its result wins)."""
@@ -69,11 +75,9 @@ async def _fail_unfinished_web_task(task_id: str, worker_id: str, error: str) ->
 
 @router.post("/v1/web/register")
 async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = Depends(verify_api_key)):
-    key = f"{req.app_name}/{req.function_name}"
-    existing = state.web_endpoints.get(key)
-    if existing:
-        enforce_org_ownership(existing.org_id, auth, "Web endpoint")
-    org_id = auth.get("org_id", "default-org")
+    if req.app_name.startswith("@"):
+        raise HTTPException(status_code=400, detail="App names cannot start with '@'")
+    org_id = auth.get("org_id") or DEFAULT_ORG
     authorize_volume_mounts(req.volumes, org_id, claim=True)
     record = WebEndpointRecord(
         org_id=org_id,
@@ -93,12 +97,16 @@ async def register_web_endpoint(req: WebEndpointRegisterRequest, auth: dict = De
         invocation_meta={"mode": "asgi" if req.is_asgi else "web", "method": req.method.upper()},
         payload_b64=req.payload_b64
     )
-    state.web_endpoints[key] = record
+    existing = state.web_endpoints.get(record.key)
+    if existing:
+        # Deploying again keeps the endpoint's place among others with the same name.
+        record.registered_at = existing.registered_at
+    state.web_endpoints[record.key] = record
     Database.save_endpoint(record.dict())
     return {
         "status": "REGISTERED",
         "org_id": org_id,
-        "endpoint_url": f"/web/{req.app_name}/{req.function_name}",
+        "endpoint_url": record.path,
         "is_asgi": req.is_asgi,
         "stream": req.stream
     }
@@ -114,14 +122,14 @@ async def list_web_endpoints(auth: dict = Depends(require_role("read_only"))):
     }
 
 async def handle_web_endpoint_call(app_name: str, function_name: str, request: Request, subpath: str = ""):
-    key = f"{app_name}/{function_name}"
-    if key not in state.web_endpoints:
+    endpoint, app_subpath = state.find_web_endpoint(app_name, function_name, subpath)
+    if not endpoint:
+        name = f"{function_name}/{subpath.partition('/')[0]}" if app_name.startswith("@") else f"{app_name}/{function_name}"
         raise HTTPException(
             status_code=404,
-            detail=f"Web endpoint {key} not found. Deploy it using @app.web_endpoint() or @app.asgi_app() first!"
+            detail=f"Web endpoint {name} not found. Deploy it using @app.web_endpoint() or @app.asgi_app() first!"
         )
-
-    endpoint = state.web_endpoints[key]
+    root_path = _root_path(app_name, endpoint)
     if endpoint.auth:
         auth = require_api_access(request.headers.get("Authorization"), "member")
         enforce_org_ownership(endpoint.org_id, auth, "Web endpoint")
@@ -129,13 +137,13 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     authorize_volume_mounts(endpoint.volumes, endpoint.org_id)
 
     endpoint.total_invocations += 1
-    Database.increment_endpoint_invocations(app_name, function_name)
+    Database.increment_endpoint_invocations(endpoint.key)
 
     # 1. Build structured JSON invocation (template payload stays opaque on control plane)
     if endpoint.is_asgi:
         raw_body = await request.body()
         headers_list = [[k.lower(), v] for k, v in request.headers.items()]
-        path_val = "/" + subpath.lstrip("/")
+        path_val = "/" + app_subpath.lstrip("/")
         invocation = {
             "mode": "asgi_http",
             "function_name": endpoint.function_name,
@@ -145,12 +153,12 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
                 "query_string_b64": base64.b64encode(request.url.query.encode("utf-8")).decode("ascii"),
                 "headers": headers_list,
                 "body_b64": base64.b64encode(raw_body).decode("ascii"),
-                "root_path": f"/web/{app_name}/{function_name}",
+                "root_path": root_path,
             },
         }
     else:
         if endpoint.method != "*" and request.method != endpoint.method:
-            raise HTTPException(status_code=405, detail=f"Method {request.method} not allowed for endpoint {key}")
+            raise HTTPException(status_code=405, detail=f"Method {request.method} not allowed for endpoint {endpoint.app_name}/{endpoint.function_name}")
 
         kwargs = {}
         if request.method in ["POST", "PUT", "PATCH"]:
@@ -315,12 +323,11 @@ async def handle_asgi_websocket(
     function_name: str,
     subpath: str = ""
 ):
-    key = f"{app_name}/{function_name}"
-    if key not in state.web_endpoints:
-        await websocket.close(code=4004, reason=f"Endpoint {key} not found")
+    endpoint, subpath = state.find_web_endpoint(app_name, function_name, subpath)
+    if not endpoint:
+        await websocket.close(code=4004, reason="Endpoint not found")
         return
-
-    endpoint = state.web_endpoints[key]
+    root_path = _root_path(app_name, endpoint)
     if not endpoint.is_asgi:
         await websocket.close(code=4000, reason="Endpoint is not an ASGI app")
         return
@@ -353,7 +360,7 @@ async def handle_asgi_websocket(
         return
 
     endpoint.total_invocations += 1
-    Database.increment_endpoint_invocations(app_name, function_name)
+    Database.increment_endpoint_invocations(endpoint.key)
 
     path_val = "/" + subpath.lstrip("/") if subpath else "/"
     headers_list = [[k.lower(), v] for k, v in websocket.headers.items()]
@@ -366,7 +373,7 @@ async def handle_asgi_websocket(
             "headers": headers_list,
             "client": [websocket.client.host, websocket.client.port] if websocket.client else ["127.0.0.1", 12345],
             "server": [websocket.url.hostname or "127.0.0.1", websocket.url.port or 8080],
-            "root_path": f"/web/{app_name}/{function_name}",
+            "root_path": root_path,
         },
     }
 

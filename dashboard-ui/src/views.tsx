@@ -116,7 +116,9 @@ const workerColumns: Column<Worker>[] = [
 ];
 
 function WorkerTable({ workers }: { workers: Worker[] }) {
-  return <Table rows={workers} columns={workerColumns} id={w => w.worker_id}
+  // The server names hosts only to the platform operator.
+  const columns = workerColumns.filter(c => c.title !== "Host" || workers.some(w => w.hostname));
+  return <Table rows={workers} columns={columns} id={w => w.worker_id}
     empty={<>No workers are connected, so tasks will wait. Run <code>fereld worker invite</code> to add a machine.</>} />;
 }
 

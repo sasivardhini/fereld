@@ -306,7 +306,8 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
                 app, "POST", "/v1/web/register", headers=h_b,
                 body=json.dumps({"app_name": "app-a", "function_name": "w", "image": "python:3.10-slim", "payload_b64": "x"}).encode("utf-8"),
             )
-            self.assertEqual(st, 403)
+            self.assertEqual(st, 200)
+            self.assertEqual({ep.org_id for ep in state.web_endpoints.values() if ep.app_name == "app-a"}, {org_a, org_b})
 
             st, _ = await _asgi_request(
                 app, "POST", "/v1/cron/register", headers=h_a,
@@ -373,14 +374,14 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
                 status_b = json.loads(raw.decode("utf-8"))
                 self.assertEqual(status_b["total_secrets"], 0)
                 self.assertEqual(status_b["total_tasks"], 0)
-                self.assertEqual(status_b["total_apps"], 0)
+                self.assertEqual(status_b["total_apps"], 1)
                 self.assertEqual(status_b["total_artifacts"], 0)
                 self.assertEqual(status_b["total_workflows"], 0)
                 self.assertEqual(status_b["total_llms"], 0)
                 self.assertEqual(status_b["total_sandboxes"], 0)
                 self.assertEqual(status_b["total_loras"], 0)
                 self.assertEqual(status_b["total_volumes"], 0)
-                self.assertEqual(status_b["apps"], [])
+                self.assertEqual([app["endpoints"] for app in status_b["apps"]], [[f"POST /web/@{org_b}/app-a/w"]])
             finally:
                 shutil.rmtree(f"/tmp/fereld_volumes/{vol_name}", ignore_errors=True)
 

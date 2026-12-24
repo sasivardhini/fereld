@@ -45,11 +45,16 @@ class ManagedServices:
         "pgvector": ('PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "select 1"', "1"),
         "mysql": ('MYSQL_PWD="$MYSQL_PASSWORD" mysql -h127.0.0.1 -u"$MYSQL_USER" -N -e "select 1" "$MYSQL_DATABASE"', "1"),
         "mariadb": ('MYSQL_PWD="$MARIADB_PASSWORD" mariadb -h127.0.0.1 -u"$MARIADB_USER" -N -e "select 1" "$MARIADB_DATABASE"', "1"),
-        "mongodb": ('mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" '
-                    '--authenticationDatabase admin --eval "db.runCommand({ping:1}).ok"', "1"),
+        "mongodb": ("mongosh --quiet --eval 'db.getSiblingDB(\"admin\")"
+                    ".auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD).ok'", "1"),
         "redis": ("redis-cli -h 127.0.0.1 ping", "PONG"),
         "valkey": ("valkey-cli -h 127.0.0.1 ping", "PONG"),
     }
+
+    @staticmethod
+    def _password_from_env(server: str) -> List[str]:
+        """Starts Redis or Valkey with the password read as config on stdin, because arguments are visible in `ps`."""
+        return ["sh", "-c", f'exec docker-entrypoint.sh {server} - <<EOF\nrequirepass $REDISCLI_AUTH\nEOF\n']
 
     @classmethod
     def _managed_service_ready(cls, container: str, svc_type: str, host_port: Optional[int], timeout: Optional[float] = None) -> bool:
@@ -183,10 +188,10 @@ class ManagedServices:
             svc_env = {"MINIO_ROOT_USER": "fereld", "MINIO_ROOT_PASSWORD": pwd}
             svc_cmd = ["server", "/data"]
         elif svc_type == "redis":
-            svc_cmd = ["redis-server", "--requirepass", pwd]
-            svc_env = {"REDISCLI_AUTH": pwd}  # lets the in-container readiness probe authenticate
+            svc_cmd = cls._password_from_env("redis-server")
+            svc_env = {"REDISCLI_AUTH": pwd}  # also lets the in-container readiness probe authenticate
         elif svc_type == "valkey":
-            svc_cmd = ["valkey-server", "--requirepass", pwd]
+            svc_cmd = cls._password_from_env("valkey-server")
             svc_env = {"REDISCLI_AUTH": pwd, "VALKEYCLI_AUTH": pwd}
 
         if launch_runner is not None:

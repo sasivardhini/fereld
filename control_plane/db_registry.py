@@ -117,13 +117,13 @@ class RegistryStore:
         return eps
 
     @staticmethod
-    def increment_endpoint_invocations(app_name: str, function_name: str):
+    def increment_endpoint_invocations(endpoint_key: str):
         conn = get_db()
         cursor = conn.cursor()
         cursor.execute("""
         UPDATE web_endpoints SET total_invocations = total_invocations + 1
         WHERE endpoint_key = ?
-        """, (f"{app_name}/{function_name}",))
+        """, (endpoint_key,))
         conn.commit()
         conn.close()
 

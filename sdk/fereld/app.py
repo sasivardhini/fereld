@@ -474,9 +474,9 @@ class App:
                 },
                 method="POST"
             )
-            with urllib.request.urlopen(req, timeout=5):
-                url_path = f"/web/{self.name}/{remote_fn.name}"
-                full_url = f"{config.control_plane_url}{url_path}"
+            with urllib.request.urlopen(req, timeout=5) as response:
+                body["endpoint_url"] = json.load(response)["endpoint_url"]
+                full_url = f"{config.control_plane_url}{body['endpoint_url']}"
                 tag = "ASGI Web App Live" if is_asgi else f"Web Endpoint Live: {method.upper()}"
                 print(f"\033[32m[{tag}]\033[0m \033[1m{full_url}\033[0m")
         except Exception as exc:

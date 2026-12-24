@@ -6,8 +6,11 @@ Security:
 
 - Hosted app domains and health check paths are validated before they reach the gateway config. Before this, anyone able to create an app could add directives to the config shared by all apps, or take over a domain used by another organization.
 - The worker no longer follows links that a task leaves in its workspace. Before this, a link left in place of a result file could make the worker read a file on its own host.
-- Values for hosted apps and most managed services are no longer visible in the process list while a container starts. Redis and Valkey passwords still are.
+- Values for hosted apps and most managed services are no longer visible in the process list while a container starts, and Redis, Valkey and MongoDB passwords are not visible while it runs.
+- Organizations can use the same app and function names for web endpoints without affecting each other, and a custom domain only reaches endpoints of the organization that added it.
+- Only the platform operator sees the hostnames of shared workers, their GPU identifiers and the addresses of control plane nodes. `/v1/gpus` shows organizations the GPU types they can request, without counts.
 - Enterprise sign-in tokens are rejected when no signing secret, issuer and audience are configured. OpenBao requests no longer follow redirects.
+- The lowest accepted pydantic version is 2.4.0, because earlier ones have a known vulnerability (CVE-2024-3772).
 - Set `FERELD_METRICS_TOKEN` to require a bearer token on `/metrics`.
 - The Kubernetes worker no longer runs privileged or in the host PID namespace. It still mounts the Docker socket, which gives it root on the node.
 
@@ -17,6 +20,8 @@ Behavior to check before upgrading:
 - A CPU or memory limit that cannot be applied fails the task. It used to run without a limit. Fractions such as `1.5g` are honored instead of rounded down.
 - `DistributedQueue.get()` raises when the server cannot be reached or rejects the credentials. It used to return `None`, as if the queue were empty.
 - Failed registrations of endpoints, schedules and models print a warning.
+- Web endpoints outside the default organization get a URL that names the organization: `/web/@<org-id>/<app>/<function>`. Existing `/web/<app>/<function>` links keep working unless the default organization registers the same names. App names cannot start with `@`.
+- Existing Redis and Valkey services keep their old start command until they are created again.
 
 Fixed:
 

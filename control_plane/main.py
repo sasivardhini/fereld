@@ -74,7 +74,7 @@ class CustomDomainMiddleware:
                 if dom:
                     req_path = scope.get("path", "/")
                     if not req_path.startswith("/.well-known/"):
-                        base_target = f"/web/{dom['app_name']}/{dom['endpoint_name']}"
+                        base_target = f"/web/@{dom['org_id'] or 'default-org'}/{dom['app_name']}/{dom['endpoint_name']}"
                         if req_path in ("/", ""):
                             new_path = base_target
                         else:

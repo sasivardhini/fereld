@@ -308,7 +308,7 @@ def deploy_script(script_path: str):
         if app.registered_endpoints:
             print(f"  \033[36mWeb Endpoints ({len(app.registered_endpoints)}):\033[0m")
             for ep_name, ep_body in app.registered_endpoints.items():
-                url = f"{config.control_plane_url}/web/{app.name}/{ep_name}"
+                url = config.control_plane_url + ep_body.get("endpoint_url", f"/web/{app.name}/{ep_name}")
                 method = ep_body.get("method", "POST")
                 auth_tag = " [Protected: Bearer Auth]" if ep_body.get("auth") else " [Public]"
                 print(f"    • {method} \033[4m{url}\033[0m{auth_tag} (Scale-to-zero live)")
@@ -1314,7 +1314,8 @@ def main():
             gpu_str = f" | GPUs: {gpus}" if gpus else " | Mode: CPU"
             region_str = f" | Region: \033[32m{w.get('region', 'local')}\033[0m"
             lat_str = ""
-            print(f"    - Worker: \033[33m{w['worker_id']}\033[0m ({w['hostname']}) [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{region_str}{lat_str}{gpu_str}")
+            host_str = f" ({w['hostname']})" if w.get("hostname") else ""
+            print(f"    - Worker: \033[33m{w['worker_id']}\033[0m {host_str} [active: {w.get('active_tasks', 0)}/{w.get('max_containers', 4)}]{region_str}{lat_str}{gpu_str}")
         recent_tasks = res.get("tasks", [])[-5:]
         if recent_tasks:
             print("  • Recent Tasks:")

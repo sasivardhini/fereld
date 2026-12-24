@@ -549,6 +549,10 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
             secret_payload = decrypt_secret_payload(row["connection_uri_enc"])
             password = secret_payload["password"]
             self.assertTrue(password)
+            for command in (["top"], ["inspect", "--format", "{{.Path}} {{.Args}}"]):
+                args = subprocess.run(["docker", *command, f"fereld-svc-{sid}"], capture_output=True, text=True, check=True, timeout=10).stdout
+                self.assertIn("redis-server", args)
+                self.assertNotIn(password, args)
 
             port_out = subprocess.run(
                 ["docker", "port", f"fereld-svc-{sid}", "6379/tcp"],
