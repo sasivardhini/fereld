@@ -1,5 +1,5 @@
 """
-Phase 4 Security & Isolation Services for Fereld:
+Security helpers:
 - Authenticated encryption at rest for secrets (`enc_v1:...`)
 - Tamper-resistant hash-chained audit logs (`audit_logs`)
 - Short-lived worker enrollment credentials & per-worker identity/revocation

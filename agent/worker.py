@@ -1,12 +1,15 @@
 import argparse
 import asyncio
 import base64
+import contextlib
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -39,6 +42,76 @@ def _task_warm_key(task: dict) -> Optional[str]:
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+_MEMORY_LIMIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:(b)|([kmg])(?:i?b?))?", re.IGNORECASE)
+_MEMORY_UNIT_BYTES = {"k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
+
+
+def _parse_cpu_limit(value) -> int:
+    """CPU count to Docker nano-CPUs. A limit that cannot be applied fails the task instead of being dropped."""
+    try:
+        nano_cpus = int(float(value) * 1_000_000_000)
+    except (TypeError, ValueError, OverflowError):
+        nano_cpus = 0
+    if nano_cpus <= 0:
+        raise ValueError(f"Invalid CPU limit: {value!r}")
+    return nano_cpus
+
+
+def _parse_memory_limit(value) -> str:
+    """Memory size to a Docker limit. A bare number is megabytes; "1.5g" becomes "1536m"."""
+    match = _MEMORY_LIMIT_RE.fullmatch(str(value).strip())
+    if not match or float(match.group(1)) <= 0:
+        raise ValueError(f"Invalid memory limit: {value!r}")
+    amount, is_bytes, unit = float(match.group(1)), match.group(2), (match.group(3) or "m").lower()
+    if is_bytes:
+        return f"{int(amount)}b"
+    if amount.is_integer():
+        return f"{int(amount)}{unit}"
+    size = int(amount * _MEMORY_UNIT_BYTES[unit])
+    return f"{size // _MEMORY_UNIT_BYTES['m']}m" if size % _MEMORY_UNIT_BYTES["m"] == 0 else f"{size}b"
+
+
+def _discard_container(container, timeout: int = 1) -> bool:
+    """Stops and removes a container. A failed stop must not skip the removal, or the container leaks."""
+    try:
+        container.stop(timeout=timeout)
+    except docker.errors.NotFound:
+        return True
+    except Exception as exc:
+        print(f"[Worker] Could not stop container, forcing removal: {exc}")
+    try:
+        container.remove(force=True)
+    except docker.errors.NotFound:
+        return True
+    except Exception as exc:
+        print(f"[Worker] Could not remove container: {exc}")
+        return False
+    return True
+
+
+def _read_task_file(path: str) -> Optional[bytes]:
+    """Reads a file the task wrote. The task controls the directory, so a link in it could point anywhere on this host."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"Task left an unreadable {os.path.basename(path)}: {exc.strerror}") from exc
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError(f"Task left a {os.path.basename(path)} that is not a regular file")
+        return handle.read()
+
+
+def _write_task_file(path: str, content: bytes) -> None:
+    """Replaces a workspace file without following a link that an earlier task in a warm container may have left."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(content)
+
+
 def _mount_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
     name = PurePosixPath(member.name)
     if name.is_absolute() or ".." in name.parts or not (member.isfile() or member.isdir()):
@@ -46,360 +119,9 @@ def _mount_member(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
     return tarfile.data_filter(member, destination)
 
 
-RUNNER_SCRIPT = """# Fereld Container Runner
-import sys
-import os
-import json
-import inspect
-import base64
-import asyncio
-import threading
-sys.path.insert(0, "/workspace")
+# Copied into each task container and run there, so it must stay free of worker imports.
+RUNNER_SCRIPT = Path(__file__).with_name("container_runner.py").read_text(encoding="utf-8")
 
-import cloudpickle
-import traceback
-
-
-def _to_json_safe(obj):
-    if obj is None or isinstance(obj, (bool, int, float, str)):
-        return obj
-    if isinstance(obj, bytes):
-        return obj.decode("utf-8", errors="replace")
-    if isinstance(obj, (list, tuple, set)):
-        return [_to_json_safe(x) for x in obj]
-    if isinstance(obj, dict):
-        return {str(k): _to_json_safe(v) for k, v in obj.items()}
-    return repr(obj)
-
-
-def _write_result(result_obj, json_value):
-    with open("/workspace/result.pkl", "wb") as f:
-        cloudpickle.dump(result_obj, f)
-    with open("/workspace/result.json", "w") as jf:
-        json.dump({"ok": True, "value": json_value}, jf)
-
-
-def _resolve_asgi_app(asgi_app):
-    app_callable = asgi_app
-    if inspect.isfunction(asgi_app) or inspect.ismethod(asgi_app):
-        try:
-            sig = inspect.signature(asgi_app)
-        except (TypeError, ValueError):
-            sig = None
-        if sig is not None and len(sig.parameters) == 0:
-            # A setup/factory failure must fail the task with its own traceback.
-            app_callable = asgi_app()
-    return app_callable
-
-
-async def run_asgi_request(asgi_app, req_info):
-    raw_query = (
-        base64.b64decode(req_info["query_string_b64"])
-        if "query_string_b64" in req_info
-        else req_info.get("query_string", b"")
-    )
-    if isinstance(raw_query, str):
-        raw_query = raw_query.encode("utf-8")
-
-    raw_body = (
-        base64.b64decode(req_info["body_b64"])
-        if "body_b64" in req_info
-        else req_info.get("body", b"")
-    )
-    if isinstance(raw_body, str):
-        raw_body = raw_body.encode("utf-8")
-
-    raw_headers = []
-    for k, v in req_info.get("headers", []):
-        kb = k if isinstance(k, bytes) else str(k).lower().encode("latin1")
-        vb = v if isinstance(v, bytes) else str(v).encode("latin1")
-        raw_headers.append((kb, vb))
-
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1",
-        "method": req_info.get("method", "GET"),
-        "scheme": "http",
-        "path": req_info.get("path", "/"),
-        "raw_path": req_info.get("path", "/").encode("latin1"),
-        "query_string": raw_query,
-        "headers": raw_headers,
-        "client": ("127.0.0.1", 12345),
-        "server": ("127.0.0.1", 80),
-        "root_path": req_info.get("root_path", ""),
-    }
-
-    body_sent = False
-
-    async def receive():
-        nonlocal body_sent
-        if not body_sent:
-            body_sent = True
-            return {"type": "http.request", "body": raw_body, "more_body": False}
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    response_status = 200
-    response_headers = []
-    response_body = bytearray()
-
-    async def send(message):
-        nonlocal response_status, response_headers, response_body
-        mtype = message["type"]
-        if mtype == "http.response.start":
-            response_status = message["status"]
-            response_headers = [
-                (k.decode("latin1") if isinstance(k, bytes) else str(k),
-                 v.decode("latin1") if isinstance(v, bytes) else str(v))
-                for k, v in message.get("headers", [])
-            ]
-        elif mtype == "http.response.body":
-            response_body.extend(message.get("body", b""))
-
-    app_callable = _resolve_asgi_app(asgi_app)
-    if inspect.iscoroutine(app_callable):
-        app_callable = await app_callable
-
-    res = app_callable(scope, receive, send)
-    if inspect.iscoroutine(res):
-        await res
-
-    return {
-        "status_code": response_status,
-        "headers": response_headers,
-        "body": bytes(response_body)
-    }
-
-
-async def run_asgi_websocket(asgi_app, ws_scope):
-    loop = asyncio.get_running_loop()
-    incoming_q = asyncio.Queue()
-
-    def _stdin_reader():
-        try:
-            while True:
-                line = sys.stdin.readline()
-                if not line:
-                    loop.call_soon_threadsafe(
-                        incoming_q.put_nowait, {"type": "websocket.disconnect", "code": 1000}
-                    )
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    frame = json.loads(line)
-                    if "bytes_b64" in frame:
-                        frame["bytes"] = base64.b64decode(frame.pop("bytes_b64"))
-                    loop.call_soon_threadsafe(incoming_q.put_nowait, frame)
-                except Exception:
-                    pass
-        except Exception:
-            loop.call_soon_threadsafe(
-                incoming_q.put_nowait, {"type": "websocket.disconnect", "code": 1006}
-            )
-
-    t = threading.Thread(target=_stdin_reader, daemon=True)
-    t.start()
-
-    raw_query = base64.b64decode(ws_scope.get("query_string_b64", ""))
-    raw_headers = [
-        (str(k).lower().encode("latin1"), str(v).encode("latin1"))
-        for k, v in ws_scope.get("headers", [])
-    ]
-    path_val = ws_scope.get("path", "/")
-    client_val = tuple(ws_scope.get("client", ["127.0.0.1", 12345]))
-    server_val = tuple(ws_scope.get("server", ["127.0.0.1", 8080]))
-    scope = {
-        "type": "websocket",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1",
-        "scheme": "ws",
-        "path": path_val,
-        "raw_path": path_val.encode("latin1"),
-        "query_string": raw_query,
-        "headers": raw_headers,
-        "client": client_val,
-        "server": server_val,
-        "root_path": ws_scope.get("root_path", ""),
-        "subprotocols": [],
-    }
-
-    has_connected = False
-
-    async def receive():
-        nonlocal has_connected
-        if not has_connected:
-            has_connected = True
-            return {"type": "websocket.connect"}
-        return await incoming_q.get()
-
-    async def send(message):
-        mtype = message.get("type")
-        out = {"type": mtype}
-        if mtype == "websocket.accept":
-            if message.get("subprotocol"):
-                out["subprotocol"] = message["subprotocol"]
-        elif mtype == "websocket.send":
-            if "text" in message and message["text"] is not None:
-                out["text"] = message["text"]
-            elif "bytes" in message and message["bytes"] is not None:
-                out["bytes_b64"] = base64.b64encode(message["bytes"]).decode("ascii")
-        elif mtype == "websocket.close":
-            out["code"] = message.get("code", 1000)
-        print("__OM_ASGI_WS__" + json.dumps(out) + "__OM_END__", flush=True)
-
-    app_callable = _resolve_asgi_app(asgi_app)
-    if inspect.iscoroutine(app_callable):
-        app_callable = await app_callable
-
-    res = app_callable(scope, receive, send)
-    if inspect.iscoroutine(res):
-        await res
-
-
-def main():
-    try:
-        with open("/workspace/payload.pkl", "rb") as f:
-            data = cloudpickle.load(f)
-
-        func = data["func"]
-        args = data.get("args", ())
-        kwargs = data.get("kwargs", {})
-        is_asgi = data.get("is_asgi", False) or getattr(func, "__fereld_asgi__", False)
-
-        inv = None
-        if os.path.exists("/workspace/invocation.json"):
-            with open("/workspace/invocation.json", "r") as invf:
-                inv = json.load(invf)
-
-        if inv:
-            mode = inv.get("mode", "")
-            if mode == "asgi_ws":
-                asyncio.run(run_asgi_websocket(func, inv.get("ws_scope") or {}))
-                _write_result({"ws_closed": True}, {"ws_closed": True})
-                sys.exit(0)
-            elif mode == "asgi_http":
-                result = asyncio.run(run_asgi_request(func, inv.get("asgi_request") or {}))
-                json_asgi = {
-                    "status_code": result["status_code"],
-                    "headers": result["headers"],
-                    "body_b64": base64.b64encode(result["body"]).decode("ascii"),
-                }
-                _write_result(result, json_asgi)
-                sys.exit(0)
-            elif mode == "llm":
-                candidate_kwargs = inv.get("candidate_kwargs") or {}
-                sig = inspect.signature(func)
-                has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                if has_varkw:
-                    kwargs = {k: v for k, v in candidate_kwargs.items() if v is not None}
-                else:
-                    kwargs = {k: v for k, v in candidate_kwargs.items() if k in sig.parameters}
-                args = ()
-            elif mode == "web":
-                web_kwargs = inv.get("kwargs") or {}
-                sig = inspect.signature(func)
-                param_names = list(sig.parameters.keys())
-                if (
-                    len(param_names) == 1
-                    and param_names[0] not in web_kwargs
-                    and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                ):
-                    args = (web_kwargs,)
-                    kwargs = {}
-                else:
-                    args = ()
-                    kwargs = web_kwargs
-
-        if is_asgi and "asgi_request" in data:
-            req_info = data["asgi_request"]
-            result = asyncio.run(run_asgi_request(func, req_info))
-            json_asgi = {
-                "status_code": result["status_code"],
-                "headers": result["headers"],
-                "body_b64": base64.b64encode(result["body"]).decode("ascii"),
-            }
-            _write_result(result, json_asgi)
-            sys.exit(0)
-
-        # Execute target function
-        result = func(*args, **kwargs)
-
-        # Check if function is a generator (LLM Token Streaming / yield)
-        is_gen = inspect.isgenerator(result) or (
-            hasattr(result, "__iter__") and hasattr(result, "__next__") and not isinstance(result, (list, tuple, dict, set, str, bytes))
-        )
-
-        if is_gen:
-            for item in result:
-                item_bytes = cloudpickle.dumps(item)
-                b64 = base64.b64encode(item_bytes).decode("utf-8")
-                json_b64 = base64.b64encode(json.dumps(_to_json_safe(item)).encode("utf-8")).decode("ascii")
-                print(f"__OM_YIELD__{b64}__OM_YIELD_JSON__{json_b64}__OM_END__", flush=True)
-
-            _write_result("__OM_GEN_COMPLETE__", "__OM_GEN_COMPLETE__")
-        else:
-            _write_result(result, _to_json_safe(result))
-
-        sys.exit(0)
-    except Exception as e:
-        import json as _json
-        print("\\n[Container Exception Caught]:", file=sys.stderr)
-        tb_str = traceback.format_exc()
-        traceback.print_exc(file=sys.stderr)
-        try:
-            tb_obj = sys.exc_info()[2]
-            frames = []
-            last_picklable_locals = {}
-            cur = tb_obj
-            while cur is not None:
-                f = cur.tb_frame
-                loc_reprs = {}
-                cur_picklable = {}
-                for lk, lv in list(f.f_locals.items())[:30]:
-                    if lk.startswith("__") and lk.endswith("__"):
-                        continue
-                    try:
-                        loc_reprs[str(lk)] = repr(lv)[:300]
-                    except Exception:
-                        loc_reprs[str(lk)] = "<unrepresentable>"
-                    try:
-                        cloudpickle.dumps(lv)
-                        cur_picklable[str(lk)] = lv
-                    except Exception:
-                        pass
-                frames.append({
-                    "filename": f.f_code.co_filename,
-                    "function": f.f_code.co_name,
-                    "lineno": cur.tb_lineno,
-                    "locals": loc_reprs,
-                })
-                last_picklable_locals = cur_picklable
-                cur = cur.tb_next
-
-            with open("/workspace/debug_context.json", "w") as df:
-                _json.dump({
-                    "exception_type": type(e).__name__,
-                    "exception_message": str(e),
-                    "traceback": tb_str,
-                    "frames": frames,
-                }, df)
-
-            hold_sec = float(os.environ.get("FERELD_DEBUG_HOLD_SECONDS", "0") or 0)
-            if hold_sec > 0:
-                try:
-                    with open("/workspace/debug_locals.pkl", "wb") as lf:
-                        cloudpickle.dump({"locals": last_picklable_locals, "frames": frames}, lf)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        sys.exit(1)
-
-if __name__ == "__main__":
-    main()
-"""
 
 def detect_hardware():
     """Detects available system specs (CPUs, RAM, GPUs)."""
@@ -708,11 +430,7 @@ class FereldWorker:
                                         pass
                                 c_item = self.active_tasks.pop(tid, None)
                                 if c_item:
-                                    try:
-                                        c_item.stop(timeout=1)
-                                        c_item.remove(force=True)
-                                    except Exception:
-                                        pass
+                                    _discard_container(c_item)
                             elif msg_type == "ASGI_WS_FRAME":
                                 tid = msg.get("task_id")
                                 frame = msg.get("frame") or {}
@@ -776,11 +494,7 @@ class FereldWorker:
                                 session_id = msg.get("session_id")
                                 item = self.active_shells.pop(session_id, None)
                                 if item:
-                                    try:
-                                        item["container"].stop(timeout=1)
-                                        item["container"].remove(force=True)
-                                    except Exception:
-                                        pass
+                                    _discard_container(item["container"])
                             elif msg_type == "CREATE_SANDBOX":
                                 asyncio.create_task(self._create_sandbox(ws, msg))
                             elif msg_type == "EXEC_SANDBOX":
@@ -875,12 +589,7 @@ class FereldWorker:
                 idle_seconds = now - item["last_used"]
                 if idle_seconds > item["keep_warm"] and not (lock and lock.locked()):
                     print(f"[Keep-Warm Expired] Container for \033[33m{pool_key}\033[0m idle {int(idle_seconds)}s > {item['keep_warm']}s. Releasing...")
-                    try:
-                        container = item["container"]
-                        container.stop(timeout=2)
-                        container.remove(force=True)
-                    except Exception as e:
-                        print(f"[Keep-Warm Cleanup Error]: {e}")
+                    _discard_container(item["container"], timeout=2)
                     shutil.rmtree(item["workdir"], ignore_errors=True)
                     del self.warm_pool[pool_key]
 
@@ -891,11 +600,7 @@ class FereldWorker:
                     self.active_sandboxes.pop(sb_id, None)
                     print(f"[Sandbox Expired] TTL reached for {sb_id[:8]}. Cleaning up container...")
                     if container is not None:
-                        try:
-                            container.stop(timeout=1)
-                            container.remove(force=True)
-                        except Exception as e:
-                            print(f"[Sandbox Cleanup Error]: {e}")
+                        _discard_container(container)
 
             for dbg_tid, dbg_entry in list(self.held_debug_sessions.items()):
                 if now >= dbg_entry.get("expires_at", 0):
@@ -913,27 +618,9 @@ class FereldWorker:
         if not allow_network:
             extra_run_kwargs["network_mode"] = "none"
         if cpu_val is not None:
-            try:
-                extra_run_kwargs["nano_cpus"] = int(float(cpu_val) * 1_000_000_000)
-            except Exception:
-                pass
-
+            extra_run_kwargs["nano_cpus"] = _parse_cpu_limit(cpu_val)
         if mem_val is not None:
-            try:
-                mem_str = str(mem_val).lower().strip()
-                import re
-                m = re.match(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]*)$", mem_str)
-                if m:
-                    val, unit = m.group(1), m.group(2)
-                    if not unit or unit in ("m", "mb", "mi", "mib"):
-                        mem_str = f"{int(float(val))}m"
-                    elif unit in ("g", "gb", "gi", "gib"):
-                        mem_str = f"{int(float(val))}g"
-                    elif unit in ("k", "kb", "ki", "kib"):
-                        mem_str = f"{int(float(val))}k"
-                extra_run_kwargs["mem_limit"] = mem_str
-            except Exception:
-                pass
+            extra_run_kwargs["mem_limit"] = _parse_memory_limit(mem_val)
         return extra_run_kwargs
 
     def _refresh_docker_if_needed(self, err: Exception):
@@ -1153,23 +840,19 @@ fn(*args, **kwargs)
             }))
 
         # Write runner and payload into workspace BEFORE container launch
-        with open(os.path.join(workdir, "runner.py"), "w") as f:
-            f.write(RUNNER_SCRIPT)
+        _write_task_file(os.path.join(workdir, "runner.py"), RUNNER_SCRIPT.encode())
 
-        payload_bytes = base64.b64decode(payload_b64)
-        with open(os.path.join(workdir, "payload.pkl"), "wb") as f:
-            f.write(payload_bytes)
+        _write_task_file(os.path.join(workdir, "payload.pkl"), base64.b64decode(payload_b64))
 
         invocation_file = os.path.join(workdir, "invocation.json")
         if invocation is not None:
-            with open(invocation_file, "w") as invf:
-                json.dump(invocation, invf)
-        elif os.path.exists(invocation_file):
+            _write_task_file(invocation_file, json.dumps(invocation).encode())
+        elif os.path.lexists(invocation_file):
             os.remove(invocation_file)
 
         for old_res in ("result.pkl", "result.json"):
             old_path = os.path.join(workdir, old_res)
-            if os.path.exists(old_path):
+            if os.path.lexists(old_path):
                 os.remove(old_path)
 
         if not is_warm_execution:
@@ -1483,7 +1166,7 @@ fn(*args, **kwargs)
             # Check completion result (with retry for host filesystem flush on macOS Docker VirtioFS)
             result_found = False
             for _ in range(25):
-                if os.path.exists(result_file) and os.path.getsize(result_file) > 0:
+                if os.path.lexists(result_file) and os.lstat(result_file).st_size > 0:
                     result_found = True
                     break
                 await asyncio.sleep(0.04)
@@ -1497,16 +1180,9 @@ fn(*args, **kwargs)
                     await loop.run_in_executor(None, sync_volume_up, sync_config, host_vol_dir)
                 if task_id in getattr(self, "_canceled_tasks", set()):
                     return
-                with open(result_file, "rb") as f:
-                    result_bytes = f.read()
-                result_b64 = base64.b64encode(result_bytes).decode("utf-8")
-                result_json_str = None
-                if os.path.exists(result_json_file) and os.path.getsize(result_json_file) > 0:
-                    try:
-                        with open(result_json_file, "r") as jf:
-                            result_json_str = jf.read()
-                    except Exception:
-                        result_json_str = None
+                result_b64 = base64.b64encode(_read_task_file(result_file) or b"").decode("utf-8")
+                result_json = _read_task_file(result_json_file)
+                result_json_str = result_json.decode("utf-8", errors="replace") if result_json else None
 
                 complete_msg = {
                     "type": "TASK_COMPLETE",
@@ -1530,10 +1206,10 @@ fn(*args, **kwargs)
                 dbg_ctx = None
                 err_msg = "Execution exited without writing result.pkl"
                 debug_file = os.path.join(workdir, "debug_context.json") if workdir else None
-                if debug_file and os.path.exists(debug_file):
+                debug_bytes = _read_task_file(debug_file) if debug_file else None
+                if debug_bytes:
                     try:
-                        with open(debug_file, "r") as df:
-                            dbg_ctx = json.load(df)
+                        dbg_ctx = json.loads(debug_bytes)
                         exc_t = dbg_ctx.get("exception_type")
                         exc_m = dbg_ctx.get("exception_message")
                         if exc_t:
@@ -1694,11 +1370,7 @@ fn(*args, **kwargs)
                     break
 
             # Shell closed
-            try:
-                container.stop(timeout=1)
-                container.remove(force=True)
-            except Exception:
-                pass
+            _discard_container(container)
             self.active_shells.pop(session_id, None)
 
         import threading
@@ -1726,8 +1398,8 @@ fn(*args, **kwargs)
             except Exception:
                 try:
                     self.docker_client.images.pull(image)
-                except Exception:
-                    pass
+                except Exception as pull_error:
+                    print(f"[Worker] Could not pull sandbox image {image}: {pull_error}")
             container = self.docker_client.containers.run(
                 image=image,
                 command=["tail", "-f", "/dev/null"],
@@ -1788,11 +1460,7 @@ fn(*args, **kwargs)
         if expires_at and time.time() >= expires_at:
             self.active_sandboxes.pop(sandbox_id, None)
             if container is not None:
-                try:
-                    container.stop(timeout=1)
-                    container.remove(force=True)
-                except Exception:
-                    pass
+                _discard_container(container)
             container = None
 
         if not container:
@@ -1835,12 +1503,8 @@ fn(*args, **kwargs)
         entry = self.active_sandboxes.pop(sandbox_id, None)
         container = entry.get("container") if isinstance(entry, dict) else entry
         if container:
-            try:
-                container.stop(timeout=1)
-                container.remove(force=True)
+            if _discard_container(container):
                 print(f"[Sandbox Terminated] {sandbox_id[:8]}")
-            except Exception:
-                pass
         await ws.send(json.dumps({
             "type": "SANDBOX_RESPONSE",
             "request_id": req_id,
@@ -1914,8 +1578,8 @@ def _resolve_worker_cluster_token(server_url: str, cli_token: Optional[str]) -> 
                 data = json.loads(dev_secrets.read_text())
                 if data.get("cluster_token"):
                     return str(data["cluster_token"]).strip()
-            except Exception:
-                pass
+            except (OSError, ValueError, AttributeError) as exc:
+                print(f"[Worker] Ignoring unreadable {dev_secrets}: {exc}")
     raise SystemExit(
         "Missing worker cluster token.\n"
         "Pass `--token <FERELD_CLUSTER_TOKEN>` or set `FERELD_CLUSTER_TOKEN` in your environment.\n"

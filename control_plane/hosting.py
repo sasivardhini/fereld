@@ -1,5 +1,5 @@
 """
-Phase 5 — Coolify-Class Application Hosting Control Plane.
+Application hosting.
 
 Provides:
 - Projects, Environments, and Encrypted Environment Variables
@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import shutil
@@ -29,6 +30,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .db_backend import db_transaction, get_db
 from .security import decrypt_secret_payload, encrypt_secret_payload
+
+log = logging.getLogger("fereld.hosting")
 
 SERVICE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "postgres": {"image": "postgres:17-alpine", "port": 5432, "scheme": "postgresql", "category": "database", "description": "Managed PostgreSQL 17 relational database"},
@@ -112,6 +115,21 @@ class HostingPlatform:
             conn.close()
 
     @staticmethod
+    def _domain_belongs_to_another_org(cur, domain: str, org_id: str) -> bool:
+        # Apps without a custom domain are served at <app>.<org>.fereld.local.
+        parts = domain.split(".")
+        if domain.endswith(".fereld.local") and len(parts) > 3 and parts[-3] != org_id.lower():
+            return True
+        for sql in (
+            "SELECT 1 FROM custom_domains WHERE LOWER(domain) = ? AND COALESCE(org_id, 'default-org') != ?",
+            "SELECT 1 FROM hosted_apps WHERE LOWER(custom_domain) = ? AND org_id != ?",
+        ):
+            cur.execute(sql, (domain, org_id))
+            if cur.fetchone():
+                return True
+        return False
+
+    @staticmethod
     def create_app(
         org_id: str,
         project_id: str,
@@ -124,9 +142,17 @@ class HostingPlatform:
         healthcheck_path: str = "/health",
         custom_domain: Optional[str] = None,
     ) -> Dict[str, Any]:
+        from .networking import validate_route
+
         aid = f"app_{uuid.uuid4().hex[:10]}"
         now = time.time()
+        org = org_id or "default-org"
+        validate_route(custom_domain or "unset", healthcheck_path or "/health")
+        if custom_domain:
+            custom_domain = custom_domain.lower()
         with db_transaction(immediate=True) as (conn, cur):
+            if custom_domain and HostingPlatform._domain_belongs_to_another_org(cur, custom_domain, org):
+                raise ValueError(f"Domain '{custom_domain}' is already in use")
             cur.execute(
                 """
                 INSERT INTO hosted_apps (
@@ -306,6 +332,20 @@ class HostingPlatform:
         return False
 
     @staticmethod
+    def _env_args(env: Dict[str, str]) -> tuple[List[str], Dict[str, str]]:
+        """Passes values through the Docker CLI's environment, because its arguments are visible in `ps`."""
+        args: List[str] = []
+        cli_env = dict(os.environ)
+        for key, value in env.items():
+            # A name the CLI itself reads cannot be borrowed without changing how the CLI behaves.
+            if key in os.environ or key.startswith(("DOCKER_", "LD_", "DYLD_")) or key.lower().endswith("_proxy"):
+                args.extend(["-e", f"{key}={value}"])
+            else:
+                args.extend(["-e", key])
+                cli_env[key] = str(value)
+        return args, cli_env
+
+    @staticmethod
     def _run_docker_container(
         container_name: str,
         image_ref: str,
@@ -331,15 +371,15 @@ class HostingPlatform:
             cmd.extend(["-v", volume_mount])
         merged_env = dict(env_vars or {})
         merged_env.update((run_options or {}).get("env") or {})
-        for k, v in merged_env.items():
-            cmd.extend(["-e", f"{k}={v}"])
+        env_args, cli_env = HostingPlatform._env_args(merged_env)
+        cmd.extend(env_args)
         cmd.extend(HostingPlatform._run_option_args(run_options))
         cmd.append(image_ref)
         if run_options and run_options.get("command") is not None:
             cmd.extend(list(run_options["command"]))
         elif command_args:
             cmd.extend(command_args)
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30, env=cli_env)
         if proc.returncode != 0:
             return {"ok": False, "host_port": None}
         if extra_networks:
@@ -570,7 +610,7 @@ class HostingPlatform:
             return
         from pathlib import Path
         from .ha_coordinator import HACoordinator
-        from .networking import generate_caddyfile
+        from .networking import generate_caddyfile, validate_route
 
         domain = app.get("custom_domain") or f"{app['name']}.{app['org_id']}.fereld.local"
         cfg_path_str = os.getenv("FERELD_GATEWAY_CONFIG_PATH", "").strip()
@@ -600,6 +640,13 @@ class HostingPlatform:
                         routes_map = json.loads(prev_routes)
                     except Exception:
                         routes_map = {}
+                for known, route in list(routes_map.items()):
+                    try:
+                        validate_route(route.get("domain"), route.get("health_uri", "/health"))
+                    except ValueError:
+                        log.warning("Dropping an invalid gateway route saved by an earlier version: %r", known)
+                        del routes_map[known]
+                validate_route(domain, app.get("healthcheck_path") or "/health")
                 routes_map[domain] = {
                     "domain": domain,
                     "upstream": f"127.0.0.1:{host_port}",

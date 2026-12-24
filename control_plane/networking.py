@@ -1,13 +1,24 @@
-"""
-Phase 6 — Networking, Managed Gateway Configs (Caddy/Traefik), ACME & Service Discovery.
-"""
+"""Gateway configuration, ACME challenges and service discovery."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Any, Dict, List, Optional
 
 from .db_backend import get_db
+
+
+_SITE_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_HEALTH_PATH_RE = re.compile(r"/[A-Za-z0-9._~/?&=%+-]*")
+
+
+def validate_route(domain: Any, health_uri: Any) -> None:
+    """These values are written into a gateway config shared by every app, so they may not carry any syntax."""
+    if not isinstance(domain, str) or len(domain) > 253 or not _SITE_RE.fullmatch(domain):
+        raise ValueError("Domain may contain only letters, digits, dots, hyphens and underscores")
+    if not isinstance(health_uri, str) or not _HEALTH_PATH_RE.fullmatch(health_uri):
+        raise ValueError("Health check path must start with '/' and contain no spaces or special characters")
 
 
 def generate_caddyfile(routes: List[Dict[str, Any]], acme_email: str = "admin@fereld.local") -> str:
@@ -23,6 +34,7 @@ def generate_caddyfile(routes: List[Dict[str, Any]], acme_email: str = "admin@fe
         upstreams = r.get("upstreams") or [u.strip() for u in str(r["upstream"]).split(",") if u.strip()]
         upstream_str = " ".join(upstreams)
         health_uri = r.get("health_uri", "/health")
+        validate_route(domain, health_uri)
         lines.extend([
             f"{domain} {{",
             "    encode gzip",

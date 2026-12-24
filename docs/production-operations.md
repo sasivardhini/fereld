@@ -57,7 +57,7 @@ On local POSIX filesystems Fereld syncs staged data, performs an atomic rename, 
 
 Snapshot.create serializes trusted Python objects to a local file with a checksum and atomic replacement. Snapshot.restore verifies new-format checksums before deserialization; older trusted snapshots remain readable without checksum protection. A checksum detects accidental corruption, not malicious modification. Never load untrusted pickle data. Snapshots are not process checkpoints, cross-worker replication, or a guaranteed cold-start speedup.
 
-The /metrics endpoint is intended for private network scraping. Task and workflow status counts are gauges (workflow counts cover up to 100 recent records). Empty duration populations report NaN and a zero sample count. Worker heartbeat age is measured on the control plane and replaces the misleading ping metric; it is not network RTT. GPU metrics include a device index to distinguish identical cards. Update monitoring queries when upgrading.
+The /metrics endpoint covers every organization and is open by default, for scraping on a private network. If others can reach the control plane, set `FERELD_METRICS_TOKEN` and give Prometheus the same bearer token. Task and workflow status counts are gauges (workflow counts cover up to 100 recent records). Empty duration populations report NaN and a zero sample count. Worker heartbeat age is measured on the control plane and replaces the misleading ping metric; it is not network RTT. GPU metrics include a device index to distinguish identical cards. Update monitoring queries when upgrading.
 
 ## Release gates
 

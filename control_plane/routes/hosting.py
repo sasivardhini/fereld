@@ -70,18 +70,21 @@ async def create_environment(req: EnvCreateReq, auth: dict = Depends(require_rol
 
 @router.post("/apps")
 async def create_app(req: AppCreateReq, auth: dict = Depends(require_role("member"))):
-    return HostingPlatform.create_app(
-        org_id=auth.get("org_id", "default-org"),
-        project_id=req.project_id,
-        env_id=req.env_id,
-        name=req.name,
-        git_url=req.git_url,
-        git_branch=req.git_branch,
-        build_type=req.build_type,
-        port=req.port,
-        healthcheck_path=req.healthcheck_path,
-        custom_domain=req.custom_domain,
-    )
+    try:
+        return HostingPlatform.create_app(
+            org_id=auth.get("org_id", "default-org"),
+            project_id=req.project_id,
+            env_id=req.env_id,
+            name=req.name,
+            git_url=req.git_url,
+            git_branch=req.git_branch,
+            build_type=req.build_type,
+            port=req.port,
+            healthcheck_path=req.healthcheck_path,
+            custom_domain=req.custom_domain,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/apps/{app_id}/deploy")

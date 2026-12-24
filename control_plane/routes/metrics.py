@@ -1,6 +1,10 @@
+import hmac
 import math
+import os
 import time
-from fastapi import APIRouter, Response
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from ..state import state
 from ..database import Database
 
@@ -16,9 +20,17 @@ def _percentile(sorted_values, fraction):
         return float("nan")
     return sorted_values[max(0, math.ceil(len(sorted_values) * fraction) - 1)]
 
-@router.get("/metrics")
+
+def _check_metrics_token(authorization: Optional[str] = Header(None)) -> None:
+    expected = os.getenv("FERELD_METRICS_TOKEN", "").strip()
+    supplied = (authorization or "").removeprefix("Bearer ").strip()
+    if expected and not hmac.compare_digest(supplied.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Metrics token required")
+
+
+@router.get("/metrics", dependencies=[Depends(_check_metrics_token)])
 async def get_prometheus_metrics():
-    """Exports Prometheus and OpenTelemetry-compatible metrics in standard exposition format."""
+    """Prometheus metrics for the whole cluster. Set FERELD_METRICS_TOKEN to require it as a bearer token."""
     lines = []
 
     # 1. Tasks by Status
