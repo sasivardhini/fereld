@@ -17,7 +17,6 @@ state_dict = fereld.Dict("retry-test-state")
 @app.function(retries=2, retry_backoff=1.5)
 def flaky_compute(job_key: str) -> str:
     import fereld
-    import time
     d = fereld.Dict("retry-test-state")
     attempt = d.get(job_key, 0) + 1
     d[job_key] = attempt
@@ -26,7 +25,7 @@ def flaky_compute(job_key: str) -> str:
     if attempt == 1:
         print("Simulating transient container crash / OOM!")
         raise RuntimeError("Transient network / memory error")
-    
+
     print("Transient error resolved! Remote computation succeeded.")
     return f"Success on attempt #{attempt}"
 

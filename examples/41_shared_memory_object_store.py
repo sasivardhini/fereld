@@ -52,7 +52,7 @@ def main():
     # 4. Pass ObjectRef to remote function
     print("Passing ObjectRef to remote function...")
     res = compute_tensor_stats.remote(ref.to_dict())
-    print(f"Remote Function Stats:")
+    print("Remote Function Stats:")
     print(f"   • Elements:    {res['len']:,}")
     print(f"   • Sample Mean: {res['sample_mean']:.4f}")
     print(f"   • Read Time:   \033[1;32m{res['read_latency_us']:.2f} µs\033[0m (Zero-Copy Plasma!)")

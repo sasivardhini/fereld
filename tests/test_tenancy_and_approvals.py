@@ -254,7 +254,9 @@ class TenancyAndApprovalTests(IsolatedDatabaseTestCase):
         from control_plane.gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
 
         def _make_jwt(hdr: dict, claims: dict, secret: str = "s") -> str:
-            b64 = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+            def b64(part: dict) -> str:
+                return base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()
+
             signing = f"{b64(hdr)}.{b64(claims)}"
             sig = base64.urlsafe_b64encode(hmac.new(secret.encode(), signing.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
             return f"{signing}.{sig}"

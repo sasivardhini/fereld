@@ -11,7 +11,6 @@ app = fereld.App("example-run-function")
 
 # Define build-time Python function that bakes assets into the image layer
 def bake_model_weights():
-    import os
     os.makedirs("/opt/models", exist_ok=True)
     with open("/opt/models/weights.bin", "w") as f:
         f.write("FERELD_PRE_BAKED_WEIGHTS_V1")
@@ -25,7 +24,6 @@ image = (
 
 @app.function(image=image)
 def verify_baked_weights() -> dict:
-    import os
     path = "/opt/models/weights.bin"
     exists = os.path.exists(path)
     content = ""

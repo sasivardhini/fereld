@@ -58,7 +58,7 @@ if __name__ == "__main__":
     print("\n[Step 3] Verifying read-only token can inspect status...")
     status_res = api_call("/v1/orgs", readonly_token)
     assert any(o["org_id"] == org_id for o in status_res["organizations"])
-    print(f"Read-only token successfully read organizations list!")
+    print("Read-only token successfully read organizations list!")
 
     # 4. Test read-only token: rejected with HTTP 403 on creating tasks
     print("\n[Step 4] Verifying read-only token is rejected (HTTP 403) on task execution...")

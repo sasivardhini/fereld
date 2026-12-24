@@ -7,10 +7,9 @@ app = fereld.App("inference-api")
 @app.web_endpoint(method="POST")
 def predict(prompt: str = "default prompt", temperature: float = 0.7):
     import platform
-    import time
 
     print(f"[Webhook Invocation] Processing prompt: '{prompt}' (temp: {temperature})")
-    
+
     # Simulate AI Model Inference
     return {
         "model": "fereld-v1",

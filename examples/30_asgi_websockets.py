@@ -5,7 +5,6 @@ ASGI application proxy for real-time chat, LLM live streaming, or collaborative 
 """
 
 import asyncio
-import json
 import websockets
 import fereld
 

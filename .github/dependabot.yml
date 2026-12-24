@@ -1,37 +1,36 @@
 version: 2
 updates:
+  # Python requirements are minimum versions for people installing the package, so only raise one
+  # when the current minimum is broken or insecure. Security updates still open their own pull requests.
   - package-ecosystem: pip
     directory: /
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-
-  - package-ecosystem: pip
-    directory: /control_plane
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-
-  - package-ecosystem: pip
-    directory: /agent
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    versioning-strategy: increase-if-necessary
 
   - package-ecosystem: npm
     directory: /sdk-ts
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    groups:
+      sdk-ts:
+        update-types: [minor, patch]
 
   - package-ecosystem: npm
     directory: /dashboard-ui
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    groups:
+      # react and react-dom only build at matching versions.
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+      dashboard:
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
-    directory: /
+    directories: ["/", "/verify-ai"]
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -29,7 +29,7 @@ def setup_secret_in_control_plane():
         }
     }
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
-    with urllib.request.urlopen(req) as res:
+    with urllib.request.urlopen(req):
         print("Registered named secret 'production-credentials' in Control Plane.")
 
 setup_secret_in_control_plane()

@@ -4,7 +4,6 @@ Demonstrates high-throughput vLLM / continuous batching model definition and aut
 registration into Fereld's OpenAI-compatible gateway (/v1/chat/completions).
 """
 import os
-import time
 import json
 import urllib.request
 import fereld

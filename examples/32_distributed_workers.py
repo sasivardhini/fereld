@@ -13,7 +13,6 @@ app = fereld.App("example-distributed-training")
 # Function coordinates 2 worker nodes simultaneously with auto-injected RANK & WORLD_SIZE
 @app.function(workers=2)
 def distributed_trainer(epoch: int, base_learning_rate: float):
-    import os
     import time
     import platform
 

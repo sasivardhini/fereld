@@ -2,7 +2,6 @@ import asyncio
 import base64
 import cloudpickle
 import json
-import os
 import shutil
 import tempfile
 import time
@@ -263,9 +262,10 @@ class TestPlatformFeatures(unittest.TestCase):
         self.assertEqual(run_kwargs["network_mode"], "none")
 
         # Save an already-expired sandbox in DB and verify reaper + GET lazy check mark it TERMINATED
-        sb = Database.save_sandbox("sb-expired01", "test-app", "w-1", "python:3.10-slim", status="RUNNING", timeout=1)
+        Database.save_sandbox("sb-expired01", "test-app", "w-1", "python:3.10-slim", status="RUNNING", timeout=1)
         # Backdate created_at so created_at + timeout < now
-        conn = cp_db_conn = __import__("control_plane.database", fromlist=["get_db"]).get_db()
+        from control_plane.database import get_db
+        conn = get_db()
         conn.execute("UPDATE sandboxes SET created_at = ? WHERE sandbox_id = ?", (time.time() - 30, "sb-expired01"))
         conn.commit()
         conn.close()

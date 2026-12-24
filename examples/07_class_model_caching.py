@@ -16,7 +16,7 @@ class LLMModel:
         print(f"Loading heavy weights for '{self.model_name}'...")
         time.sleep(1) # simulate weight loading
         self.weights_loaded = True
-        print(f"Weights successfully loaded in GPU memory!")
+        print("Weights successfully loaded in GPU memory!")
 
     @fereld.method()
     def generate(self, prompt: str, max_tokens: int = 50):

@@ -1,6 +1,4 @@
-"""
-Phase 7 — GPU Inventory, UUID Allocation, VRAM-Aware Placement, and Cloud Spend Guard.
-"""
+"""GPU inventory, allocation by UUID and VRAM, and cloud spend limits."""
 
 from __future__ import annotations
 

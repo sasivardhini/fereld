@@ -12,7 +12,6 @@ from control_plane.security import (
     SlidingWindowRateLimiter,
     WorkerIdentityManager,
     decrypt_secret_payload,
-    encrypt_secret_payload,
     safe_join_path,
     validate_outbound_url,
 )

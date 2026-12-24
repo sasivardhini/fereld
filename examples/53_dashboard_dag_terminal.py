@@ -3,7 +3,6 @@ Example 53: Dashboard Visual DAG Graph & Web Terminal Console.
 Demonstrates multi-step DAG workflow execution with visual step graph tracking,
 in-browser interactive terminal console, and live unified dashboard telemetry.
 """
-import time
 import json
 import urllib.request
 import fereld

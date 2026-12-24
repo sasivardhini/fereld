@@ -1,6 +1,5 @@
 import os
 import tempfile
-import threading
 import time
 import unittest
 import uuid
@@ -9,7 +8,7 @@ from pathlib import Path
 
 from control_plane import config
 from control_plane.database import Database, init_db
-from control_plane.db_backend import close_all_pools, get_db, get_pool_stats, is_postgres
+from control_plane.db_backend import close_all_pools, get_db, get_pool_stats
 from control_plane.durable_scheduler import DurableScheduler
 from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
 

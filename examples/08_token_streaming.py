@@ -16,12 +16,12 @@ def generate_llm_response(prompt: str):
     """
     print(f"[Remote Container] Generating completion for prompt: '{prompt}'...")
     tokens = [
-        "Fereld ", "is ", "a ", "lightning-fast, ", "zero-cost, ", 
+        "Fereld ", "is ", "a ", "self-hosted, ", "open-source, ",
         "bring-your-own-hardware ", "serverless ", "cloud ", "platform!\n",
         "It ", "supports ", "real-time ", "token ", "streaming, ",
         "warm ", "containers, ", "and ", "distributed ", "volumes."
     ]
-    
+
     for token in tokens:
         time.sleep(0.08)  # Simulated token generation latency
         yield token

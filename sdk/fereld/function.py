@@ -70,7 +70,6 @@ class FunctionCall:
         Handles WebSocket drops across worker failover or control plane restarts by falling
         back to status polling until completion or timeout.
         """
-        import websockets
         if timeout is None:
             timeout = float(os.environ.get("FERELD_TASK_TIMEOUT", "300"))
         ws_url = f"{config.ws_url}/v1/tasks/{self.task_id}/stream"
@@ -546,7 +545,6 @@ class RemoteFunction:
 
     async def _execute_remote_gen_async(self, q: queue.Queue, *args, **kwargs):
         task_id = self._submit_task(*args, **kwargs)
-        import websockets
         ws_url = f"{config.ws_url}/v1/tasks/{task_id}/stream"
 
         async with connect_authenticated(ws_url, config.api_key) as ws:

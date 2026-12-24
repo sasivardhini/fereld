@@ -3,7 +3,6 @@ Fereld Example 10: Specific GPU Model Routing and Filtering
 Demonstrates routing tasks to specific GPU hardware (e.g., gpu="apple", gpu="4090", gpu="A100").
 """
 
-import time
 import fereld
 
 app = fereld.App(name="gpu-routing-demo")
@@ -36,7 +35,7 @@ if __name__ == "__main__":
         res = run_on_rtx_4090.remote()
         print(f"\033[31mUnexpected Success:\033[0m {res}")
     except RuntimeError as e:
-        print(f"\033[32mEXPECTED REJECTION:\033[0m Control plane rejected unavailable GPU:")
+        print("\033[32mEXPECTED REJECTION:\033[0m Control plane rejected unavailable GPU:")
         print(f"   {e}")
 
     print("\n" + "=" * 65)

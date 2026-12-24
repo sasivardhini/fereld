@@ -1,6 +1,4 @@
-"""
-Phase 4 — OIDC / Enterprise SSO & OpenBao External Secret Manager Adapters.
-"""
+"""OIDC login and the OpenBao secret store."""
 
 from __future__ import annotations
 

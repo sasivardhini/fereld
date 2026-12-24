@@ -6,7 +6,6 @@ directly to the developer's localhost for interactive servers, Jupyter, vLLM, or
 
 import time
 import urllib.request
-import threading
 import fereld
 
 app = fereld.App("example-port-forward")

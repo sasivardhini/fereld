@@ -7,7 +7,6 @@ active container capacities and CPU/GPU counters into Prometheus and Grafana.
 """
 
 import urllib.request
-import fereld
 from fereld.config import config
 
 if __name__ == "__main__":

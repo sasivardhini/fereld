@@ -4,7 +4,6 @@ Demonstrates parallel execution with tuple argument unpacking (starmap)
 and blocking on multiple asynchronous FunctionCall handles simultaneously (gather).
 """
 
-import time
 import fereld
 
 app = fereld.App("example-starmap-gather")

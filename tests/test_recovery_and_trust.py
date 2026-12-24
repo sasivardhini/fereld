@@ -230,7 +230,6 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
         from control_plane.database import Database
         from control_plane.state import state, WorkerInfo
         from control_plane.auth import mint_task_store_token
-        import control_plane.config as cp_config
 
         org_a = Database.create_organization("Org Alpha")["org_id"]
         org_b = Database.create_organization("Org Beta")["org_id"]

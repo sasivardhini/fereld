@@ -1,5 +1,4 @@
 import fereld
-import time
 
 app = fereld.App("distributed-pipeline")
 
@@ -11,8 +10,7 @@ results_dict = fereld.Dict.from_name("metrics-store")
 def worker_task(batch_id: int):
     # Remote function reads from Queue and writes to Dict!
     import fereld
-    import time
-    
+
     q = fereld.Queue.from_name("processing-queue")
     d = fereld.Dict.from_name("metrics-store")
 

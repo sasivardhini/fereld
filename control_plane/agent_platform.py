@@ -1,6 +1,4 @@
-"""
-Phase 8 & 9 — Inference Token Metering, Artifact Integrity, Agent Workspaces, Checkpoints & Approval Gates.
-"""
+"""Token metering, artifact integrity, agent workspaces, checkpoints and approval gates."""
 
 from __future__ import annotations
 

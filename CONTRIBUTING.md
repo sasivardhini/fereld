@@ -32,7 +32,7 @@ FERELD_REQUIRE_POSTGRES=1 \
 python -m unittest discover -s tests -v
 ```
 
-Lint with `ruff check control_plane scripts sdk/fereld`.
+Lint with `ruff check .`.
 
 ## Pull requests
 

@@ -6,7 +6,6 @@ with automatic step dependency resolution, topological ordering, intermediate
 artifact piping, step retries, and workflow lifecycle recording.
 """
 
-import time
 import fereld
 
 app = fereld.App("example-dag-workflows")

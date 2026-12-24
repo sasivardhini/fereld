@@ -1,6 +1,4 @@
-"""
-Phase 5 — BuildKit / Docker Compose / Buildpacks Build Runner.
-"""
+"""Builds hosted apps with BuildKit, Docker Compose or buildpacks."""
 
 from __future__ import annotations
 

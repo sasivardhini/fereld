@@ -4,7 +4,7 @@ Example 18: Local Directory & Code Mounts (fereld.Mount)
 Demonstrates syncing local files and Python modules directly into remote
 containers without rebuilding Docker images.
 1. Local directory with helper code and configuration is mounted into /workspace/config.
-2. Remote function imports and executes the mounted local code seamlessly.
+2. Remote function imports and executes the mounted local code.
 """
 
 import os

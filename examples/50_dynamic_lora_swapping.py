@@ -3,7 +3,6 @@ Example 50: Multi-Tenant Dynamic LoRA Adapter Swapping (@app.lora).
 Demonstrates zero-VRAM-duplication LoRA adapter registration and instant
 per-request adapter swapping on top of a continuous batching base model.
 """
-import time
 import json
 import urllib.request
 import fereld

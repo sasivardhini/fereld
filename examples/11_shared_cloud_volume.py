@@ -22,7 +22,6 @@ cloud_vol = fereld.Volume.persisted(
 )
 def train_and_save_checkpoint(epoch: int, loss: float):
     import os
-    import time
 
     os.makedirs("/checkpoints", exist_ok=True)
     checkpoint_file = f"/checkpoints/model_epoch_{epoch}.txt"

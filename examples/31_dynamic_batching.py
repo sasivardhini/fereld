@@ -14,7 +14,6 @@ app = fereld.App("example-dynamic-batching")
 # Define a batched function: accepts a batch (list) and returns a list of results
 @app.function(batched=True, max_batch_size=4, wait_ms=100)
 def embed_batch(texts: list) -> list:
-    import time
     print(f"[Batch Worker] Processing batch of {len(texts)} items: {texts}")
     # Simulate embedding generation
     time.sleep(0.2)
@@ -27,7 +26,7 @@ if __name__ == "__main__":
 
     # 1. Test concurrent individual callers coalescing into micro-batches
     prompts = [f"doc_{i}" for i in range(8)]
-    print(f"Launching 8 concurrent individual calls via .remote()...")
+    print("Launching 8 concurrent individual calls via .remote()...")
 
     results = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:

@@ -138,7 +138,6 @@ class SynchronousRequestRecoveryTests(IsolatedDatabaseTestCase):
         self.assertFalse(sync_request_owner_alive(task.model_dump(), now=1001.0))
 
     def test_expired_lease_on_sync_request_is_failed_not_requeued(self):
-        from control_plane.database import Database
         from control_plane.durable_scheduler import DurableScheduler
 
         self._save(_task("web-expired", "asgi_http", lease_expires_at=time.time() - 5))

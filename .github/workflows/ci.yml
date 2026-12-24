@@ -83,11 +83,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff coverage temporalio==1.35.0
+          pip install -r control_plane/requirements.txt -r agent/requirements.txt build twine ruff==0.17.8 coverage temporalio==1.35.0
           pip install -e .
-      - name: Run Ruff lint on core modules
-        run: |
-          ruff check control_plane/oidc.py sdk/fereld/ai_reliability.py scripts/qualify_cuda.py scripts/soak_reliability.py control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/cluster.py sdk/fereld/onboarding.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
+      - name: Lint
+        run: ruff check .
       - name: Prepare local Docker integration images
         run: |
           docker pull python:3.10-slim
@@ -102,8 +101,11 @@ jobs:
           FERELD_REQUIRE_POSTGRES: "1"
           FERELD_REQUIRE_LIVE_DOCKER: "1"
         run: |
-          coverage run --source=control_plane -m unittest discover -s tests -v
+          coverage run --source=control_plane,agent -m unittest discover -s tests -v
           coverage report --precision=2 --fail-under=95 control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py
+          coverage report --fail-under=90 control_plane/database.py control_plane/manifest_schema.py
+          coverage report --fail-under=80 control_plane/manifest.py
+          coverage report --fail-under=50 agent/worker.py
 
       - name: Build fereld Package
         run: |
@@ -154,6 +156,44 @@ jobs:
           for f in dist/*; do
             cosign sign-blob --yes "$f" --output-signature "$f.sig" --output-certificate "$f.pem"
           done
+
+  verify-ai:
+    name: AI release check demo through the GitHub Action
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Start a good and a broken assistant
+        working-directory: examples/ai-release-check
+        run: |
+          python3 app.py --release 1 --port 8101 >/dev/null 2>&1 &
+          python3 app.py --release 2 --port 8102 >/dev/null 2>&1 &
+          for port in 8101 8102; do
+            timeout 20 bash -c "until (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 0.2; done"
+          done
+      - name: The good release passes
+        uses: ./verify-ai
+        env:
+          ASSISTANT_URL: http://127.0.0.1:8101/ask
+        with:
+          suite: examples/ai-release-check/ai-suite.yaml
+      - name: The broken release is blocked
+        id: broken
+        continue-on-error: true
+        uses: ./verify-ai
+        env:
+          ASSISTANT_URL: http://127.0.0.1:8102/ask
+        with:
+          suite: examples/ai-release-check/ai-suite.yaml
+          report: ${{ runner.temp }}/report.html
+      - name: Require the block and its report
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+        run: |
+          test "$OUTCOME" = failure
+          grep -q auth_or_permission_leak "$RUNNER_TEMP/report.html"
 
   docker:
     name: Validate Docker Images

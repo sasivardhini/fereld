@@ -43,7 +43,7 @@ def main():
         assert pub_res["data"]["user"] == "guest"
 
     # 2. Test protected endpoint without auth header (Expect 401)
-    print(f"\n[Test 2] Calling protected endpoint WITHOUT auth header (Expect 401)...")
+    print("\n[Test 2] Calling protected endpoint WITHOUT auth header (Expect 401)...")
     req = urllib.request.Request(
         protected_url,
         data=json.dumps({"action": "secret_task"}).encode(),
@@ -57,7 +57,7 @@ def main():
         assert e.code == 401
 
     # 3. Test protected endpoint WITH valid Bearer token (Expect 200)
-    print(f"\n[Test 3] Calling protected endpoint WITH Bearer token (Expect 200)...")
+    print("\n[Test 3] Calling protected endpoint WITH Bearer token (Expect 200)...")
     req = urllib.request.Request(
         protected_url,
         data=json.dumps({"action": "secret_task"}).encode(),

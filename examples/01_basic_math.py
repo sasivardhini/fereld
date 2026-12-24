@@ -7,7 +7,7 @@ app = fereld.App("math-pipeline")
 def calculate_primes(limit: int):
     import platform
     import os
-    print(f"Running remotely inside isolated container!")
+    print("Running remotely inside isolated container!")
     print(f"Container OS: {platform.system()} {platform.release()}")
     print(f"Python Version: {platform.python_version()}")
     print(f"PID: {os.getpid()}")

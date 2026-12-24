@@ -3,7 +3,6 @@ Example 45: Drop-in OpenAI-Compatible API Gateway (/v1/chat/completions, /v1/mod
 Demonstrates zero-code integration with OpenAI SDK, LangChain, Cursor, and OpenWebUI.
 Supports both non-streaming JSON and real-time SSE token streaming with automated micro-metering.
 """
-import time
 import json
 import urllib.request
 import urllib.error

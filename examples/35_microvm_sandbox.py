@@ -15,21 +15,20 @@ app = fereld.App("example-microvm-sandbox")
 # Define a function explicitly isolated in the MicroVM sandbox
 @app.function(sandbox="microvm", memory="512MiB", timeout=30)
 def execute_untrusted_workload(workload_id: str) -> dict:
-    import os
     import sys
     import platform
-    
+
     # 1. Verify filesystem environment
     tmp_path = "/tmp/sandbox_test.txt"
     with open(tmp_path, "w") as f:
         f.write(f"sandbox_isolated_data_for_{workload_id}")
-    
+
     with open(tmp_path, "r") as f:
         content = f.read()
 
     # 2. Check process environment
     pid = os.getpid()
-    
+
     return {
         "workload_id": workload_id,
         "status": "SECURE_SANDBOX_OK",
