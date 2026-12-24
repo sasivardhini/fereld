@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Security:
+
+- Hosted app domains and health check paths are validated before they reach the gateway config. Before this, anyone able to create an app could add directives to the config shared by all apps, or take over a domain used by another organization.
+- The worker no longer follows links that a task leaves in its workspace. Before this, a task could return files from the worker host, including from inside gVisor.
+- Values for hosted apps and most managed services are no longer visible in the process list while a container starts. Redis and Valkey passwords still are.
+- Set `FERELD_METRICS_TOKEN` to require a bearer token on `/metrics`.
+- The Kubernetes worker no longer runs privileged or in the host PID namespace. It still mounts the Docker socket, which gives it root on the node.
+
+Behavior to check before upgrading:
+
+- A CPU or memory limit that cannot be applied fails the task. It used to run without a limit. Fractions such as `1.5g` are honored instead of rounded down.
+- `DistributedQueue.get()` raises when the server cannot be reached or rejects the credentials. It used to return `None`, as if the queue were empty.
+- Failed registrations of endpoints, schedules and models print a warning.
+
+Added:
+
+- `verify-ai` as a [GitHub Action and a separate package](verify-ai/README.md) that needs only PyYAML.
+
 ## 1.11.0
 
 - Resume interrupted volume downloads and artifact restores on Linux and macOS. Rerun the same command with the same credentials and destination. The client verifies SHA-256 before replacing a file.

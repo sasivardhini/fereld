@@ -4,7 +4,7 @@ This page lists what has been tested and how. The earlier, longer qualification 
 
 ## Automated on pull requests and pushes to main
 
-GitHub Actions runs [ci.yml](../.github/workflows/ci.yml) on GitHub-hosted Ubuntu runners. All jobs must pass before a pull request is merged. The jobs are listed in the [README](../README.md#what-is-tested). They use real Docker, PostgreSQL 17, Caddy and gVisor (`runsc`) inside the runner. Nothing is mocked at the container level.
+GitHub Actions runs [ci.yml](../.github/workflows/ci.yml) on GitHub-hosted Ubuntu runners. All jobs must pass before a pull request is merged. The jobs are listed in the [testing overview](TESTING.md). They use real Docker, PostgreSQL 17, Caddy and gVisor (`runsc`) inside the runner. Nothing is mocked at the container level.
 
 ## Off-host result
 
