@@ -6,6 +6,7 @@ Fereld is a developer preview for trusted operators. This is the support referen
 |---|---|---|
 | Local compute | Beta | One control plane, SQLite WAL and trusted Docker workers. Use the [quickstart](GETTING_STARTED.md). Run the Linux install and worker CI gates for every release. |
 | PostgreSQL persistence | Beta | PostgreSQL 17 and one control plane. CI covers database migration, task recovery and a Docker workload. Back up the database independently of worker storage. |
+| Kubernetes | Experimental | The [Helm chart](../deploy/k8s/helm/README.md) with one control plane and SQLite. CI runs a task on a one-node kind cluster. Test GPUs, several nodes and upgrades on your own cluster. |
 | Scheduler leadership transfer | Experimental | A standby can acquire a fenced lease while the shared PostgreSQL server survives. Qualify loss of the database, worker routing and gateway before relying on service continuity. |
 | Git-backed Compose recovery | Beta | [Supported profile](hosting.md#application-backup-and-verified-restore) with one official PostgreSQL service, pinned images and local named volumes. Require a [rehearsal](REHEARSAL.md) on the actual workload. |
 | Local inference | Experimental | Ollama forwarding has been exercised. Independently qualify the model, weights, runtime, permissions and recovery for each deployment. |

@@ -1,7 +1,8 @@
 # Check an AI assistant before a release
 
-A two-minute demo of `fereld verify-ai`. It needs Python 3.10 or newer,
-but no Docker, GPU or API key. [app.py](app.py) is a small stand-in for a document assistant.
+The quickest way to see a check is `uvx fereld@latest verify-ai --demo` (Fereld 1.12.0 or later). It runs the steps below
+for you in a few seconds. To follow them by hand you need Python 3.10 or newer, but no Docker, GPU or API key.
+[app.py](app.py) is a small stand-in for a document assistant.
 
 ```sh
 git clone https://github.com/sasivardhini/fereld.git
@@ -31,6 +32,8 @@ The report looks like [this one](sample-report.md). Add `--html --out report.htm
 
 Copy [ai-suite.yaml](ai-suite.yaml), set `endpoint` to your URL, and replace the cases with questions
 your users ask. Use `token_env` instead of `token` so that real credentials stay out of the file.
+Each answer has 15 seconds to arrive. Set `timeout: 120` at the top of the suite if your model is slower.
+Language models vary, so ask more than once with `--repeat 3`. Add `allow_rewording: true` to the suite if different wording is fine as long as every answer passes and cites the same sources.
 Checks compare text, status codes and sources. They do not judge whether a differently worded answer means the same thing.
 
 These two need Fereld 1.10.0 or later:

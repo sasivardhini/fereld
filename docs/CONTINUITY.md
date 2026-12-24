@@ -93,7 +93,7 @@ Back these up. None of them is stored by the project or any third party.
 | CLI credentials and local dev secrets | `~/.fereld/config.json`, `~/.fereld/dev-secrets.json` | `FERELD_DEV_SECRETS_FILE` | Recreate with `fereld login`, or copy |
 | `fereld host` release history, app backups, drill reports and the drill signing key | `~/.local/state/fereld/hosting/<docker-context>/<project>/` | `FERELD_HOST_STATE_DIR` | Copy the directory; it is plain JSON plus dump files |
 | Hosted app data | Docker named volumes of each Compose project | your Compose files | `fereld host backup --project P --file compose.yaml [--volumes]`, or the plain Docker commands below |
-| Task runs and volumes (Compose deployment) | `fereld-data` and `fereld-volumes` volumes in `docker-compose.prod.yml` | the Compose file | archive the volumes |
+| Task runs and volumes (Compose deployment) | `fereld-data` volume and `/tmp/fereld_volumes` on the host, from `docker-compose.prod.yml` | the Compose file | archive both. Many systems empty `/tmp` on restart |
 
 Keep backups off the host, encrypted and access-restricted: the database and dumps contain sensitive data. Test a restore before you rely on a backup (`fereld host drill` does this for hosted app databases).
 

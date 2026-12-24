@@ -26,33 +26,64 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      initContainers:
+        - name: docker
+          image: {{ .Values.workerDaemonSet.docker.image | quote }}
+          # A sidecar: it starts before the worker and keeps running beside it.
+          restartPolicy: Always
+          args: ["dockerd", "--host=unix:///var/run/docker/docker.sock"]
+          env:
+            - name: DOCKER_TLS_CERTDIR
+              value: ""
+            - name: DOCKER_HOST
+              value: unix:///var/run/docker/docker.sock
+          startupProbe:
+            exec:
+              command: ["docker", "info"]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 60
+          securityContext:
+            privileged: true
+          resources:
+            {{- toYaml .Values.workerDaemonSet.docker.resources | nindent 12 }}
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /var/run/docker
+            - name: docker-data
+              mountPath: /var/lib/docker
+            - name: workspaces
+              mountPath: /tmp
       containers:
         - name: worker
-          image: "{{ .Values.workerDaemonSet.image.repository }}:{{ .Values.workerDaemonSet.image.tag }}"
-          imagePullPolicy: IfNotPresent
+          image: "{{ required "workerDaemonSet.image.repository is required: build deploy/docker/Dockerfile.worker and push it" .Values.workerDaemonSet.image.repository }}:{{ .Values.workerDaemonSet.image.tag }}"
+          imagePullPolicy: {{ .Values.workerDaemonSet.image.pullPolicy }}
           command:
             - "python"
             - "-u"
             - "agent/worker.py"
             - "--server"
-            - "http://{{ include "fereld.fullname" . }}-control-plane:8080"
+            - "http://{{ include "fereld.fullname" . }}-control-plane:{{ .Values.controlPlane.service.port }}"
             - "--region"
             - "k8s-cloud"
             # A stable id lets a restarted pod clean up containers left on its node.
             - "--id"
             - "$(FERELD_NODE_NAME)"
+            - "--max-containers"
+            - {{ .Values.workerDaemonSet.maxContainers | quote }}
           env:
             - name: FERELD_NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: DOCKER_HOST
+              value: unix:///var/run/docker/docker.sock
             - name: FERELD_CLUSTER_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "fereld.authSecretName" . }}
                   key: FERELD_CLUSTER_TOKEN
           securityContext:
-            # The worker only talks to the Docker socket. That socket still gives it root on the node.
             privileged: false
             allowPrivilegeEscalation: false
             capabilities:
@@ -62,11 +93,16 @@ spec:
           resources:
             {{- toYaml .Values.workerDaemonSet.resources | nindent 12 }}
           volumeMounts:
-            - name: docker-sock
-              mountPath: /var/run/docker.sock
+            - name: docker-socket
+              mountPath: /var/run/docker
+            # Docker mounts task files by path, so both containers must see the same /tmp.
+            - name: workspaces
+              mountPath: /tmp
       volumes:
-        - name: docker-sock
-          hostPath:
-            path: /var/run/docker.sock
+        - name: docker-socket
+          emptyDir: {}
+        - name: docker-data
+          emptyDir: {}
+        - name: workspaces
+          emptyDir: {}
 {{- end }}
-

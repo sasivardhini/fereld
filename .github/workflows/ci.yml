@@ -240,6 +240,52 @@ jobs:
       - name: Verify SDK to control plane to Docker worker
         run: bash scripts/ci_runtime_smoke.sh
 
+  rootless:
+    name: Worker on rootless Docker
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
+          python -m pip install -e .
+      - name: Start a Docker daemon without root
+        run: bash scripts/ci_rootless_docker.sh
+      - name: Run tasks through a worker without root
+        env:
+          FERELD_TEST_ROOTLESS: "1"
+        run: |
+          export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+          bash scripts/ci_runtime_smoke.sh
+
+  kubernetes:
+    name: Helm chart on a Kubernetes cluster
+    runs-on: ubuntu-latest
+    needs: test-and-lint
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install the SDK
+        run: python -m pip install -e .
+      - name: Build images and start a cluster
+        run: |
+          version="$(python -c 'import fereld; print(fereld.__version__)')"
+          docker build -q -t "fereld/control-plane:$version" -f deploy/docker/Dockerfile.control-plane . &
+          docker build -q -t "fereld/worker-agent:$version" -f deploy/docker/Dockerfile.worker . &
+          kind create cluster --wait 120s
+          wait -n && wait -n
+          kind load docker-image "fereld/control-plane:$version" "fereld/worker-agent:$version"
+      - name: Install the chart, run a task and restart the control plane
+        run: bash scripts/ci_kubernetes_smoke.sh
+
   clean-install:
     name: Clean-machine Linux install and time-to-first-task
     runs-on: ubuntu-latest

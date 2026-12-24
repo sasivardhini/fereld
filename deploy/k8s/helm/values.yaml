@@ -6,14 +6,15 @@ controlPlane:
   # Single control plane replica with durable SQLite storage is supported.
   replicaCount: 1
   image:
-    repository: "fereld/control-plane"
+    # Fereld does not publish images. Build deploy/docker/Dockerfile.control-plane and push it to your registry.
+    repository: ""
     tag: "1.12.0"
     pullPolicy: "IfNotPresent"
   service:
     type: ClusterIP
     port: 8080
   ingress:
-    enabled: true
+    enabled: false
     className: "nginx"
     hosts:
       - host: "fereld.internal"
@@ -36,31 +37,41 @@ controlPlane:
       memory: "1Gi"
   env:
     FERELD_DB_PATH: "/data/fereld.db"
-    FERELD_DATABASE_URL: "sqlite:////data/fereld.db"
+    FERELD_ARTIFACTS_DIR: "/data/artifacts"
+    FERELD_CERT_DIR: "/data/certs"
 
-# Required credentials for non-loopback Kubernetes deployment:
-# Provide an existingSecret containing FERELD_API_KEY and FERELD_CLUSTER_TOKEN,
-# OR pass --set auth.apiKey=... --set auth.clusterToken=... during helm install.
+# Required. Name an existingSecret with FERELD_API_KEY, FERELD_CLUSTER_TOKEN and FERELD_MASTER_KEY, or set all
+# three values here. The master key encrypts stored secrets: keep a copy outside the cluster.
 auth:
   existingSecret: ""
   apiKey: ""
   clusterToken: ""
+  masterKey: ""
 
 workerDaemonSet:
   enabled: true
   image:
-    repository: "fereld/worker-agent"
+    # Build deploy/docker/Dockerfile.worker and push it to your registry.
+    repository: ""
     tag: "1.12.0"
+    pullPolicy: "IfNotPresent"
+  maxContainers: 4
+  # Each worker pod runs its own Docker daemon, because most clusters have none on their nodes.
+  # It must be privileged, so a task that escapes its container has root on the node.
+  docker:
+    image: "docker:29-dind"
+    # CPU and memory of the tasks count here, not under the worker's own resources.
+    resources:
+      limits:
+        memory: "8Gi"
+      requests:
+        cpu: "1"
+        memory: "1Gi"
   resources:
     limits:
-      nvidia.com/gpu: 1
-      memory: "16Gi"
+      memory: "1Gi"
     requests:
-      cpu: "4"
-      memory: "8Gi"
-  nodeSelector:
-    accelerator: "nvidia-gpu"
-  tolerations:
-    - key: "nvidia.com/gpu"
-      operator: "Exists"
-      effect: "NoSchedule"
+      cpu: "100m"
+      memory: "256Mi"
+  nodeSelector: {}
+  tolerations: []

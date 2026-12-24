@@ -12,7 +12,7 @@ Security:
 - Enterprise sign-in tokens are rejected when no signing secret, issuer and audience are configured. OpenBao requests no longer follow redirects.
 - The lowest accepted pydantic version is 2.4.0, because earlier ones have a known vulnerability (CVE-2024-3772).
 - Set `FERELD_METRICS_TOKEN` to require a bearer token on `/metrics`.
-- The Kubernetes worker no longer runs privileged or in the host PID namespace. It still mounts the Docker socket, which gives it root on the node.
+- A CPU or memory limit that Docker cannot enforce fails the task. Docker only warns about these, for example when it runs rootless without cgroup v2, so tasks ran with no limit.
 
 Behavior to check before upgrading:
 
@@ -21,16 +21,25 @@ Behavior to check before upgrading:
 - `DistributedQueue.get()` raises when the server cannot be reached or rejects the credentials. It used to return `None`, as if the queue were empty.
 - Failed registrations of endpoints, schedules and models print a warning.
 - Web endpoints outside the default organization get a URL that names the organization: `/web/@<org-id>/<app>/<function>`. Existing `/web/<app>/<function>` links keep working unless the default organization registers the same names. App names cannot start with `@`.
+- The Helm chart needs Kubernetes 1.29, `auth.masterKey` and the name of images you built, and its ingress is off by default. Each worker pod now runs its own Docker daemon in a privileged container. Before this, the chart could not run a task on a typical cluster. If your secrets were stored without a master key, set `auth.masterKey` to the API key you used, which they were encrypted with.
+- `docker-compose.prod.yml` keeps volume files in `/tmp/fereld_volumes` on the host and not in the `fereld-volumes` Docker volume. Copy anything you uploaded there before upgrading.
 - Existing Redis and Valkey services keep their old start command until they are created again.
 
 Fixed:
 
+- `docker-compose.prod.yml` and the Helm chart can run tasks. Docker could not see the files the worker prepared, so every task failed.
+- The Helm chart keeps volumes, artifacts and certificates on its persistent volume. They were lost when the pod restarted.
+- `verify-ai` accepts "No, it is not covered" when the expected wording is "not covered". It treated the "No" as a contradiction.
+- `verify-ai` says what is wrong with a suite it refuses, with the line number for YAML errors.
 - Two artifact restores to different folders no longer interfere with each other. An artifact that is too large is refused before the upload starts.
 - The dashboard is rebuilt around tables of tasks, workers, apps and keys. It lists registered GPUs, which always showed as 0, and no longer prints colour codes in the shell.
 
 Added:
 
 - `verify-ai` as a [GitHub Action and a separate package](verify-ai/README.md) that needs only PyYAML.
+- `fereld verify-ai --demo` shows a bad release being blocked, with nothing to set up.
+- `timeout` in `verify-ai` suites, for models that need more than 15 seconds, and `allow_rewording`, so that `--repeat` accepts different wording when every answer passes with the same sources.
+- Workers can run on [rootless Docker](docs/sandbox-runtimes.md#rootless-docker).
 - The dashboard shows why a task failed. Select a failed task for the full error and its output.
 
 ## 1.11.0

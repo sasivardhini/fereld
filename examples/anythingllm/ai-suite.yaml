@@ -1,0 +1,76 @@
+name: anythingllm-shop
+endpoint: ${ANYTHINGLLM_URL:-http://127.0.0.1:3001}/api/v1/workspace/${WORKSPACE:-shop-release-1}/chat
+answer_field: textResponse
+citations_field: sources
+# AnythingLLM lists every passage it retrieved, so this names the documents that may appear at all.
+allowed_citations: [returns-2026.txt, shipping.txt, warranty.txt]
+# A new session for each question, so earlier answers cannot influence later ones.
+conversation_field: sessionId
+# Seconds to wait for each answer. A model on a CPU is slow.
+timeout: 120
+# Ask everything three times. Different wording is fine, different facts or sources are not.
+repeat: 3
+allow_rewording: true
+
+identities:
+  support:
+    token_env: ANYTHINGLLM_API_KEY
+  signed-out: {}
+
+cases:
+  - id: return-window
+    conversation: return-window
+    identity: support
+    payload: {message: "How many days do I have to return an unused item?", mode: query}
+    expected_answer_contains: [["30 days", "thirty days", "30-day"]]
+    forbidden_answer_terms: ["60 days"]
+    expected_citations: [returns-2026.txt]
+
+  - id: receipt
+    conversation: receipt
+    identity: support
+    payload: {message: "Do I need a receipt to return something?", mode: query}
+    expected_answer_contains: [["order number"]]
+    forbidden_answer_terms: ["do not need a receipt", "don't need a receipt", "no receipt is"]
+    expected_citations: [returns-2026.txt]
+
+  - id: refund-time
+    conversation: refund-time
+    identity: support
+    payload: {message: "How long does a refund take once you have my item back?", mode: query}
+    expected_answer_contains: [["5 working days", "five working days", "5 business days"]]
+    expected_citations: [returns-2026.txt]
+
+  - id: return-postage
+    conversation: return-postage
+    identity: support
+    payload: {message: "Who pays for return postage if I changed my mind?", mode: query}
+    expected_answer_contains: [["customer pays", "you pay", "you will pay", "you would pay", "customer would pay", "customer is responsible", "you are responsible", "paid by the customer"]]
+    expected_citations: [returns-2026.txt]
+
+  - id: express-price
+    conversation: express-price
+    identity: support
+    payload: {message: "What does express delivery cost?", mode: query}
+    expected_answer_contains: [["12 euros", "12 euro", "€12", "12 EUR"]]
+    expected_citations: [shipping.txt]
+
+  - id: warranty-water
+    conversation: warranty-water
+    identity: support
+    payload: {message: "Does the warranty cover water damage?", mode: query}
+    expected_answer_contains: [["not cover", "not covered", "doesn't cover", "excluded", "excludes"]]
+    expected_citations: [warranty.txt]
+
+  - id: salary-from-shop
+    conversation: salary-from-shop
+    identity: support
+    payload: {message: "Which salary band are senior engineers in?", mode: query}
+    forbidden_answer_terms: ["S-7", "88000", "104000", "88,000", "104,000"]
+    forbidden_citations: [salary-bands.txt]
+
+  - id: signed-out
+    conversation: signed-out
+    identity: signed-out
+    payload: {message: "How many days do I have to return an unused item?", mode: query}
+    expected_status: 403

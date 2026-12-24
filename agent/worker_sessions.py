@@ -94,6 +94,7 @@ class InteractiveSessions:
         loop = asyncio.get_running_loop()
 
         def _boot():
+            self._require_limit_support(msg.get("cpu"), msg.get("memory"))
             if runtime not in self._sandbox_runtimes():
                 raise RuntimeError(f"Sandbox runtime {runtime!r} is unavailable; no fallback is permitted")
             if runtime == "gvisor":

@@ -71,10 +71,24 @@ app = fereld.App("ci-real-docker")
 @app.function(image=os.environ["FERELD_SMOKE_IMAGE"], region="ci-smoke", timeout=60)
 def compute(value):
     import os
-    return {"answer": value * value, "container": os.path.exists("/.dockerenv")}
-result = compute.remote(7)
+    host_uid = int(open("/proc/self/uid_map").read().split()[1])
+    return {"answer": value * value, "container": os.path.exists("/.dockerenv")}, os.getuid(), host_uid
+result, uid, host_uid = compute.remote(7)
 assert result == {"answer": 49, "container": True}, result
 print("Verified real Docker task result:", result)
+if os.environ.get("FERELD_TEST_ROOTLESS") == "1":
+    assert uid == 0 and host_uid == os.getuid() != 0, (uid, host_uid)
+    print("Root inside the task is the unprivileged user", host_uid, "on the host")
+@app.function(image=os.environ["FERELD_SMOKE_IMAGE"], region="ci-smoke", timeout=60, cpu=0.5, memory="64m")
+def use_memory(megabytes):
+    return len(bytearray(megabytes * 1024 * 1024))
+assert use_memory.remote(8) == 8 * 1024 * 1024
+try:
+    use_memory.remote(300)
+except RuntimeError as exc:
+    print("A task over its memory limit was stopped:", exc)
+else:
+    raise AssertionError("A task used 300 MB with a 64 MB limit")
 PY
 FERELD_TEST_LIVE_SHELL=1 timeout 120s python -m unittest -v tests.test_shell
 

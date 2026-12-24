@@ -280,6 +280,7 @@ fn(*args, **kwargs)
             cpu_val = task_data.get("cpu")
             mem_val = task_data.get("memory")
             extra_run_kwargs = self._build_resource_kwargs(cpu_val, mem_val)
+            await loop.run_in_executor(None, self._require_limit_support, cpu_val, mem_val)
 
             # Port forward mappings
             ports_val = task_data.get("ports", [])

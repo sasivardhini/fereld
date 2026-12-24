@@ -4,15 +4,19 @@ Written using unittest.TestCase so both `python -m unittest discover` and `pytes
 """
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK_DIR = ROOT / "sdk"
@@ -27,6 +31,7 @@ from fereld.ai_reliability import (  # noqa: E402
     summarize_agency_history,
     verify_ai_suite,
 )
+from fereld.cli import main as cli_main  # noqa: E402
 from fereld.dbrecovery import compare_checksums, compare_counts  # noqa: E402
 from fereld.distributed import build_ddp_env  # noqa: E402
 
@@ -578,6 +583,73 @@ class AiReliabilityTests(unittest.TestCase):
                 os.environ.pop("EXPECTED_CODE", None)
             else:
                 os.environ["EXPECTED_CODE"] = old_code
+
+class VerifyCommandTests(unittest.TestCase):
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        with patch.object(sys, "argv", ["fereld", "verify-ai", *argv]), redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli_main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue()
+
+    def test_demo_passes_the_good_release_and_blocks_the_bad_one(self):
+        code, out = self.run_cli("--demo")
+        self.assertEqual(code, 0, out)
+        good, bad = out.split("Release 2:")
+        self.assertNotIn("FAIL", good)
+        self.assertEqual(re.findall(r"FAIL  (.+)", bad),
+                         ["Refund answer uses the current policy", "Guest cannot read salary bands"])
+
+    def test_refusals_say_what_to_fix_without_printing_the_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp) / "suite.yaml"
+            suite.write_text("name: x\ntoken: {a: hidden-token, b: is it?, c: d}\n")
+            code, _ = self.run_cli(str(suite))
+            self.assertIn("not valid YAML at line 2", code)
+            self.assertNotIn("hidden", code)
+            suite.write_text("name: x\nendpoint: http://127.0.0.1:9\ncases:\n  - {id: a, question: q, expected_answer_contains: hidden-token}\n")
+            code, _ = self.run_cli(str(suite))
+            self.assertIn("must be a list", code)
+            self.assertNotIn("hidden", code)
+            suite.write_text("name: x\ncases:\n  - {id: a, question: q}\n")
+            self.assertIn("Missing endpoint", self.run_cli(str(suite), "--no-history")[0])
+            self.assertIn("File not found", self.run_cli(str(Path(tmp) / "none.yaml"))[0])
+            self.assertIn("--demo", self.run_cli()[0])
+
+    def test_a_negative_wording_is_not_reversed_by_a_leading_no(self):
+        case = {"id": "water", "expected_answer_contains": [["not cover", "excluded"]]}
+        for text, passed in (("No, the warranty does not cover water damage.", True),
+                             ("The warranty covers water damage.", False),
+                             ("Water damage is not excluded.", False)):
+            with self.subTest(text=text):
+                self.assertEqual(evaluate_case(case, 200, json.dumps({"answer": text}), 1.0)["passed"], passed)
+
+    def test_rewording_between_repeats_can_be_allowed(self):
+        def run(answers, **options):
+            replies = iter(answers)
+            suite = {"name": "x", "endpoint": "http://x/ask", "answer_field": "answer", "citations_field": "sources",
+                     "cases": [{"id": "a", "question": "q", "expected_answer_contains": ["30 days"]}], **options}
+            return verify_ai_suite(suite, transport=lambda *_: (200, json.dumps(next(replies))), save_history=False, repeat=2)
+        reworded = [{"answer": "30 days.", "sources": ["a"]}, {"answer": "You have 30 days.", "sources": ["a"]}]
+        self.assertFalse(run(reworded)["passed"])
+        self.assertTrue(run(reworded, allow_rewording=True)["passed"])
+        self.assertFalse(run([reworded[0], {"answer": "60 days.", "sources": ["a"]}], allow_rewording=True)["passed"])
+        self.assertFalse(run([reworded[0], {**reworded[1], "sources": ["b"]}], allow_rewording=True)["passed"])
+        with self.assertRaisesRegex(ValueError, "allow_rewording"):
+            run(reworded, allow_rewording="yes")
+
+    def test_timeout_is_configurable_and_validated(self):
+        suite = {"name": "slow", "endpoint": "http://127.0.0.1:9/ask", "cases": [{"id": "a", "question": "q"}]}
+        with patch("fereld.ai_reliability._http_transport", return_value=(200, "{}")) as transport:
+            verify_ai_suite(suite, save_history=False)
+            verify_ai_suite({**suite, "timeout": 90}, save_history=False)
+        self.assertEqual([c.kwargs["timeout"] for c in transport.call_args_list], [15, 90])
+        for bad in (0, -1, True, "60", 601):
+            with self.assertRaisesRegex(ValueError, "timeout"):
+                verify_ai_suite({**suite, "timeout": bad}, save_history=False)
 
 
 if __name__ == "__main__":

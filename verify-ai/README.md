@@ -7,7 +7,8 @@ It is not on PyPI yet. Install it from the repository:
 
 ```sh
 pip install "git+https://github.com/sasivardhini/fereld#subdirectory=verify-ai"
-fereld-verify ai-suite.yaml
+fereld-verify --demo          # blocks a bad release of a built-in assistant
+fereld-verify ai-suite.yaml   # checks yours
 ```
 
 The options and suite format are the same as `fereld verify-ai`. Start with the

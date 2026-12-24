@@ -21,10 +21,11 @@ spec:
         {{- include "fereld.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: control-plane
     spec:
+      automountServiceAccountToken: false
       serviceAccountName: {{ include "fereld.fullname" . }}
       containers:
         - name: control-plane
-          image: "{{ .Values.controlPlane.image.repository }}:{{ .Values.controlPlane.image.tag }}"
+          image: "{{ required "controlPlane.image.repository is required: build deploy/docker/Dockerfile.control-plane and push it" .Values.controlPlane.image.repository }}:{{ .Values.controlPlane.image.tag }}"
           imagePullPolicy: {{ .Values.controlPlane.image.pullPolicy }}
           ports:
             - name: http
@@ -37,13 +38,13 @@ spec:
                 name: {{ include "fereld.authSecretName" . }}
           readinessProbe:
             httpGet:
-              path: /docs
+              path: /health/ready
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /docs
+              path: /health/live
               port: 8080
             initialDelaySeconds: 15
             periodSeconds: 20
@@ -52,6 +53,9 @@ spec:
           volumeMounts:
             - name: data-volume
               mountPath: /data
+            - name: data-volume
+              mountPath: /tmp/fereld_volumes
+              subPath: volumes
       volumes:
         - name: data-volume
           {{- if .Values.controlPlane.persistence.enabled }}

@@ -23,7 +23,7 @@ spec:
               service:
                 name: {{ include "fereld.fullname" $ }}-control-plane
                 port:
-                  number: 8080
+                  number: {{ $.Values.controlPlane.service.port }}
           {{- end }}
     {{- end }}
 {{- end }}

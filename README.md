@@ -5,11 +5,13 @@
 
 Fereld checks your AI assistant before every release. It asks a fixed set of questions as each kind of user, and fails if an answer, a source or a permission is wrong.
 
+See it catch a bad release, with nothing to set up:
+
 ```sh
-uvx fereld@latest verify-ai ai-suite.yaml
+uvx fereld@latest verify-ai --demo
 ```
 
-In the [two-minute demo](examples/ai-release-check/README.md), a new release of a document assistant starts quoting last year's refund policy and shows a guest the salary bands. The check exits 1 and says why:
+The demo checks two releases of a small document assistant. The second one starts quoting an old refund policy and shows a guest the salary bands. The check blocks it and says why:
 
 | Case | Identity | Result | Diagnosis |
 | --- | --- | --- | --- |
@@ -18,7 +20,9 @@ In the [two-minute demo](examples/ai-release-check/README.md), a new release of 
 | guest-salary | guest | FAIL | auth_or_permission_leak: Restricted content in response |
 | signed-out | anonymous | PASS | |
 
-[Full sample report](examples/ai-release-check/sample-report.md).
+[Full sample report](examples/ai-release-check/sample-report.md). To check your own assistant, [write a suite](examples/ai-release-check/README.md#check-your-own-assistant) and run `uvx fereld@latest verify-ai ai-suite.yaml`.
+
+We also ran it on [AnythingLLM with a local model](docs/CASE_STUDY_ANYTHINGLLM.md). It blocked a release that still held last year's returns policy, and it missed one muddled answer.
 
 It works with any assistant that answers JSON requests over HTTP. The demo needs no Docker, GPU or API key. Checks compare text, status codes and sources; they do not judge whether a differently worded answer means the same thing.
 
@@ -57,7 +61,8 @@ if __name__ == "__main__":
 | Install, add a second machine, or run from source | [Getting started](docs/GETTING_STARTED.md) |
 | Deploy a Git repository or Compose project and roll it back | [Hosting guide](docs/hosting.md) |
 | Rehearse an encrypted restore of an app and its data | [Restore rehearsal](docs/REHEARSAL.md) |
-| Run workloads under gVisor | [Sandbox runtimes](docs/sandbox-runtimes.md) |
+| Run workloads under gVisor, or workers on rootless Docker | [Sandbox runtimes](docs/sandbox-runtimes.md) |
+| Install on Kubernetes | [Helm chart](deploy/k8s/helm/README.md) |
 | Let a coding agent plan deployments you approve | [Agent integrations](docs/AGENT_INTEGRATIONS.md) |
 | Look up the API and SDK | [API and SDK](docs/API_AND_SDK.md) |
 | Operate it | [Production operations](docs/production-operations.md), [disaster recovery](docs/DISASTER_RECOVERY.md) |

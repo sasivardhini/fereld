@@ -41,6 +41,17 @@ class ResourceLimitTests(unittest.TestCase):
         self.assertEqual(kwargs["network_mode"], "none")
         self.assertNotIn("mem_limit", kwargs)
 
+    def test_limits_the_daemon_would_ignore_are_refused(self):
+        worker = FereldWorker.__new__(FereldWorker)
+        worker.docker_client = MagicMock()
+        worker.docker_client.info.return_value = {"CPUCfsQuota": False, "MemoryLimit": False}
+        for cpu, memory, name in ((1, None, "CPU"), (None, "64m", "memory")):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, f"cannot enforce {name} limits"):
+                worker._require_limit_support(cpu, memory)
+        worker._require_limit_support(None, None)
+        worker.docker_client.info.return_value = {"CPUCfsQuota": True, "MemoryLimit": True}
+        worker._require_limit_support(1, "64m")
+
 
 class DiscardContainerTests(unittest.TestCase):
     def test_failed_stop_still_removes(self):

@@ -114,6 +114,8 @@ class FereldWorker(TaskExecution, InteractiveSessions):
             raise RuntimeError(
                 f"Cannot connect to Docker daemon ({e}). Ensure Docker Desktop / dockerd is running and accessible to this user."
             ) from e
+        if self.docker_client.info().get("PidsLimit") is False:
+            print("[Worker] Warning: Docker cannot limit the number of processes here, so a task can exhaust the machine.")
         self.specs = detect_hardware()
         # Keep-warm container pool: pool_key -> {container, workdir, keep_warm, last_used, lock}
         self.warm_pool: Dict[str, Dict[str, Any]] = {}
@@ -514,6 +516,16 @@ class FereldWorker(TaskExecution, InteractiveSessions):
                     self.held_debug_sessions.pop(dbg_tid, None)
                     shutil.rmtree(dbg_entry.get("workdir", ""), ignore_errors=True)
                     print(f"[Debug Hold Expired] Released workspace for {dbg_tid[:8]}")
+
+    def _require_limit_support(self, cpu_val, mem_val):
+        """Docker accepts limits it cannot enforce and only warns, so refuse them here."""
+        if cpu_val is None and mem_val is None:
+            return
+        info = self.docker_client.info()
+        for value, key, name in ((cpu_val, "CPUCfsQuota", "CPU"), (mem_val, "MemoryLimit", "memory")):
+            if value is not None and info.get(key) is False:
+                raise RuntimeError(f"Docker on this worker cannot enforce {name} limits. Rootless Docker needs cgroup v2 "
+                                   "with that controller delegated to its user.")
 
     @staticmethod
     def _build_resource_kwargs(cpu_val, mem_val, allow_network: bool = True) -> dict:

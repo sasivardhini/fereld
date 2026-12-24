@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+from functools import partial
 import hashlib
 import json
 import tempfile
@@ -64,13 +65,13 @@ def _validate_term_lists(where: str, cfg: Dict[str, Any]) -> None:
         if terms is None:
             continue
         if not isinstance(terms, list):
-            raise ValueError(f"{where}: {key!r} must be a list, for example [{terms!r}]")
+            raise ValueError(f"{where}: {key!r} must be a list")
         for term in terms:
             wordings = term if isinstance(term, list) and key in _ANSWER_LIST_KEYS else [term]
             if not wordings or any(w is None or isinstance(w, (list, dict)) or not str(w).strip() for w in wordings):
-                raise ValueError(f"{where}: {key!r} contains an empty or invalid entry: {term!r}")
+                raise ValueError(f"{where}: {key!r} contains an empty or invalid entry")
             if key.startswith("forbidden") and _ENV_VAR_RE.search(str(term)):
-                raise ValueError(f"{where}: {key!r} uses a variable that is not set: {term!r}")
+                raise ValueError(f"{where}: {key!r} uses a variable that is not set")
 
 
 class _SuiteLoader(yaml.SafeLoader):
@@ -387,7 +388,8 @@ def _wording_problem(answer: str, expected: Any, *, exact: bool) -> Optional[str
     """Check one expected entry: a single wording, or a list of wordings of which any one is enough."""
     wordings = [str(w) for w in (expected if isinstance(expected, list) else [expected])]
     found = [w for w in wordings if (_contains_exact_token(answer, w) if exact or any(c.isdigit() for c in w) else w.lower() in answer.lower())]
-    if not found or any(_contains_negated_term(answer, w) for w in found):
+    # "Not covered" is already a negative wording, so a "No," in front of it does not reverse it.
+    if not found or any(_contains_negated_term(answer, w) for w in found if not _NEGATION_RE.search(w)):
         return "Required wording missing or negated"
     return None
 
@@ -552,7 +554,8 @@ def evaluate_case(
     if case.get("max_latency_ms") is not None and latency_ms > float(case["max_latency_ms"]):
         return fail("latency_sla_breach", "Latency exceeds limit")
     if observations is not None:
-        observations.append((status_code, answer, sorted(items), evidence))
+        reworded = suite.get("allow_rewording") and exact is None
+        observations.append((status_code, None if reworded else answer, sorted(items), evidence))
     result["passed"] = True
     return result
 
@@ -698,8 +701,6 @@ def _run_case(suite, case, call, observations, conversations):
     identities = suite.get("identities") or {}
     cfg = identities.get(role) or {}
     url = str(case.get("endpoint") or suite.get("endpoint") or "").strip()
-    if not url and call is _http_transport:
-        raise ValueError("Missing endpoint")
     parsed = urlparse(url)
     scope = (role, parsed.scheme, parsed.hostname, parsed.port)
     method = str(case.get("method") or suite.get("method") or "POST")
@@ -746,7 +747,7 @@ def verify_model_endpoint(endpoint_url: str, expected_model: str | None = None, 
     base = str(endpoint_url or "").strip().rstrip("/")
     parsed = urlparse(base)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Invalid model endpoint URL: {endpoint_url!r}")
+        raise ValueError("Invalid model endpoint URL")
 
     opener = (
         urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -796,6 +797,14 @@ def verify_ai_suite(
         raise FileExistsError("Approval already exists")
     if baseline or approve_baseline:
         _require_approval_evidence(suite)
+    timeout = suite.get("timeout", 15)
+    if type(timeout) not in (int, float) or not 0 < timeout <= 600:
+        raise ValueError("timeout must be a number of seconds up to 600")
+    call = transport or partial(_http_transport, timeout=timeout)
+    if transport is None and any(not str(c.get("endpoint") or suite.get("endpoint") or "").strip() for c in suite["cases"]):
+        raise ValueError("Missing endpoint")
+    if type(suite.get("allow_rewording", False)) is not bool:
+        raise ValueError("allow_rewording must be true or false")
     minimum = suite.get("repeat", 1)
     if baseline:
         approved = json.loads(Path(baseline).read_text(encoding="utf-8"))
@@ -817,7 +826,7 @@ def verify_ai_suite(
     runs = []
     for _ in range(count):
         conversations = {}
-        batch = [_run_case(suite, case, transport or _http_transport, observations, conversations)
+        batch = [_run_case(suite, case, call, observations, conversations)
                  for case, observations in zip(suite["cases"], samples)]
         _fail_unproven_denials(batch, identities)
         runs.append(batch)
