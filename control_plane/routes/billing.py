@@ -110,22 +110,6 @@ async def reconcile_billing(req: ReconcileRequest, auth: dict = Depends(require_
         raise HTTPException(status_code=400, detail=str(e))
 
 
-class BudgetRequest(BaseModel):
-    monthly_limit_usd: float = Field(gt=0.0)
-    alert_threshold_pct: int = Field(default=80, ge=1, le=100)
-
-
-@router.post("/budget")
-async def set_org_budget(req: BudgetRequest, auth: dict = Depends(require_role("admin"))):
-    org_id = auth.get("org_id", "default-org")
-    return Database.set_org_budget(org_id, req.monthly_limit_usd, req.alert_threshold_pct)
-
-
-@router.get("/budget")
-async def get_org_budget(auth: dict = Depends(require_role("read_only"))):
-    return Database.check_budget_allowed(auth.get("org_id", "default-org"))
-
-
 @router.get("/cost-allocation")
 async def get_cost_allocation(auth: dict = Depends(require_role("read_only"))):
     org_id = auth.get("org_id", "default-org")

@@ -9,8 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from control_plane.agent_platform import TemporalWorkflowAdapter
-from control_plane.database import Database
 from control_plane.durable_scheduler import DurableScheduler, PersistentWorkflowEngine
 from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
 
@@ -239,9 +237,8 @@ class WorkflowAndSchedulerTests(IsolatedDatabaseTestCase):
             from control_plane.hosting import HostingPlatform
             HostingPlatform._shutdown_event.clear()
 
-    def test_temporal_and_inference_engine_adapters_fail_closed(self):
-        import asyncio
-        from control_plane.agent_platform import InferenceEngineAdapter, TemporalWorkflowAdapter
+    def test_inference_engine_adapters_fail_closed(self):
+        from control_plane.agent_platform import InferenceEngineAdapter
 
         # 1. InferenceEngineAdapter fails closed unless endpoint URL is configured
         probes = InferenceEngineAdapter.probe_engines()
@@ -256,180 +253,6 @@ class WorkflowAndSchedulerTests(IsolatedDatabaseTestCase):
                 InferenceEngineAdapter.resolve_endpoint("vllm")
         with patch.dict(os.environ, {"FERELD_VLLM_URL": "http://127.0.0.1:8001/v1"}):
             self.assertEqual(InferenceEngineAdapter.resolve_endpoint("vllm"), "http://127.0.0.1:8001/v1")
-
-        with patch.dict(os.environ, {"FERELD_TEMPORAL_ADDRESS": ""}):
-            with self.assertRaisesRegex(RuntimeError, "Temporal service address"):
-                asyncio.run(TemporalWorkflowAdapter.execute_workflow(
-                    org_id="org-tmp", workflow_name="wf-fail-closed", steps=[{"action": "sleep", "seconds": 1}],
-                ))
-            with self.assertRaises(RuntimeError):
-                asyncio.run(TemporalWorkflowAdapter.create_temporal_worker())
-        invalid_steps = ([], [{"action": "missing", "seconds": 1}], [{"action": "sleep", "seconds": 0}])
-        for steps in invalid_steps:
-            with self.subTest(steps=steps), self.assertRaises(ValueError):
-                asyncio.run(TemporalWorkflowAdapter.execute_workflow(
-                    org_id="org-tmp", workflow_name="wf-invalid", steps=steps,
-                ))
-        with self.assertRaises(ValueError):
-            asyncio.run(TemporalWorkflowAdapter.execute_workflow(
-                org_id="org-tmp", workflow_name="", steps=[{"action": "sleep", "seconds": 1}],
-            ))
-        Database.kv_set("temporal_workflows", "tenant-dict", {"namespace": "default"}, "org-tmp")
-        with self.assertRaises(PermissionError):
-            asyncio.run(TemporalWorkflowAdapter.get_workflow_status("tenant-dict", org_id="org-tmp"))
-
-    def test_live_temporal_timer_worker_status_cancellation_and_ownership(self):
-        import asyncio
-        from temporalio.testing import WorkflowEnvironment
-
-        async def qualify():
-            async with await WorkflowEnvironment.start_local() as environment:
-                settings = {
-                    "FERELD_TEMPORAL_ADDRESS": environment.client.service_client.config.target_host,
-                    "FERELD_TEMPORAL_NAMESPACE": environment.client.namespace,
-                    "FERELD_TEMPORAL_TASK_QUEUE": "fereld-qualification-timers",
-                }
-                with patch.dict(os.environ, settings):
-                    async with await TemporalWorkflowAdapter.create_temporal_worker():
-                        completed = await TemporalWorkflowAdapter.execute_workflow(
-                            org_id="org-timer", workflow_name="complete", steps=[{"action": "sleep", "seconds": 1}],
-                        )
-                        workflow_id = completed["workflow_id"]
-                        self.assertEqual(completed["status"], "STARTED")
-                        handle = environment.client.get_workflow_handle(workflow_id)
-                        self.assertEqual(await asyncio.wait_for(handle.result(), 20), [1])
-                        status = await TemporalWorkflowAdapter.get_workflow_status(workflow_id, org_id="org-timer")
-                        self.assertEqual(status["status"], "COMPLETED")
-
-                        started = await TemporalWorkflowAdapter.execute_workflow(
-                            org_id="org-timer", workflow_name="cancel", steps=[{"action": "sleep", "seconds": 300}],
-                        )
-                        workflow_id = started["workflow_id"]
-                        with self.assertRaises(PermissionError):
-                            await TemporalWorkflowAdapter.cancel_workflow(workflow_id, org_id="org-other")
-                        result = await TemporalWorkflowAdapter.cancel_workflow(workflow_id, org_id="org-timer")
-                        self.assertEqual(result["status"], "CANCEL_REQUESTED")
-                        deadline = asyncio.get_running_loop().time() + 15
-                        while asyncio.get_running_loop().time() < deadline:
-                            status = await TemporalWorkflowAdapter.get_workflow_status(workflow_id, org_id="org-timer")
-                            if status["status"] == "CANCELED":
-                                break
-                            await asyncio.sleep(0.05)
-                        self.assertEqual(status["status"], "CANCELED")
-
-                        Database.save_provider_resource(
-                            "temporal", "missing-run", "org-timer", {"namespace": environment.client.namespace},
-                        )
-                        with self.assertRaisesRegex(RuntimeError, "status failed"):
-                            await TemporalWorkflowAdapter.get_workflow_status("missing-run", org_id="org-timer")
-                        with self.assertRaisesRegex(RuntimeError, "cancellation failed"):
-                            await TemporalWorkflowAdapter.cancel_workflow("missing-run", org_id="org-timer")
-
-        asyncio.run(asyncio.wait_for(qualify(), 90))
-
-    def test_temporal_workload_activity_executes_http_and_fereld_tasks(self):
-        import asyncio
-        import threading
-        import uuid
-        from http.server import BaseHTTPRequestHandler, HTTPServer
-        from control_plane.temporal_workflows import execute_fereld_step_activity
-
-        class _Handler(BaseHTTPRequestHandler):
-            def do_GET(self):
-                code = 200 if self.path == "/ok" else 500
-                self.send_response(code)
-                self.end_headers()
-                self.wfile.write(b"ok")
-
-            def log_message(self, *args):
-                return
-
-        srv = HTTPServer(("127.0.0.1", 0), _Handler)
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        try:
-            port = srv.server_address[1]
-            ok_res = asyncio.run(execute_fereld_step_activity({"action": "http_check", "url": f"http://127.0.0.1:{port}/ok"}))
-            self.assertEqual(ok_res["status"], "COMPLETED")
-            self.assertEqual(ok_res["status_code"], 200)
-            with self.assertRaises(Exception):
-                asyncio.run(execute_fereld_step_activity({"action": "http_check", "url": f"http://127.0.0.1:{port}/fail"}))
-        finally:
-            srv.shutdown()
-            srv.server_close()
-
-        # Verify run_task creates a real TaskRecord and propagates completion vs failure
-        org = Database.create_organization("temporal-task-org")["org_id"]
-        task_id = f"tf-{uuid.uuid4().hex[:8]}"
-
-        def _complete_task():
-            import time
-            from control_plane.db_backend import db_transaction, get_db
-
-            for _ in range(80):
-                conn = get_db()
-                cur = conn.cursor()
-                try:
-                    cur.execute("SELECT task_id FROM tasks WHERE task_id = ? AND org_id = ?", (task_id, org))
-                    found = cur.fetchone()
-                finally:
-                    cur.close()
-                    conn.close()
-                if found:
-                    with db_transaction(immediate=True) as (tx_conn, tx_cur):
-                        tx_cur.execute(
-                            "UPDATE tasks SET status = 'COMPLETED', result_json = ? WHERE task_id = ? AND org_id = ?",
-                            ('{"ok": true, "value": 42}', task_id, org),
-                        )
-                    return
-                time.sleep(0.02)
-
-        completer = threading.Thread(target=_complete_task, daemon=True)
-        completer.start()
-        res = asyncio.run(execute_fereld_step_activity({
-            "action": "run_task",
-            "org_id": org,
-            "task_id": task_id,
-            "payload_b64": "ZHVtbXk=",
-            "timeout": 10,
-        }))
-        self.assertEqual(res["status"], "COMPLETED")
-        self.assertEqual(res["task_id"], task_id)
-
-        # Verify failed Fereld task propagates failure
-        fail_id = f"tf-fail-{uuid.uuid4().hex[:8]}"
-
-        def _fail_task():
-            import time
-            from control_plane.db_backend import db_transaction, get_db
-
-            for _ in range(80):
-                conn = get_db()
-                cur = conn.cursor()
-                try:
-                    cur.execute("SELECT task_id FROM tasks WHERE task_id = ? AND org_id = ?", (fail_id, org))
-                    found = cur.fetchone()
-                finally:
-                    cur.close()
-                    conn.close()
-                if found:
-                    with db_transaction(immediate=True) as (tx_conn, tx_cur):
-                        tx_cur.execute(
-                            "UPDATE tasks SET status = 'FAILED', error = ? WHERE task_id = ? AND org_id = ?",
-                            ("boom", fail_id, org),
-                        )
-                    return
-                time.sleep(0.02)
-
-        threading.Thread(target=_fail_task, daemon=True).start()
-        with self.assertRaisesRegex(RuntimeError, "boom"):
-            asyncio.run(execute_fereld_step_activity({
-                "action": "run_task",
-                "org_id": org,
-                "task_id": fail_id,
-                "payload_b64": "ZHVtbXk=",
-                "timeout": 10,
-            }))
 
 
 if __name__ == "__main__":

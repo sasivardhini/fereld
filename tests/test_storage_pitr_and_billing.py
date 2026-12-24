@@ -21,19 +21,15 @@ from control_plane.ha_coordinator import HACoordinator  # noqa: E402
 from control_plane.observability import export_diagnostic_bundle  # noqa: E402
 from control_plane.routes.artifacts import ArtifactRegisterRequest, _validate_sha256, register_artifact  # noqa: E402
 from control_plane.routes.billing import (  # noqa: E402
-    BudgetRequest,
     TopupRequest,
     _verify_stripe_signature,
     export_billing_usage,
-    get_org_budget,
     get_wallet,
-    set_org_budget,
     topup_wallet,
 )
 from control_plane.routes.health import live as health_live, ready as health_ready  # noqa: E402
 from control_plane.routes.metrics import get_prometheus_metrics as prometheus_metrics  # noqa: E402
 from control_plane.routes.openai import LLMRegisterRequest, list_models, register_llm  # noqa: E402
-from control_plane.routes.platform import CloudPlanReq, plan_cloud_provision  # noqa: E402
 from control_plane.routes.state_stores import (  # noqa: E402
     delete_dict_key,
     get_dict_key,
@@ -110,10 +106,6 @@ class StoragePitrAndBillingTests(IsolatedDatabaseTestCase):
         models = asyncio.run(list_models(auth=ro_auth))
         self.assertTrue(any(m["id"] == "qwen2.5:0.5b" for m in models["data"]))
 
-        plan = asyncio.run(plan_cloud_provision(CloudPlanReq(provider="aws", gpu_type="A100", count=2), auth=admin_auth))
-        self.assertEqual(plan["status"], "PLANNED_DRY_RUN")
-        self.assertEqual(plan["skypilot_spec"]["resources"]["accelerators"], "A100:2")
-
     def test_billing_stripe_and_observability_ops(self):
         org = Database.create_organization("bill-obs-org")["org_id"]
         root_admin = {"org_id": org, "role": "admin", "is_root_admin": True}
@@ -122,11 +114,6 @@ class StoragePitrAndBillingTests(IsolatedDatabaseTestCase):
         asyncio.run(topup_wallet(TopupRequest(org_id=org, amount_usd=25.0, description="credit"), auth=root_admin))
         w = asyncio.run(get_wallet(org_id=org, auth=org_admin))
         self.assertGreaterEqual(w["wallet"]["balance_usd"], 25.0)
-
-        set_b = asyncio.run(set_org_budget(BudgetRequest(monthly_limit_usd=100.0, alert_threshold_pct=80.0), auth=org_admin))
-        self.assertEqual(set_b["monthly_limit_cents"], 10000)
-        b = asyncio.run(get_org_budget(auth=org_admin))
-        self.assertTrue(b["allowed"])
 
         csv_resp = asyncio.run(export_billing_usage(format="csv", auth=org_admin))
         self.assertIn("text/csv", csv_resp.media_type)

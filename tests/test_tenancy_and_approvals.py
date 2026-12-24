@@ -104,19 +104,18 @@ class TenancyAndApprovalTests(IsolatedDatabaseTestCase):
                 else:
                     self.fail("Control plane never became ready for RBAC E2E")
 
-                # 1. Viewer cannot mutate hosting, workspaces, browser sessions, or enroll tokens
+                # 1. Viewer cannot mutate hosting, browser sessions, or enroll tokens
                 self.assertEqual(_req("GET", "/v1/hosting/templates", viewer_tok)[0], 200)
                 self.assertEqual(_req("GET", "/v1/gpus", viewer_tok)[0], 200)
                 self.assertEqual(_req("POST", "/v1/hosting/projects", viewer_tok, {"name": "p1"})[0], 403)
-                self.assertEqual(_req("POST", "/v1/agents/workspaces", viewer_tok, {"name": "ws1"})[0], 403)
                 self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", viewer_tok, {})[0], 403)
                 self.assertEqual(_req("POST", "/v1/agents/browser/session", viewer_tok, {"target_url": "https://example.com"})[0], 403)
 
-                # 2. Member can create workspaces & DAG workflows, but cannot call admin security endpoints
+                # 2. Member can create approval gates & DAG workflows, but cannot call admin security endpoints
                 self.assertEqual(_req("POST", "/v1/security/workers/enroll-token", member_tok, {})[0], 403)
                 self.assertEqual(_req("GET", "/v1/security/audit-logs/verify", member_tok)[0], 403)
                 self.assertEqual(_req("GET", "/v1/security/audit-logs", viewer_tok)[0], 200)
-                self.assertEqual(_req("POST", "/v1/agents/workspaces", member_tok, {"name": "ws-mem"})[0], 200)
+                self.assertEqual(_req("POST", "/v1/agents/approvals", member_tok, {"action_name": "deploy"})[0], 200)
 
                 st_dag, dag_body = _req(
                     "POST",
@@ -251,7 +250,7 @@ class TenancyAndApprovalTests(IsolatedDatabaseTestCase):
         import time as _t
         from control_plane.build_runner import _terminate_process_group
         from control_plane.enterprise_auth import verify_oidc_jwt
-        from control_plane.gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
+        from control_plane.gpu_manager import GPUInventoryManager
 
         def _make_jwt(hdr: dict, claims: dict, secret: str = "s") -> str:
             def b64(part: dict) -> str:
@@ -279,14 +278,6 @@ class TenancyAndApprovalTests(IsolatedDatabaseTestCase):
             GPUInventoryManager.allocate_gpu("t1", count=0)
         with self.assertRaises(ValueError):
             GPUInventoryManager.allocate_gpu("t1", required_vram_mb=-1)
-        for kw in (
-            {"provider": "unknown", "gpu_type": "T4"},
-            {"provider": "aws", "gpu_type": "BADGPU"},
-            {"provider": "aws", "gpu_type": "T4", "count": 0},
-            {"provider": "aws", "gpu_type": "T4", "max_hourly_usd": float("nan")},
-        ):
-            with self.assertRaises(ValueError):
-                build_skypilot_task_yaml(**kw)
 
         fake_p = MagicMock(pid=999999)
         fake_p.wait.side_effect = [subprocess.TimeoutExpired("cmd", 2), 0]

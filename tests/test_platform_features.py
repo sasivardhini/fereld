@@ -8,7 +8,6 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
-import yaml
 
 from tests.test_security_and_worker import _asgi_request
 
@@ -407,20 +406,8 @@ class TestPlatformFeatures(unittest.TestCase):
         status, _ = asyncio.run(_asgi_request(app, "GET", "/v1/artifacts/blobs/not-a-valid-sha/check", headers=headers))
         self.assertEqual(status, 400)
 
-    def test_k8s_operator_yaml_and_dashboard_live_ws(self):
-        from deploy.k8s.operator import FereldK8sOperator
+    def test_dashboard_live_ws(self):
         from control_plane.main import app
-
-        op = FereldK8sOperator(namespace="fereld-test")
-        op.reconcile_function({"appName": "demo", "functionName": "fn", "image": "python:3.10-slim", "gpu": False})
-        op.reconcile_service("demo", "fn")
-        op.reconcile_hpa("demo", "fn", min_replicas=2, max_replicas=8)
-        rendered = op.to_yaml()
-        docs = list(yaml.safe_load_all(rendered))
-        self.assertEqual([d["kind"] for d in docs], ["Pod", "Service", "HorizontalPodAutoscaler"])
-        if shutil.which("kubectl"):
-            res = op.apply_with_kubectl(dry_run=True)
-            self.assertIn("returncode", res)
 
         status, html_raw = asyncio.run(_asgi_request(app, "GET", "/dashboard"))
         self.assertEqual(status, 200)

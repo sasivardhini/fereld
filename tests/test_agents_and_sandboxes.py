@@ -148,7 +148,7 @@ class AgentsAndSandboxesTests(IsolatedDatabaseTestCase):
         # Browser session spec
         bsess = asyncio.run(create_browser_session({"target_url": "https://example.com"}, auth=member_auth))
         self.assertEqual(bsess["target_url"], "https://example.com")
-        self.assertEqual(bsess["temporal"]["backend"], "temporal")
+        self.assertEqual(bsess["runtime"], "gvisor")
 
         # MCP server exposes tools/list over JSON-RPC
         tools_resp = mcp_server.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})

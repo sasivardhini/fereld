@@ -64,42 +64,12 @@ class GpuAndInferenceTests(IsolatedDatabaseTestCase):
                 ended = Database.get_provider_resource("inference", record["process_id"], "default-org")
                 self.assertEqual(ended["status"], "STOPPED")
 
-    def test_skypilot_and_local_inference_lifecycle(self):
+    def test_local_inference_lifecycle(self):
         import subprocess
         from unittest.mock import MagicMock
         from control_plane.agent_platform import InferenceEngineAdapter
-        from control_plane.gpu_manager import (
-            get_skypilot_cluster_status,
-            launch_skypilot_cluster,
-            terminate_skypilot_cluster,
-        )
 
-        # 1. SkyPilot fails closed without FERELD_ALLOW_CLOUD_PROVISION=1
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("FERELD_ALLOW_CLOUD_PROVISION", None)
-            with self.assertRaises(PermissionError):
-                launch_skypilot_cluster(provider="aws", gpu_type="A100")
-
-        # 2. Authorized mocked SkyPilot launch/status/terminate + tenant isolation
-        with patch.dict(os.environ, {"FERELD_ALLOW_CLOUD_PROVISION": "1"}), patch(
-            "shutil.which", return_value="/usr/local/bin/sky"
-        ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 0, stdout="UP", stderr="")):
-            launched = launch_skypilot_cluster(org_id="org-sky-a", provider="aws", gpu_type="L4")
-            self.assertEqual(launched["status"], "LAUNCHED")
-            with self.assertRaises(PermissionError):
-                get_skypilot_cluster_status(launched["cluster_name"], org_id="org-sky-b")
-            with self.assertRaises(PermissionError):
-                terminate_skypilot_cluster(launched["cluster_name"], org_id="org-sky-b")
-            st = get_skypilot_cluster_status(launched["cluster_name"], org_id="org-sky-a")
-            self.assertEqual(st["raw_status"], "UP")
-            term = terminate_skypilot_cluster(launched["cluster_name"], org_id="org-sky-a")
-            self.assertEqual(term["status"], "TERMINATED")
-            Database.save_provider_resource("skypilot", "c1", "default-org", {"status": "LAUNCHED"})
-            Database.kv_set("skypilot_clusters", "tenant-dict", {"status": "LAUNCHED"}, "default-org")
-            with self.assertRaises(PermissionError):
-                get_skypilot_cluster_status("tenant-dict")
-
-        # 3. Local inference server start / health / stop lifecycle
+        # Local inference server start / health / stop lifecycle
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -183,20 +153,6 @@ class GpuAndInferenceTests(IsolatedDatabaseTestCase):
             srv.shutdown()
             srv.server_close()
         self.assertFalse(InferenceEngineAdapter.stop_local_server("nonexistent"))
-
-        # 4. SkyPilot provider-backed spend cap & failure paths
-        with self.assertRaisesRegex(ValueError, "Spend cap exceeded"):
-            launch_skypilot_cluster(provider="aws", gpu_type="H100", max_hourly_usd=1.0, estimated_hourly_usd=0.01)
-
-        with patch.dict(os.environ, {"FERELD_ALLOW_CLOUD_PROVISION": "1"}), patch(
-            "shutil.which", return_value="/usr/local/bin/sky"
-        ), patch("subprocess.run", return_value=subprocess.CompletedProcess(["sky"], 1, stdout="", stderr="boom")):
-            with self.assertRaises(RuntimeError):
-                launch_skypilot_cluster(provider="aws", gpu_type="L4")
-            with self.assertRaises(RuntimeError):
-                get_skypilot_cluster_status("c1")
-            with self.assertRaises(RuntimeError):
-                terminate_skypilot_cluster("c1")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from control_plane import migrations
-from control_plane.agent_platform import AgentPlatform, InferenceEngineAdapter, TemporalWorkflowAdapter
+from control_plane.agent_platform import AgentPlatform, InferenceEngineAdapter
 from control_plane.database import Database
 from control_plane.db_backend import get_db, _translate_qmarks_to_pg
 from control_plane.durable_scheduler import (
@@ -133,13 +133,7 @@ class ReleaseInvariants(IsolatedDatabaseTestCase):
         time.sleep(0.08)
         self.assertTrue(limiter.allow("a")[0])
 
-    def test_rejected_approval_and_expired_workspace(self):
-        wid = AgentPlatform.create_workspace("tenant", ttl_seconds=-1)["workspace_id"]
-        with self.assertRaises(ValueError):
-            AgentPlatform.save_checkpoint(wid, "other", {})
-        for tenant in ("tenant", "other"):
-            with self.assertRaises(ValueError):
-                AgentPlatform.resume_workspace(wid, tenant)
+    def test_rejected_approval_and_replay_guard(self):
         gid = AgentPlatform.request_approval("tenant", "publish")["gate_id"]
         with self.assertRaises(ValueError):
             AgentPlatform.resolve_approval(gid, "other", True)
@@ -152,11 +146,6 @@ class ReleaseInvariants(IsolatedDatabaseTestCase):
         time.sleep(1.02)
         with self.assertRaises(ValueError):
             AgentPlatform.resolve_approval(expired, "tenant", True)
-
-    def test_temporal_rejects_incomplete_actions_offline(self):
-        for step in ({}, {"action": "sleep"}, {"action": "run_task"}, {"action": "http_check"}):
-            with self.subTest(step=step), self.assertRaises(ValueError):
-                asyncio.run(TemporalWorkflowAdapter.execute_workflow(org_id="org", workflow_name="flow", steps=[step]))
 
     def test_invalid_workflows_leave_no_run(self):
         valid = {"step_id": "a", "action": "compute"}

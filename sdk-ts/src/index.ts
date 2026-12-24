@@ -47,14 +47,6 @@ export class FereldClient {
     return this.request("GET", `/v1/tasks/${encodeURIComponent(taskId)}`);
   }
 
-  async createWorkspace(ttlSeconds = 3600): Promise<Record<string, unknown>> {
-    return this.request("POST", "/v1/agents/workspaces", { ttl_seconds: ttlSeconds });
-  }
-
-  async saveCheckpoint(workspaceId: string, checkpoint: Record<string, unknown>): Promise<Record<string, unknown>> {
-    return this.request("POST", `/v1/agents/workspaces/${encodeURIComponent(workspaceId)}/checkpoint`, { checkpoint });
-  }
-
   async requestApproval(actionName: string, payload: Record<string, unknown> = {}, workspaceId?: string): Promise<Record<string, unknown>> {
     return this.request("POST", "/v1/agents/approvals", {
       action_name: actionName,

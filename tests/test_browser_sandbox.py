@@ -8,26 +8,21 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from control_plane.agent_platform import BrowserSandboxRunner, TemporalWorkflowAdapter
+from control_plane.agent_platform import BrowserSandboxRunner
 
 
 from tests._isolated_db import IsolatedDatabaseTestCase
 
 
 class BrowserSandboxTests(IsolatedDatabaseTestCase):
-    def test_temporal_adapter_and_browser_sandbox_ssrf_guards(self):
-        tcfg = TemporalWorkflowAdapter.build_worker_config(task_queue="agent-q")
-        self.assertEqual(tcfg["task_queue"], "agent-q")
-        self.assertEqual(tcfg["backend"], "temporal")
-        with self.assertRaises(ValueError):
-            TemporalWorkflowAdapter.build_worker_config(task_queue="  ")
-
-        # SSRF and insecure runtime rejections
+    def test_browser_sandbox_ssrf_guards(self):
+        # SSRF and insecure or removed runtime rejections
         for bad_url in ("http://localhost:8000", "http://127.0.0.1/admin", "http://169.254.169.254/latest", "ftp://example.com"):
             with self.assertRaises(ValueError):
                 BrowserSandboxRunner.create_session_spec("org-b", "ws-1", bad_url)
-        with self.assertRaises(ValueError):
-            BrowserSandboxRunner.create_session_spec("org-b", "ws-1", "https://example.com", runtime="docker")
+        for bad_rt in ("docker", "kata", "firecracker"):
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner.create_session_spec("org-b", "ws-1", "https://example.com", runtime=bad_rt)
 
         spec = BrowserSandboxRunner.create_session_spec("org-b", "ws-1", "https://example.com/docs", runtime="gvisor")
         self.assertTrue(spec["headless"])
@@ -51,8 +46,10 @@ class BrowserSandboxTests(IsolatedDatabaseTestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(ValueError):
                     BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="kata")
+                with self.assertRaises(ValueError):
+                    BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="firecracker")
 
         # 3. Verify execution runs strictly in isolated container with hardened flags (not in control plane)
         captured_cmds = []
@@ -140,16 +137,13 @@ class BrowserSandboxTests(IsolatedDatabaseTestCase):
             with self.assertRaises(RuntimeError):
                 BrowserSandboxRunner._resolve_isolated_docker_runtime("gvisor")
         with patch("shutil.which", return_value="/usr/bin/docker"), patch(
-            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"kata-runtime":{}}', stderr="")
+            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"kata-runtime":{},"firecracker":{}}', stderr="")
         ):
-            self.assertEqual(BrowserSandboxRunner._resolve_isolated_docker_runtime("kata"), "kata-runtime")
-            # Requesting firecracker MUST NOT fall back to kata-runtime
-            with self.assertRaises(RuntimeError):
+            # Removed runtimes (kata, firecracker) must fail with ValueError even if installed, never falling back
+            with self.assertRaises(ValueError):
+                BrowserSandboxRunner._resolve_isolated_docker_runtime("kata")
+            with self.assertRaises(ValueError):
                 BrowserSandboxRunner._resolve_isolated_docker_runtime("firecracker")
-        with patch("shutil.which", return_value="/usr/bin/docker"), patch(
-            "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"firecracker":{}}', stderr="")
-        ):
-            self.assertEqual(BrowserSandboxRunner._resolve_isolated_docker_runtime("firecracker"), "firecracker")
         with patch("shutil.which", return_value="/usr/bin/docker"), patch(
             "subprocess.run", return_value=subprocess.CompletedProcess(["docker"], 0, stdout='{"runc":{}}', stderr="")
         ):

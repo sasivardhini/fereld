@@ -42,6 +42,15 @@ Added:
 - Workers can run on [rootless Docker](docs/sandbox-runtimes.md#rootless-docker).
 - The dashboard shows why a task failed. Select a failed task for the full error and its output.
 
+Removed:
+
+- **Kubernetes operator & CRDs:** removed `deploy/k8s/operator.py`, `deploy/k8s/crds/`, and `examples/48_k8s_operator.py` (the Helm chart in `deploy/k8s/helm/` is kept).
+- **Monthly budgets:** removed `/v1/billing/budget` endpoints (limits were saved but never enforced; wallets and Stripe remain experimental).
+- **Agent workspaces:** removed `/v1/agents/workspaces` and pause/resume/checkpoint handlers (approval gates at `/v1/agents/approvals` remain).
+- **Firecracker and Kata sandbox options:** removed `firecracker`, `kata`, `kata-runtime`, and `microvm` runtime options (requests fail closed; `gvisor` remains supported).
+- **SkyPilot cloud launch:** removed `/v1/gpu/skypilot/*` and `/v1/cloud/plan` (GPU inventory at `/v1/gpus` remains).
+- **Temporal workflow adapter:** removed `/v1/workflows/temporal/*` and `control_plane/temporal_workflows.py` (Fereld's own workflows at `/v1/workflows/dag` remain).
+
 ## 1.11.0
 
 - Resume interrupted volume downloads and artifact restores on Linux and macOS. Rerun the same command with the same credentials and destination. The client verifies SHA-256 before replacing a file.

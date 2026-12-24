@@ -75,70 +75,7 @@ class InferenceMeter:
 
 
 class AgentPlatform:
-    """Persistent agent workspaces, pause/resume checkpoints, and human approval gates."""
-
-    @staticmethod
-    def create_workspace(org_id: str, sandbox_id: Optional[str] = None, ttl_seconds: float = 3600.0) -> Dict[str, Any]:
-        wid = f"ws_{uuid.uuid4().hex[:12]}"
-        now = time.time()
-        expires_at = now + ttl_seconds
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                """
-                INSERT INTO agent_workspaces (
-                    workspace_id, org_id, sandbox_id, status, checkpoint_json, expires_at, created_at, updated_at
-                )
-                VALUES (?, ?, ?, 'RUNNING', '{}', ?, ?, ?)
-                """,
-                (wid, org_id or "default-org", sandbox_id, expires_at, now, now),
-            )
-            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (wid,))
-            return dict(cur.fetchone())
-
-    @staticmethod
-    def save_checkpoint(workspace_id: str, org_id: str, checkpoint: Dict[str, Any]) -> Dict[str, Any]:
-        now = time.time()
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "UPDATE agent_workspaces SET checkpoint_json = ?, updated_at = ? WHERE workspace_id = ? AND org_id = ?",
-                (json.dumps(checkpoint), now, workspace_id, org_id),
-            )
-            if cur.rowcount == 0:
-                raise ValueError("Workspace not found")
-            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
-            return dict(cur.fetchone())
-
-    @staticmethod
-    def pause_workspace(workspace_id: str, org_id: str) -> Dict[str, Any]:
-        now = time.time()
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute(
-                "UPDATE agent_workspaces SET status = 'PAUSED', updated_at = ? WHERE workspace_id = ? AND org_id = ?",
-                (now, workspace_id, org_id),
-            )
-            if cur.rowcount == 0:
-                raise ValueError("Workspace not found")
-            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
-            return dict(cur.fetchone())
-
-    @staticmethod
-    def resume_workspace(workspace_id: str, org_id: str) -> Dict[str, Any]:
-        now = time.time()
-        with db_transaction(immediate=True) as (conn, cur):
-            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ? AND org_id = ?", (workspace_id, org_id))
-            row = cur.fetchone()
-            if not row:
-                raise ValueError("Workspace not found")
-            if row["expires_at"] and float(row["expires_at"]) < now:
-                raise ValueError("Workspace expired")
-            cur.execute(
-                "UPDATE agent_workspaces SET status = 'RUNNING', updated_at = ? WHERE workspace_id = ?",
-                (now, workspace_id),
-            )
-            cur.execute("SELECT * FROM agent_workspaces WHERE workspace_id = ?", (workspace_id,))
-            res = dict(cur.fetchone())
-            res["checkpoint"] = json.loads(res["checkpoint_json"])
-            return res
+    """Human approval gates for agent actions."""
 
     @staticmethod
     def _canonical_action_hash(action_name: str, payload: Optional[Dict[str, Any]] = None) -> str:
@@ -282,174 +219,6 @@ class AgentPlatform:
                 raise PermissionError("Approval gate already consumed")
             cur.execute("SELECT * FROM approval_gates WHERE gate_id = ?", (gate_id,))
             return dict(cur.fetchone())
-
-
-class TemporalWorkflowAdapter:
-    """Run platform-defined workflows on the operator's Temporal service."""
-
-    @staticmethod
-    def is_temporal_available() -> bool:
-        try:
-            import temporalio  # noqa: F401
-            return True
-        except ImportError:
-            return False
-
-    @classmethod
-    def build_worker_config(cls, task_queue: str, namespace: str = "default", address: str = "127.0.0.1:7233") -> Dict[str, Any]:
-        if not task_queue or not task_queue.strip():
-            raise ValueError("task_queue is required")
-        return {
-            "backend": "temporal",
-            "temporalio_installed": cls.is_temporal_available(),
-            "address": address,
-            "namespace": namespace,
-            "task_queue": task_queue.strip(),
-        }
-
-    @classmethod
-    async def _connect(cls, namespace: str) -> Any:
-        import os
-
-        address = os.getenv("FERELD_TEMPORAL_ADDRESS", "").strip()
-        if not (address and cls.is_temporal_available()):
-            raise RuntimeError("Temporal service address and temporalio SDK are required")
-        from temporalio.client import Client
-        from temporalio.service import RPCError
-
-        try:
-            return await Client.connect(address, namespace=namespace)
-        except RPCError as exc:
-            raise RuntimeError("Temporal connection failed") from exc
-
-    @classmethod
-    async def execute_workflow(
-        cls,
-        *,
-        org_id: str,
-        workflow_name: str,
-        steps: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
-        import os
-        from .database import Database
-
-        if not isinstance(workflow_name, str) or not workflow_name.strip() or len(workflow_name) > 200:
-            raise ValueError("Temporal workflow_name must contain 1 to 200 characters")
-        if not isinstance(steps, list) or not 1 <= len(steps) <= 100:
-            raise ValueError("Temporal workflows require 1 to 100 steps")
-        durations: List[int] = []
-        all_sleep = True
-        for step in steps:
-            if not isinstance(step, dict) or "action" not in step:
-                raise ValueError("Temporal steps must be objects with an 'action'")
-            action = step["action"]
-            if action == "sleep":
-                if set(step) != {"action", "seconds"}:
-                    raise ValueError("Temporal sleep steps must specify only action and seconds")
-                duration = step["seconds"]
-                if type(duration) is not int or not 1 <= duration <= 86400:
-                    raise ValueError("Temporal sleep duration must be an integer from 1 to 86400 seconds")
-                durations.append(duration)
-            elif action in ("http_check", "run_task"):
-                all_sleep = False
-                if action == "http_check" and not str(step.get("url") or "").startswith(("http://", "https://")):
-                    raise ValueError("Temporal http_check step requires an http/https url")
-                if action == "run_task" and not str(step.get("payload_b64") or "").strip():
-                    raise ValueError("Temporal run_task step requires payload_b64")
-            else:
-                raise ValueError("Temporal steps must use action 'sleep', 'http_check', or 'run_task'")
-
-        namespace = os.getenv("FERELD_TEMPORAL_NAMESPACE", "default")
-        task_queue = os.getenv("FERELD_TEMPORAL_TASK_QUEUE", "fereld-workflows")
-        client = await cls._connect(namespace)
-        from temporalio.common import WorkflowIDReusePolicy
-        from temporalio.service import RPCError
-        from .temporal_workflows import FereldTimerWorkflow, FereldWorkloadWorkflow
-
-        workflow_id = f"om-wf-{uuid.uuid4().hex}"
-        resource = {"namespace": namespace, "task_queue": task_queue, "workflow_name": workflow_name}
-        Database.save_provider_resource("temporal", workflow_id, org_id, resource)
-        try:
-            if all_sleep:
-                handle = await client.start_workflow(
-                    FereldTimerWorkflow.run,
-                    durations,
-                    id=workflow_id,
-                    task_queue=task_queue,
-                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                )
-            else:
-                tenant_steps = [{**s, "org_id": org_id} if s.get("action") == "run_task" else s for s in steps]
-                handle = await client.start_workflow(
-                    FereldWorkloadWorkflow.run,
-                    tenant_steps,
-                    id=workflow_id,
-                    task_queue=task_queue,
-                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-                )
-        except RPCError as exc:
-            raise RuntimeError(f"Temporal workflow start failed for {workflow_id}") from exc
-        return {
-            "backend": "temporal",
-            "org_id": org_id,
-            "workflow_id": workflow_id,
-            "run_id": handle.result_run_id,
-            "namespace": namespace,
-            "task_queue": task_queue,
-            "status": "STARTED",
-        }
-
-    @classmethod
-    async def create_temporal_worker(cls) -> Any:
-        import os
-
-        namespace = os.getenv("FERELD_TEMPORAL_NAMESPACE", "default")
-        client = await cls._connect(namespace)
-        from temporalio.worker import Worker
-        from .temporal_workflows import (
-            FereldTimerWorkflow,
-            FereldWorkloadWorkflow,
-            execute_fereld_step_activity,
-        )
-
-        return Worker(
-            client,
-            task_queue=os.getenv("FERELD_TEMPORAL_TASK_QUEUE", "fereld-workflows"),
-            workflows=[FereldTimerWorkflow, FereldWorkloadWorkflow],
-            activities=[execute_fereld_step_activity],
-        )
-
-    @classmethod
-    async def _get_workflow_handle(cls, workflow_id: str, org_id: str) -> Any:
-        from .database import Database
-
-        resource = Database.get_provider_resource("temporal", workflow_id, org_id)
-        if resource is None:
-            raise PermissionError("Temporal workflow not found for organization")
-        client = await cls._connect(resource["namespace"])
-        return client.get_workflow_handle(workflow_id)
-
-    @classmethod
-    async def get_workflow_status(cls, workflow_id: str, *, org_id: str) -> Dict[str, Any]:
-        handle = await cls._get_workflow_handle(workflow_id, org_id)
-        from temporalio.service import RPCError
-
-        try:
-            desc = await handle.describe()
-        except RPCError as exc:
-            raise RuntimeError(f"Temporal workflow status failed for {workflow_id}") from exc
-        return {"workflow_id": workflow_id, "org_id": org_id, "status": desc.status.name}
-
-    @classmethod
-    async def cancel_workflow(cls, workflow_id: str, *, org_id: str) -> Dict[str, Any]:
-        handle = await cls._get_workflow_handle(workflow_id, org_id)
-        from temporalio.service import RPCError
-
-        try:
-            await handle.cancel()
-        except RPCError as exc:
-            raise RuntimeError(f"Temporal workflow cancellation failed for {workflow_id}") from exc
-        return {"workflow_id": workflow_id, "org_id": org_id, "status": "CANCEL_REQUESTED"}
 
 
 class InferenceEngineAdapter:
@@ -903,8 +672,8 @@ class BrowserSandboxRunner:
         allowed_domains: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         safe_url = cls.validate_target_url(target_url)
-        if runtime not in ("gvisor", "kata", "firecracker"):
-            raise ValueError(f"Browser sandbox requires isolated runtime, got '{runtime}'")
+        if runtime != "gvisor":
+            raise ValueError(f"Browser sandbox requires gVisor ('gvisor') runtime, got '{runtime}'")
         clean_domains = [d.strip().lower().lstrip(".") for d in (allowed_domains or []) if d and d.strip()]
         return {
             "session_id": f"brw_{uuid.uuid4().hex[:12]}",
@@ -948,16 +717,7 @@ class BrowserSandboxRunner:
             if "runsc" not in runtimes:
                 raise RuntimeError("Isolation policy fail-closed: gVisor ('runsc') runtime is not available on this host")
             return "runsc"
-        if runtime == "kata":
-            for candidate in ("kata", "kata-runtime"):
-                if candidate in runtimes:
-                    return candidate
-            raise RuntimeError("Isolation policy fail-closed: Kata ('kata'/'kata-runtime') runtime is not available on this host")
-        if runtime == "firecracker":
-            if "firecracker" in runtimes:
-                return "firecracker"
-            raise RuntimeError("Isolation policy fail-closed: Firecracker ('firecracker') runtime is not available on this host")
-        raise ValueError(f"Unsupported browser sandbox runtime: '{runtime}'")
+        raise ValueError(f"Unsupported or removed browser sandbox runtime: '{runtime}' (use 'gvisor')")
 
     @staticmethod
     def _build_sandbox_browser_script(target_url: str, selector: Optional[str], timeout_ms: int, allowed_domains: List[str]) -> str:

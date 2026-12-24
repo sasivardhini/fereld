@@ -7,7 +7,7 @@ from pathlib import Path
 from control_plane import config
 from control_plane.agent_platform import AgentPlatform, InferenceMeter
 from control_plane.database import init_db
-from control_plane.gpu_manager import GPUInventoryManager, build_skypilot_task_yaml
+from control_plane.gpu_manager import GPUInventoryManager
 from control_plane.observability import export_diagnostic_bundle, json_log_record, redact_secrets
 
 
@@ -25,7 +25,7 @@ class TestGpuInferenceObservability(unittest.TestCase):
         config.DB_PATH = self._orig_db_path
         self._tmp.cleanup()
 
-    def test_gpu_uuid_allocation_vram_placement_and_skypilot_spend_guard(self):
+    def test_gpu_uuid_allocation_and_vram_placement(self):
         GPUInventoryManager.register_worker_gpus(
             "w-gpu-1",
             [
@@ -47,13 +47,7 @@ class TestGpuInferenceObservability(unittest.TestCase):
         alloc3 = GPUInventoryManager.allocate_gpu("task-llm-2", required_vram_mb=60000)
         self.assertEqual(len(alloc3), 1)
 
-        # SkyPilot plan succeeds under spend cap, fails above spend cap
-        plan = build_skypilot_task_yaml(provider="aws", gpu_type="A100", max_hourly_usd=5.0, estimated_hourly_usd=2.5)
-        self.assertEqual(plan["status"], "PLANNED_DRY_RUN")
-        with self.assertRaises(ValueError):
-            build_skypilot_task_yaml(provider="aws", gpu_type="H100", max_hourly_usd=5.0, estimated_hourly_usd=12.0)
-
-    def test_inference_metering_integrity_and_agent_workspaces(self):
+    def test_inference_metering_integrity_and_approvals(self):
         InferenceMeter.record_token_usage("org-inf", "llama-3-70b", 120, 45, ttft_ms=32.5)
         summary = InferenceMeter.get_usage_summary("org-inf")
         self.assertEqual(summary["total_tokens"], 165)
@@ -63,14 +57,7 @@ class TestGpuInferenceObservability(unittest.TestCase):
         self.assertTrue(InferenceMeter.verify_artifact_sha256(blob, digest))
         self.assertFalse(InferenceMeter.verify_artifact_sha256(blob, "deadbeef"))
 
-        ws = AgentPlatform.create_workspace("org-inf", sandbox_id="sb-1", ttl_seconds=600.0)
-        AgentPlatform.save_checkpoint(ws["workspace_id"], "org-inf", {"step": 3, "files": ["main.py"]})
-        AgentPlatform.pause_workspace(ws["workspace_id"], "org-inf")
-        resumed = AgentPlatform.resume_workspace(ws["workspace_id"], "org-inf")
-        self.assertEqual(resumed["status"], "RUNNING")
-        self.assertEqual(resumed["checkpoint"]["step"], 3)
-
-        gate = AgentPlatform.request_approval("org-inf", "deploy_prod", {"env": "prod"}, workspace_id=ws["workspace_id"])
+        gate = AgentPlatform.request_approval("org-inf", "deploy_prod", {"env": "prod"})
         self.assertEqual(gate["status"], "PENDING")
         resolved = AgentPlatform.resolve_approval(gate["gate_id"], "org-inf", approved=True, actor_id="admin-1")
         self.assertEqual(resolved["status"], "APPROVED")

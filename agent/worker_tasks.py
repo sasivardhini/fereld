@@ -300,9 +300,13 @@ fn(*args, **kwargs)
                     res_tags.append(f"Port: {p}->{p}")
             res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
 
-            # Genuine Runtime Isolation (Fail-Closed on Unsupported Runtimes)
+            # Genuine Runtime Isolation (Fail-Closed on Unsupported or Removed Runtimes)
             sandbox = (task_data.get("sandbox") or "docker").lower().strip()
-            if sandbox in ("gvisor", "kata", "firecracker", "microvm"):
+            if sandbox in ("kata", "kata-runtime", "firecracker", "microvm"):
+                raise RuntimeError(
+                    f"Isolation policy fail-closed: '{sandbox}' runtime option has been removed; use 'gvisor'."
+                )
+            if sandbox == "gvisor":
                 available_runtimes = {}
                 try:
                     info = await loop.run_in_executor(None, self.docker_client.info)
@@ -310,34 +314,11 @@ fn(*args, **kwargs)
                 except Exception:
                     available_runtimes = {}
 
-                if sandbox == "gvisor":
-                    if "runsc" not in available_runtimes:
-                        raise RuntimeError(
-                            "Isolation policy fail-closed: gVisor ('runsc') runtime was requested but is not installed on this worker."
-                        )
-                    extra_run_kwargs["runtime"] = available_runtimes["runsc"]
-                elif sandbox == "kata":
-                    kata_rt = available_runtimes.get("kata") or available_runtimes.get("kata-runtime")
-                    if not kata_rt:
-                        raise RuntimeError(
-                            "Isolation policy fail-closed: Kata ('kata'/'kata-runtime') runtime was requested but is not installed on this worker."
-                        )
-                    extra_run_kwargs["runtime"] = kata_rt
-                elif sandbox == "firecracker":
-                    fc_rt = available_runtimes.get("firecracker")
-                    if not fc_rt:
-                        raise RuntimeError(
-                            "Isolation policy fail-closed: Firecracker ('firecracker') runtime was requested but is not installed on this worker."
-                        )
-                    extra_run_kwargs["runtime"] = fc_rt
-                else:
-                    kata_rt = available_runtimes.get("kata") or available_runtimes.get("kata-runtime")
-                    fc_rt = available_runtimes.get("firecracker")
-                    if not kata_rt and not fc_rt:
-                        raise RuntimeError(
-                            f"Isolation policy fail-closed: '{sandbox}' isolation requires Kata Containers or Firecracker, which is not installed on this worker."
-                        )
-                    extra_run_kwargs["runtime"] = fc_rt or kata_rt
+                if "runsc" not in available_runtimes:
+                    raise RuntimeError(
+                        "Isolation policy fail-closed: gVisor ('runsc') runtime was requested but is not installed on this worker."
+                    )
+                extra_run_kwargs["runtime"] = available_runtimes["runsc"]
 
                 extra_run_kwargs["security_opt"] = ["no-new-privileges:true"]
                 extra_run_kwargs["cap_drop"] = ["ALL"]

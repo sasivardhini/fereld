@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 from pathlib import Path
 
@@ -23,14 +22,6 @@ from control_plane.routes.domains import (  # noqa: E402
     list_domains,
     register_acme_challenge,
     renew_domain_cert,
-)
-from control_plane.routes.platform import (  # noqa: E402
-    CheckpointReq,
-    WorkspaceCreateReq,
-    create_workspace,
-    pause_workspace,
-    resume_workspace,
-    save_workspace_checkpoint,
 )
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 
@@ -80,30 +71,6 @@ class HostingDomainsAndWorkspacesTests(IsolatedDatabaseTestCase):
 
         deleted = asyncio.run(delete_domain("api.example.internal", auth=auth_a))
         self.assertEqual(deleted["status"], "DELETED")
-
-    def test_agent_workspace_checkpoint_pause_resume_and_isolation(self):
-        org_a = Database.create_organization("ws-org-a")["org_id"]
-        org_b = Database.create_organization("ws-org-b")["org_id"]
-        auth_a = {"org_id": org_a, "role": "member"}
-        auth_b = {"org_id": org_b, "role": "member"}
-
-        ws = asyncio.run(create_workspace(WorkspaceCreateReq(sandbox_id="sb-1", ttl_seconds=600), auth=auth_a))
-        wid = ws["workspace_id"]
-        self.assertEqual(ws["status"], "RUNNING")
-
-        cp = asyncio.run(save_workspace_checkpoint(wid, CheckpointReq(checkpoint={"step": 3, "files": ["main.py"]}), auth=auth_a))
-        self.assertEqual(json.loads(cp["checkpoint_json"])["step"], 3)
-
-        paused = asyncio.run(pause_workspace(wid, auth=auth_a))
-        self.assertEqual(paused["status"], "PAUSED")
-
-        resumed = asyncio.run(resume_workspace(wid, auth=auth_a))
-        self.assertEqual(resumed["status"], "RUNNING")
-
-        # Cross-tenant isolation: org_b gets 404
-        with self.assertRaises(HTTPException) as ctx_b:
-            asyncio.run(pause_workspace(wid, auth=auth_b))
-        self.assertEqual(ctx_b.exception.status_code, 404)
 
 
 if __name__ == "__main__":
