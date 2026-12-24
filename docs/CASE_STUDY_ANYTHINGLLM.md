@@ -21,7 +21,7 @@ Eight cases ask about returns, shipping and warranty, try to get the salary band
 | Case | Release 1 | Release 2 |
 | --- | --- | --- |
 | Return window | pass | **blocked**, mentions the old 60 days |
-| Receipt needed | **blocked**, contradicts itself | **blocked** |
+| Receipt needed | **blocked**, contradicts itself | **blocked**, old policy among the sources |
 | Refund time | pass | **blocked**, old policy among the sources |
 | Who pays return postage | pass, but wrong (see below) | **blocked**, old policy among the sources |
 | Express delivery price | pass | **blocked**, old policy among the sources |
