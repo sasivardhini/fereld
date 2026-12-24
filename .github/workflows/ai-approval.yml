@@ -35,7 +35,7 @@ jobs:
         run: |
           git ls-files --error-unmatch -- "$SUITE" "$BASELINE"
           fereld verify-ai "$SUITE" --baseline "$BASELINE" --release "$GITHUB_SHA" --no-history --json --out "$RUNNER_TEMP/decision.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: release-decision
