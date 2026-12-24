@@ -1,0 +1,43 @@
+name: Fereld AI release check
+description: Fail the job when an AI assistant gives a wrong answer, source or permission
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  suite:
+    description: Path to the suite file
+    required: true
+  baseline:
+    description: Approved baseline the suite must match
+    default: ""
+  release:
+    description: Release name shown in the report
+    default: ${{ github.sha }}
+  report:
+    description: Where to write an HTML report. When empty, the report goes to the job summary
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.11"
+    - name: Check the assistant
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SUITE: ${{ inputs.suite }}
+        BASELINE: ${{ inputs.baseline }}
+        RELEASE: ${{ inputs.release }}
+        REPORT: ${{ inputs.report }}
+      run: |
+        python -m venv "$RUNNER_TEMP/fereld-verify"
+        bin="$RUNNER_TEMP/fereld-verify/bin"
+        "$bin/pip" install --quiet "$ACTION_PATH"
+        args=("$SUITE" --release "$RELEASE" --no-history)
+        if [ -n "$BASELINE" ]; then args+=(--baseline "$BASELINE"); fi
+        if [ -n "$REPORT" ]; then
+          "$bin/fereld-verify" "${args[@]}" --html --out "$REPORT"
+        else
+          "$bin/fereld-verify" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi

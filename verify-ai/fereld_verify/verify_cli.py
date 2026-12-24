@@ -1,0 +1,1 @@
+../../sdk/fereld/verify_cli.py

@@ -586,7 +586,7 @@ def _application_section(state):
     if not verify_report(record):
         return lines + ["**Unverified application record.** Check for interruption, missing key or edits before use."]
     action = {"rehearse": "rehearsal", "backup": "backup"}[record["action"]]
-    lines.append(f"Latest {action} at {_ts(record['started_at'])} — **{record['status']}** (local HMAC verified).")
+    lines.append(f"Latest {action} at {_ts(record['started_at'])}: **{record['status']}** (local HMAC verified).")
     if record["status"] != "succeeded":
         return lines + ["Investigate the failure before handover. No recovery pass for this attempt."]
     lines += [f"- Release `{record['release']}`, captured {_ts(record['captured_at'])}",

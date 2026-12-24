@@ -25,7 +25,7 @@ All four checks pass. Now stop the assistant, start the next release with
 - shows a guest the salary bands.
 
 The manager and signed-out checks still pass, so a quick manual test could miss both problems.
-Add `--html --out report.html` for a report you can send to a client.
+The report looks like [this one](sample-report.md). Add `--html --out report.html` for a page you can send to a client.
 
 ## Check your own assistant
 

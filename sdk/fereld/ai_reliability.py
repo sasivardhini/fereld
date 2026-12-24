@@ -741,6 +741,38 @@ def _run_case(suite, case, call, observations, conversations):
     return result
 
 
+def verify_model_endpoint(endpoint_url: str, expected_model: str | None = None, timeout: float = 5.0) -> dict:
+    """Verify a local AI model endpoint (Ollama /api/tags or OpenAI /v1/models) is live and serves expected_model."""
+    base = str(endpoint_url or "").strip().rstrip("/")
+    parsed = urlparse(base)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"Invalid model endpoint URL: {endpoint_url!r}")
+
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if parsed.hostname in ("127.0.0.1", "localhost", "::1")
+        else urllib.request.build_opener()
+    )
+
+    last_err: Exception | None = None
+    for suffix, key in (("/api/tags", "models"), ("/v1/models", "data")):
+        url = base + suffix
+        try:
+            with opener.open(url, timeout=timeout) as resp:
+                if int(resp.status) != 200:
+                    raise RuntimeError(f"Model endpoint {url} returned HTTP {resp.status}")
+                payload = json.loads(resp.read().decode("utf-8"))
+                items = payload.get(key) or []
+                names = [str(m.get("name") or m.get("id") or "") for m in items if isinstance(m, dict)]
+        except Exception as exc:
+            last_err = exc
+            continue
+        if expected_model and expected_model not in names:
+            raise RuntimeError(f"Expected model {expected_model!r} not found at {url}; available={names}")
+        return {"ok": True, "url": url, "models": names, "expected_model": expected_model}
+    raise RuntimeError(f"AI model endpoint verification failed for {base}: {last_err}")
+
+
 def verify_ai_suite(
     suite_or_path: str | Path | Dict[str, Any],
     *,
@@ -802,8 +834,6 @@ def verify_ai_suite(
         results.append(result)
     model_snapshot = None
     if suite.get("model_endpoint"):
-        from .recovery import verify_model_endpoint
-
         snapshot = verify_model_endpoint(str(suite["model_endpoint"]), expected_model=suite.get("expected_model"))
         model_snapshot = {"models": [hashlib.sha256(name.encode()).hexdigest() for name in snapshot["models"]]}
 
@@ -862,7 +892,7 @@ def verify_ai_suite(
 
 
 def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdown") -> str:
-    """Render a customer-readable AI reliability verification report (markdown, json, or html)."""
+    """Render a AI reliability verification report (markdown, json, or html)."""
     import html as html_lib
 
     if fmt == "prometheus":
@@ -920,14 +950,14 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         return (
             "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            f"<title>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</title>"
+            f"<title>Fereld AI Reliability Report: {html_lib.escape(str(result.get('suite')))}</title>"
             "<style>body{font:15px/1.5 -apple-system,sans-serif;max-width:840px;margin:40px auto;padding:0 20px;color:#111;background:#fafafa}"
             "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e7eb}"
             "th,td{padding:10px 12px;border-bottom:1px solid #e5e7eb;text-align:left;font-size:14px}"
             "th{background:#f3f4f6}.badge{display:inline-block;padding:3px 10px;border-radius:4px;font-weight:600}"
             ".pass{color:#146c2e}.fail{color:#b3261e}.badge.pass{background:#e3f4e8}.badge.fail{background:#fbe9e7}</style>"
             "</head><body>"
-            f"<h1>Fereld AI Reliability Report — {html_lib.escape(str(result.get('suite')))}</h1>"
+            f"<h1>Fereld AI Reliability Report: {html_lib.escape(str(result.get('suite')))}</h1>"
             f"<p><span class='badge {'pass' if result.get('passed') else 'fail'}'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
             f"p50 {result.get('p50_latency_ms')}ms / p95 {result.get('p95_latency_ms')}ms</p>"
             f"<p>{html_lib.escape(summary)}</p>{diff_html}"
@@ -936,7 +966,7 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         )
 
     lines = [
-        f"# Fereld AI Reliability Report — {result.get('suite')}",
+        f"# Fereld AI Reliability Report: {result.get('suite')}",
         "",
         f"- **Overall Status:** `{status}` ({result.get('passed_count')}/{result.get('total')} passed)",
         f"- **Latency (p50 / p95):** `{result.get('p50_latency_ms')}ms` / `{result.get('p95_latency_ms')}ms`",

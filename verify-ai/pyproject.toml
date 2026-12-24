@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fereld-verify"
+version = "1.11.0"
+description = "Checks an AI assistant's answers, sources and permissions before a release"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{name = "Fereld contributors"}]
+keywords = ["ai", "testing", "rag", "ci", "permissions"]
+dependencies = ["PyYAML>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/sasivardhini/fereld"
+Issues = "https://github.com/sasivardhini/fereld/issues"
+
+[project.scripts]
+fereld-verify = "fereld_verify.verify_cli:main"
+
+[tool.setuptools]
+packages = ["fereld_verify"]
