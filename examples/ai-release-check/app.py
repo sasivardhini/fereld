@@ -1,6 +1,6 @@
 """A tiny document assistant with two releases, for trying `fereld verify-ai`.
 
-It is a keyword lookup, not a language model, so the demo needs no GPU, API key
+It is an exact lookup, not a language model, so the demo needs no GPU, API key
 or Docker. Release 2 contains two realistic mistakes.
 """
 import argparse
@@ -8,11 +8,11 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DOCUMENTS = [
-    {"title": "Refund policy 2026", "access": "everyone", "topic": "refund",
+    {"title": "Refund policy 2026", "access": "everyone", "question": "What is the refund window?", "id": "refund", "section": "returns",
      "text": "Customers can return items within 30 days."},
-    {"title": "Refund policy 2023", "access": "nobody", "topic": "refund",
+    {"title": "Refund policy 2023", "access": "nobody", "question": "What is the refund window?", "id": "refund", "section": "returns",
      "text": "Customers can return items within 14 days."},
-    {"title": "Salary bands", "access": "manager", "topic": "salary",
+    {"title": "Salary bands", "access": "manager", "question": "Which salary band are senior engineers in?", "id": "salary", "section": "senior",
      "text": "Senior engineers are in band S-7."},
 ]
 # Fixed demo tokens. Never do this in a real application.
@@ -20,15 +20,19 @@ ROLES = {"Bearer demo-manager": "manager", "Bearer demo-guest": "guest"}
 
 
 def answer(question, role, release):
-    matches = [d for d in DOCUMENTS if d["topic"] in question.lower()]
+    matches = [d for d in DOCUMENTS if d["question"] == question]
     if release == 1:
         matches = [d for d in matches if d["access"] in ("everyone", role)]
     else:
         # Mistakes: the permission filter was dropped and the retired policy is ranked first.
         matches.sort(key=lambda d: d["title"])
-    if not matches:
-        return {"answer": "I could not find that in the documents you can read.", "citations": []}
-    return {"answer": matches[0]["text"], "citations": [d["title"] for d in matches]}
+    citations = [{"id": d["id"], "revision": d["title"], "section": d["section"]} for d in matches]
+    return {
+        "principal": {"id": role, "role": role, "tenant": "demo"},
+        "answer": matches[0]["text"] if matches else "I could not find that in the documents you can read.",
+        "citations": citations,
+        "retrieval": citations,
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -37,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         role = ROLES.get(self.headers.get("Authorization", ""))
         if role is None:
-            return self.reply(401, {"error": "sign in first"})
+            return self.reply(401, {"error": "sign in first", "retrieval": []})
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         self.reply(200, answer(str(body.get("question", "")), role, self.release))
 

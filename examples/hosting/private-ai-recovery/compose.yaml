@@ -32,7 +32,7 @@ services:
     volumes:
       - type: volume
         source: models
-        target: /root/.ollama
+        target: /root/.ollama/models
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 3s

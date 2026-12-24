@@ -101,7 +101,7 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
                     if None in row or None in row.values():
                         raise ValueError("Invalid CSV row")
                     data["cases"].append({
-                        k: v if k in {"id", "name", "identity", "question", "expected_answer_exact", "method",
+                        k: v if k in {"id", "name", "identity", "question", "expected_answer_exact", "answer_source", "method",
                                      "endpoint", "answer_field", "citations_field", "retrieval_field", "conversation"} else json.loads(v)
                         for k, v in row.items() if v != ""
                     })
@@ -157,6 +157,12 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
         required = case.get("required_sources", [])
         if not isinstance(required, list) or any(k not in sources for k in required):
             raise ValueError("Unknown or invalid required_sources")
+        if "answer_source" in case:
+            key = case["answer_source"]
+            if key not in required or not isinstance(sources[key].get("body"), str) or not sources[key]["body"].strip():
+                raise ValueError("answer_source requires a reviewed passage in required_sources")
+            if "expected_answer_exact" in case:
+                raise ValueError("Choose one exact answer source")
         if "retrieval_field" in case or "retrieval_field" in data:
             if not sources or not (case.get("retrieval_field", data.get("retrieval_field"))):
                 raise ValueError("Retrieval checks require a field and source inventory")
@@ -165,7 +171,62 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+def _require_approval_evidence(suite: Dict[str, Any]) -> None:
+    """An approval binds exact claims to authenticated controls and reviewed sources."""
+    if _ENV_VAR_RE.search(json.dumps(suite)):
+        raise ValueError("Resolve all suite environment variables before approval")
+    inventory = suite.get("sources", {})
+    identities = suite.get("identities", {})
+    positives = 0
+    for case in suite["cases"]:
+        cid = case.get("id") or case["name"]
+        role = case.get("identity", "default")
+        cfg = identities.get(role) or {}
+        if role not in ("default", "anonymous") and role not in identities:
+            raise ValueError(f"{cid}: unknown identity")
+        status = case.get("expected_status", 200)
+        statuses = status if isinstance(status, list) else [status]
+        if not statuses or any(type(code) is not int for code in statuses):
+            raise ValueError(f"{cid}: invalid expected status")
+        if set(statuses) <= {401, 403}:
+            if cfg and not cfg.get("expect_rejected") and not cfg.get("principal"):
+                raise ValueError(f"{cid}: authenticated denial requires a principal control")
+            continue
+        if not all(200 <= code < 300 for code in statuses):
+            raise ValueError(f"{cid}: separate successful responses from denials")
+        positives += 1
+        if (cfg or role not in ("default", "anonymous")) and not cfg.get("principal"):
+            raise ValueError(f"{cid}: authenticated approval requires a principal")
+        required = case.get("required_sources", [])
+        if (case.get("expected_citations") or case.get("allowed_citations")
+                or suite.get("allowed_citations")) and not required:
+            raise ValueError(f"{cid}: citation approval requires versioned required_sources")
+        if case.get("allow_extra_citations"):
+            raise ValueError(f"{cid}: unreviewed citations cannot be approved")
+        for key in required:
+            doc = inventory[key]
+            if role not in doc["identities"] or not isinstance(doc.get("section"), str) or not doc["section"].strip():
+                raise ValueError(f"{cid}: sources require an authorized identity and section")
+        field = case.get("answer_field") or suite.get("answer_field")
+        exact = case.get("expected_answer_exact")
+        fields = case.get("expected_json_fields", {})
+        if not isinstance(fields, dict):
+            raise ValueError(f"{cid}: invalid structured claims")
+        if not isinstance(field, str) or not field.strip():
+            raise ValueError(f"{cid}: an explicit answer field is required")
+        fact = fields.get(field)
+        passage = case.get("answer_source")
+        if not (isinstance(exact, str) and exact.strip()
+                or isinstance(fact, (int, float, bool))
+                or isinstance(fact, str) and fact.strip() or passage):
+            raise ValueError(f"{cid}: approval requires an exact answer or typed answer field")
+    if not positives:
+        raise ValueError("Approval requires a successful control")
+
+
 def _extract_dotted(obj: Any, path: str) -> tuple[bool, Any]:
+    if path == "$":
+        return True, obj
     cur = obj
     for part in path.split("."):
         if isinstance(cur, dict) and part in cur:
@@ -325,7 +386,7 @@ def _contains_exact_token(text: str, token: str) -> bool:
 def _wording_problem(answer: str, expected: Any, *, exact: bool) -> Optional[str]:
     """Check one expected entry: a single wording, or a list of wordings of which any one is enough."""
     wordings = [str(w) for w in (expected if isinstance(expected, list) else [expected])]
-    found = [w for w in wordings if (_contains_exact_token(answer, w) if exact else w.lower() in answer.lower())]
+    found = [w for w in wordings if (_contains_exact_token(answer, w) if exact or any(c.isdigit() for c in w) else w.lower() in answer.lower())]
     if not found or any(_contains_negated_term(answer, w) for w in found):
         return "Required wording missing or negated"
     return None
@@ -350,6 +411,13 @@ def _diagnose(stage: str, reason: str) -> Dict[str, str]:
         "reason": reason,
         "remediation": remediations.get(stage, "Inspect application logs and rerun verification."),
     }
+
+
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Ambiguous response")
+    return obj
 
 
 def evaluate_case(
@@ -382,9 +450,11 @@ def evaluate_case(
         stage = "auth_or_permission_leak" if set(statuses) & {401, 403} else "endpoint_error"
         return fail(stage, "Unexpected HTTP status")
     try:
-        parsed = json.loads(raw_body)
+        parsed = json.loads(raw_body, object_pairs_hook=_unique_fields)
     except json.JSONDecodeError:
         parsed = None
+    except ValueError:
+        return fail("schema_error", "Ambiguous response fields")
     answer_field = case.get("answer_field") or default_answer_field
     citations_field = case.get("citations_field") or default_citations_field
     answer = _extract_answer(parsed, raw_body, answer_field)
@@ -415,8 +485,14 @@ def evaluate_case(
             if not field:
                 continue
             ok, docs = _extract_dotted(parsed, field)
-            if not ok and not success and kind == "sources" and not case.get("required_sources"):
-                continue
+            if not success and kind == "sources" and not case.get("required_sources"):
+                # A top-level list on success can become a JSON error object on denial.
+                if field == "$" and isinstance(parsed, dict):
+                    if _response_citations(parsed):
+                        return fail("auth_or_permission_leak", "Unexpected citations on denial")
+                    continue
+                if not ok:
+                    continue
             if not isinstance(docs, list):
                 return fail("schema_error", "Missing or invalid " + kind + " array")
             seen = {}
@@ -426,6 +502,8 @@ def evaluate_case(
                     return fail("unapproved_citation", "Unlisted document in " + kind)
                 if key in seen or doc.get("revision") != inventory[key]["revision"]:
                     return fail("revision_mismatch", "Duplicate or stale revision in " + kind)
+                if any(doc.get(k) != inventory[key][k] for k in ("section", "body") if k in inventory[key]):
+                    return fail("citation_mismatch", "Source section or passage mismatch")
                 if role not in inventory[key]["identities"]:
                     return fail("auth_or_permission_leak", "Unauthorized document in " + kind)
                 seen[key] = doc["revision"]
@@ -440,16 +518,22 @@ def evaluate_case(
     if citations_field and success and (required or allowed is not None or case.get("forbidden_citations")):
         if not isinstance(_extract_dotted(parsed, citations_field)[1], list):
             return fail("schema_error", "Missing or invalid citation field")
+
+    def matches_label(label, expected):
+        return label == str(expected) or (inventory is None and label.rpartition(", ")[2] == str(expected))
+
     for label in required:
-        if not any(_contains_exact_token(c, str(label)) for c in citations):
+        if not any(matches_label(c, label) for c in citations):
             return fail("citation_mismatch" if citations else "retrieval_missing", "Expected citation absent")
     approved = [*required, *(allowed or [])]
     if (approved or allowed is not None) and not case.get("allow_extra_citations"):
-        if any(not any(_contains_exact_token(c, str(a)) for c in item for a in approved) for item in items):
+        if any(not any(matches_label(c, a) for c in item for a in approved) for item in items):
             return fail("unapproved_citation", "Unapproved citation")
     if inventory is None and (required or allowed is not None):
         result["sources"] = "labels_only"
     exact = case.get("expected_answer_exact")
+    if inventory is not None and "answer_source" in case:
+        exact = inventory[case["answer_source"]]["body"]
     positive = exact is not None or any(case.get(k) for k in _ANSWER_LIST_KEYS)
     if answer_field and (positive or (success and case.get("forbidden_answer_terms"))):
         if not isinstance(_extract_dotted(parsed, answer_field)[1], str):
@@ -461,6 +545,8 @@ def evaluate_case(
             problem = _wording_problem(answer, term, exact=key == "expected_answer_tokens")
             if problem:
                 return fail("negated_or_wrong_answer", problem)
+    if answer_field and answer_field in (case.get("expected_json_fields") or {}):
+        result["answer"] = "structured"
     if positive or case.get("forbidden_answer_terms"):
         result["answer"] = "checked" if positive else "restricted_terms_only"
     if case.get("max_latency_ms") is not None and latency_ms > float(case["max_latency_ms"]):
@@ -676,6 +762,8 @@ def verify_ai_suite(
         raise ValueError("Cannot override an approved contract")
     if approve_baseline and Path(approve_baseline).exists():
         raise FileExistsError("Approval already exists")
+    if baseline or approve_baseline:
+        _require_approval_evidence(suite)
     minimum = suite.get("repeat", 1)
     if baseline:
         approved = json.loads(Path(baseline).read_text(encoding="utf-8"))

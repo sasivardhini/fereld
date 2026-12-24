@@ -1,5 +1,7 @@
 # Reference private AI app: full recovery drill
 
+Use a fresh project for this checkout. The search API now exposes the stable file path as `id`, the database key as `document_id`, and the file digest as `revision`. It also returns the section and authenticated principal. Regenerate the seed, review the [approval requirements](../../../docs/AI_RELEASE_APPROVAL.md) and retain the old project for rollback. Earlier backups use a different schema and model mount. Never mount an old Ollama home directory as the new models directory.
+
 A small document-question app you can back up with Fereld, destroy, and
 restore on another machine, then prove it still works for the right people.
 It is the reference workload for the

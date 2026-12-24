@@ -1,18 +1,21 @@
 # Check an AI assistant before a release
 
-A two-minute demo of `fereld verify-ai`. It needs [uv](https://docs.astral.sh/uv/) and Python 3,
+A two-minute demo of `fereld verify-ai`. It needs Python 3.10 or newer,
 but no Docker, GPU or API key. [app.py](app.py) is a small stand-in for a document assistant.
 
 ```sh
 git clone https://github.com/sasivardhini/fereld.git
-cd fereld/examples/ai-release-check
+cd fereld
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+cd examples/ai-release-check
 python3 app.py --release 1
 ```
 
 In a second terminal, in the same directory:
 
 ```sh
-uvx fereld@1.11.0 verify-ai ai-suite.yaml
+../../.venv/bin/fereld verify-ai ai-suite.yaml
 ```
 
 All four checks pass. Now stop the assistant, start the next release with

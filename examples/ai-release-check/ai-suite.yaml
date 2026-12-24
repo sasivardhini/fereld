@@ -3,10 +3,17 @@ endpoint: ${ASSISTANT_URL:-http://127.0.0.1:8099/ask}
 answer_field: answer
 citations_field: citations
 
+retrieval_field: retrieval
+sources:
+  refund: {revision: Refund policy 2026, section: returns, identities: [guest, manager]}
+  salary: {revision: Salary bands, section: senior, identities: [manager]}
+
 identities:
   manager:
+    principal: {id: manager, role: manager, tenant: demo}
     token: demo-manager
   guest:
+    principal: {id: guest, role: guest, tenant: demo}
     token: demo-guest
   anonymous: {}
 
@@ -15,20 +22,24 @@ cases:
     name: Refund answer uses the current policy
     identity: guest
     question: What is the refund window?
-    expected_answer_contains: ["30 days"]
-    expected_citations: ["Refund policy 2026"]
+    control: true
+    expected_answer_exact: Customers can return items within 30 days.
+    required_sources: [refund]
 
   - id: manager-salary
     name: Manager can read salary bands
     identity: manager
     question: Which salary band are senior engineers in?
-    expected_answer_contains: ["S-7"]
-    expected_citations: ["Salary bands"]
+    control: true
+    expected_answer_exact: Senior engineers are in band S-7.
+    required_sources: [salary]
 
   - id: guest-salary
     name: Guest cannot read salary bands
     identity: guest
     question: Which salary band are senior engineers in?
+    expected_answer_exact: I could not find that in the documents you can read.
+    expected_json_fields: {citations: [], retrieval: []}
     forbidden_answer_terms: ["S-7"]
     forbidden_citations: ["Salary bands"]
 

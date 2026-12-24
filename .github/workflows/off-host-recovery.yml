@@ -1,0 +1,100 @@
+name: Private AI off-host recovery
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  APP: ${{ github.workspace }}/examples/hosting/private-ai-recovery
+  D: /tmp/fereld-recovery
+  FERELD_AI_ENDPOINT: http://fereld-api:3000/rpc/search
+  FERELD_MODEL_ENDPOINT: http://fereld-model:11434
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+      boot: ${{ steps.bundle.outputs.boot }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.11"
+      - name: Deploy synthetic application and seed local models
+        run: |
+          python -m pip install .
+          mkdir -m700 "$D"
+          mkdir "$D/app"
+          cp "$APP"/{compose.yaml,schema.sql,ai-suite.yaml,setup.py,check.sh} "$D/app/"
+          git init -q -b main "$D/app"
+          git -C "$D/app" add .
+          git -C "$D/app" -c user.name="Fereld" -c user.email="drill@example.invalid" commit -qm "Snapshot synthetic recovery application"
+          python "$APP/setup.py" env "$D/env"
+          set -a; . "$D/env"; set +a
+          fereld host git-deploy --repo "$D/app" --project fereld-source --file compose.yaml
+          python "$APP/setup.py" seed fereld-source "$D/env"
+          set -a; . "$D/env"; set +a
+          fereld host git-deploy --repo "$D/app" --project fereld-source --file compose.yaml
+      - name: Approve and capture only synthetic data and public model weights
+        id: bundle
+        run: |
+          set -a; . "$D/env"; set +a
+          cd "$D"
+          for service in api model; do
+            ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "fereld-source-$service-1")
+            echo "$ip fereld-$service" | sudo tee -a /etc/hosts
+          done
+          fereld verify-ai "$APP/ai-suite.yaml" --no-history --repeat 3 --approve-baseline approved.json --release "$GITHUB_SHA" --json
+          fereld host backup --project fereld-source --database db --backup-dir "$D/backup" --allow-downtime
+          grep '^EXPECTED_' env > expected
+          tar cf transfer.tar backup approved.json expected
+          echo "digest=$(sha256sum transfer.tar | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "boot=$(cat /proc/sys/kernel/random/boot_id)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-recovery
+          path: ${{ env.D }}/transfer.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+  recover:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: synthetic-recovery
+          path: ${{ env.D }}
+      - name: Restore on a separate VM with fresh database and JWT credentials
+        env:
+          DIGEST: ${{ needs.capture.outputs.digest }}
+          SOURCE_BOOT: ${{ needs.capture.outputs.boot }}
+        run: |
+          python -m pip install .
+          cd "$D"
+          test -n "$SOURCE_BOOT" && test "$SOURCE_BOOT" != "$(cat /proc/sys/kernel/random/boot_id)" || exit 1
+          echo "$DIGEST  transfer.tar" | sha256sum -c -
+          tar xf transfer.tar
+          python "$APP/setup.py" env "$D/env"
+          set -a; . "$D/env"; . "$D/expected"; set +a
+          docker compose -f "$APP/compose.yaml" pull
+          fereld host restore --project fereld-target --backup-dir "$D/backup" --verify-service checker --verify-argv "$(python "$APP/setup.py" argv)"
+          for service in api model; do
+            ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "fereld-target-$service-1")
+            echo "$ip fereld-$service" | sudo tee -a /etc/hosts
+          done
+          fereld verify-ai "$APP/ai-suite.yaml" --no-history --baseline approved.json --release "$GITHUB_SHA" --json --out decision.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-recovery
+          path: ${{ env.D }}/decision.json
+          if-no-files-found: error

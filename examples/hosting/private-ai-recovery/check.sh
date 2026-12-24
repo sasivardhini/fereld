@@ -128,21 +128,18 @@ bob=$(post "$BOB_TOKEN" /rpc/search "{\"query_embedding\":$vec,\"k\":5}")
 [ "$(cat "$TMP/status")" = 200 ] || fail "bob search: $bob"
 echo "$bob" | grep -q "Operations handbook" && fail "bob must not retrieve the operations handbook"
 echo "$bob" | grep -q "$EXPECTED_CODE" && fail "bob must not see the reference"
-doc_id=$(printf '%s' "$alice_compact" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+doc_id=$(printf '%s' "$alice_compact" | sed -n 's/.*"document_id":\([0-9]*\).*/\1/p')
 post "$BOB_TOKEN" /rpc/add_note "{\"document_id\":$doc_id,\"body\":\"bob attempt\"}" > /dev/null
 case $(cat "$TMP/status") in 401|403) ;; *) fail "bob write rejected (got $(cat "$TMP/status"))";; esac
 pass "unauthorized user denied read and write"
 
 # 6. Correct generated answer from the restored model, grounded in the source.
 passage=$(printf '%s' "$alice_compact" | sed -n 's/.*"body":"\([^"]*\)".*/\1/p')
-prompt="Answer using only this source. Reply with the reference only. Source: $passage Question: $QUESTION"
-curl -sS "$MODEL/api/generate" -d "{\"model\":\"qwen2.5:0.5b\",\"prompt\":\"$prompt\",\"stream\":false,\"options\":{\"temperature\":0,\"seed\":7}}" > "$TMP/answer" \
+prompt="Extract the dispatch reference exactly as a JSON string without any commentary. Source: $passage Question: $QUESTION"
+curl -sS "$MODEL/api/generate" -d "{\"model\":\"qwen2.5:0.5b\",\"prompt\":\"$prompt\",\"format\":{\"type\":\"string\",\"minLength\":13,\"maxLength\":13},\"stream\":false,\"options\":{\"temperature\":0,\"seed\":7}}" > "$TMP/answer" \
   || fail "generate answer"
 answer_text=$(extract_json_string "response" < "$TMP/answer") || fail "missing response field in model output: $(cat "$TMP/answer")"
-printf '%s' "$answer_text" | contains_exact_token "$EXPECTED_CODE" || fail "answer response missing exact reference $EXPECTED_CODE: $answer_text"
-if printf '%s' "$answer_text" | grep -qiE '(^|[^a-z])(not|isn'\''t|never|incorrect|wrong|cannot|can'\''t|unable|denied|false|no)([^a-z]|$)'; then
-  fail "answer response negates or rejects expected reference: $answer_text"
-fi
+[ "$answer_text" = "\"$EXPECTED_CODE\"" ] || fail "generated reference differs from expected value"
 pass "restored model answers with the correct reference"
 
 # 7. The recovered app accepts new writes.

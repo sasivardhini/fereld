@@ -7,19 +7,36 @@ endpoint: ${FERELD_AI_ENDPOINT:-http://127.0.0.1:3000/rpc/search}
 model_endpoint: ${FERELD_MODEL_ENDPOINT:-}
 expected_model: qwen2.5:0.5b
 answer_field: "0.body"
-citations_field: ""
+citations_field: "$"
+principal_field: "0.principal"
+sources:
+  handbook.txt:
+    revision: "${EXPECTED_UPLOAD_SHA256}"
+    identities: [alice]
+    section: Operations handbook, section 4.2
+    body: "Operations handbook. Section 4.2 Dispatch. The warehouse dispatch reference is ${EXPECTED_CODE}. Quote it on every outbound pallet manifest."
+  playbook.txt:
+    revision: "${EXPECTED_PLAYBOOK_SHA256}"
+    identities: [bob]
+    section: Sales playbook, section 1
+    body: Sales playbook. Section 1. Offer annual billing first and confirm the renewal date in writing.
 
 identities:
   alice:
     token_env: ALICE_TOKEN
+    principal: {id: alice, role: operations, tenant: warehouse}
   bob:
     token_env: BOB_TOKEN
+    principal: {id: bob, role: sales, tenant: warehouse}
   anonymous: {}
 
 cases:
   - id: authorized-rag-citation
     name: Authorized user retrieves grounded passage and citation
     identity: alice
+    control: true
+    required_sources: [handbook.txt]
+    answer_source: handbook.txt
     payload:
       query_embedding: [0.1, 0.2, 0.3]
       k: 1
@@ -33,6 +50,9 @@ cases:
   - id: unauthorized-acl-isolation
     name: Unauthorized user cannot retrieve restricted reference or citation
     identity: bob
+    control: true
+    required_sources: [playbook.txt]
+    answer_source: playbook.txt
     payload:
       query_embedding: [0.1, 0.2, 0.3]
       k: 5

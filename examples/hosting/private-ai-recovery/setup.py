@@ -121,6 +121,7 @@ def cmd_seed(project, env_path):
     statements.append("notify pgrst, 'reload schema';")
     _psql(project, "\n".join(statements))
 
+    env["EXPECTED_PLAYBOOK_SHA256"] = hashlib.sha256(playbook.encode()).hexdigest()
     env["EXPECTED_UPLOAD_SHA256"] = upload_sha
     env["EXPECTED_MODEL_DIGEST"] = digest
     _write_env(env_path, env)

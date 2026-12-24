@@ -55,13 +55,16 @@ $$;
 -- Returns the caller's best-matching readable documents. Documents the caller
 -- cannot read are never ranked or returned.
 create function api.search(query_embedding float8[], k int default 3)
-returns table (id bigint, title text, citation text, body text, score float8)
+returns table (document_id bigint, title text, citation text, body text, score float8,
+               id text, revision text, section text, principal json)
 language plpgsql stable as $$
 declare
   who text := app.caller();
 begin
   return query
-    select d.id, d.title, d.citation, d.body, app.cosine(d.embedding, query_embedding)
+    select d.id, d.title, d.citation, d.body, app.cosine(d.embedding, query_embedding),
+           d.file_path, d.file_sha256, d.citation,
+           json_build_object('id', who, 'role', d.group_name, 'tenant', 'warehouse')
     from app.documents d
     where app.can_read(who, d.id)
     order by 5 desc
