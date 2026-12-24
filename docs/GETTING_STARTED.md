@@ -3,16 +3,16 @@
 On Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) installed, start a control plane and a local worker:
 
 ```sh
-uvx fereld@1.11.0 setup
+uvx fereld@latest setup
 ```
 
-Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.11.0 worker verify` to check Docker execution. Stop with `uvx fereld@1.11.0 stop`.
+Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@latest worker verify` to check Docker execution. Stop with `uvx fereld@latest stop`.
 
 ## Add a second machine
 
-1. On the first machine, run `uvx fereld@1.11.0 worker invite`.
-2. On the second machine, run `uvx fereld@1.11.0 worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
-3. On the first machine, run `uvx fereld@1.11.0 worker verify --region remote`. Expect 144 from the remote Docker worker.
+1. On the first machine, run `uvx fereld@latest worker invite`.
+2. On the second machine, run `uvx fereld@latest worker join --ssh user@machine-a --region remote`. Use a trusted SSH destination with working key access and paste the invitation at the prompt.
+3. On the first machine, run `uvx fereld@latest worker verify --region remote`. Expect 144 from the remote Docker worker.
 
 See [worker enrollment and revocation](https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker) for requirements and the HTTPS option. Use only trusted machines.
 

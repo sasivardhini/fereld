@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fereld-verify"
-version = "1.11.0"
+version = "1.12.0"
 description = "Checks an AI assistant's answers, sources and permissions before a release"
 readme = "README.md"
 requires-python = ">=3.10"

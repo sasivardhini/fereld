@@ -74,13 +74,13 @@
   <h2>Check your assistant</h2>
   <p>Start with the <a href="https://github.com/sasivardhini/fereld/blob/main/examples/ai-release-check/ai-suite.yaml">four-case permission example</a>. Save it as <code>ai-suite.yaml</code>. Set <code>ASSISTANT_URL</code> and replace both demo tokens with <code>token_env</code> references to your own credentials.</p>
   <p>Use a synthetic restricted value. Confirm the manager sees the value and source, the guest sees a public answer but neither restricted item, and signed-out requests receive HTTP 401. Adapt the questions and expected values to your data. These checks observe the response. They do not prove which documents were retrieved or which tenant authenticated.</p>
-<pre>uvx fereld@1.11.0 verify-ai ai-suite.yaml --html --out report.html</pre>
+<pre>uvx fereld@latest verify-ai ai-suite.yaml --html --out report.html</pre>
   <p>No assistant handy? <a href="https://github.com/sasivardhini/fereld/tree/main/examples/ai-release-check">Try the two-minute demo</a>. It needs no Docker or API key.</p>
 
   <h2>Run apps and Python jobs on your own machines</h2>
   <p>Fereld is also a self-hosted platform. With Docker running, start it and check that it can run a job.</p>
-<pre>uvx fereld@1.11.0 setup
-uvx fereld@1.11.0 worker verify</pre>
+<pre>uvx fereld@latest setup
+uvx fereld@latest worker verify</pre>
 
   <p>With the Python SDK installed, run a function on a connected worker.</p>
 <pre>import fereld
@@ -94,7 +94,7 @@ def square(x: int) -&gt; int:
 if __name__ == "__main__":
     print(square.remote(12))  # 144</pre>
 
-  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@1.11.0 stop</code>.</p>
+  <p><a href="https://github.com/sasivardhini/fereld/blob/main/docs/production-operations.md#join-and-revoke-a-trusted-worker">Enroll a second machine over SSH</a> with a single-use invitation. Stop local services with <code>uvx fereld@latest stop</code>.</p>
 
   <h2>What it checks</h2>
   <ul>

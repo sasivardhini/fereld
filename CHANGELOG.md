@@ -1,23 +1,26 @@
 # Changelog
 
-## Unreleased
+## 1.12.0
 
 Security:
 
 - Hosted app domains and health check paths are validated before they reach the gateway config. Before this, anyone able to create an app could add directives to the config shared by all apps, or take over a domain used by another organization.
 - The worker no longer follows links that a task leaves in its workspace. Before this, a link left in place of a result file could make the worker read a file on its own host.
 - Values for hosted apps and most managed services are no longer visible in the process list while a container starts. Redis and Valkey passwords still are.
+- Enterprise sign-in tokens are rejected when no signing secret, issuer and audience are configured. OpenBao requests no longer follow redirects.
 - Set `FERELD_METRICS_TOKEN` to require a bearer token on `/metrics`.
 - The Kubernetes worker no longer runs privileged or in the host PID namespace. It still mounts the Docker socket, which gives it root on the node.
 
 Behavior to check before upgrading:
 
+- Approving an AI release needs an exact expected answer for every successful case, and evidence with ID, revision and section for answers based on documents. Suites approved with 1.11.0 may need [another review](docs/AI_RELEASE_APPROVAL.md#approval-requirements).
 - A CPU or memory limit that cannot be applied fails the task. It used to run without a limit. Fractions such as `1.5g` are honored instead of rounded down.
 - `DistributedQueue.get()` raises when the server cannot be reached or rejects the credentials. It used to return `None`, as if the queue were empty.
 - Failed registrations of endpoints, schedules and models print a warning.
 
 Fixed:
 
+- Two artifact restores to different folders no longer interfere with each other. An artifact that is too large is refused before the upload starts.
 - The dashboard is rebuilt around tables of tasks, workers, apps and keys. It lists registered GPUs, which always showed as 0, and no longer prints colour codes in the shell.
 
 Added:

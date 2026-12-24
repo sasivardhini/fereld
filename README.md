@@ -6,7 +6,7 @@
 Fereld checks your AI assistant before every release. It asks a fixed set of questions as each kind of user, and fails if an answer, a source or a permission is wrong.
 
 ```sh
-uvx fereld@1.11.0 verify-ai ai-suite.yaml
+uvx fereld@latest verify-ai ai-suite.yaml
 ```
 
 In the [two-minute demo](examples/ai-release-check/README.md), a new release of a document assistant starts quoting last year's refund policy and shows a guest the salary bands. The check exits 1 and says why:
@@ -32,10 +32,10 @@ Fereld is also a self-hosted platform. A control plane on one machine schedules 
 With Docker running and [uv](https://docs.astral.sh/uv/) installed on Linux or macOS:
 
 ```sh
-uvx fereld@1.11.0 setup
+uvx fereld@latest setup
 ```
 
-Then open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@1.11.0 worker verify` to check Docker execution, and `uvx fereld@1.11.0 stop` to stop.
+Then open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@latest worker verify` to check Docker execution, and `uvx fereld@latest stop` to stop.
 
 ```python
 import fereld

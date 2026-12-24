@@ -102,14 +102,14 @@ Serialized Python functions require a compatible Python interpreter in the clien
 
 ## Join and revoke a trusted worker
 
-Start on Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) available. The following commands use the published package. For an installed CLI, use `fereld` in place of `uvx fereld@1.11.0`. Check your CLI profile first. A saved remote login or FERELD_CONTROL_PLANE_URL can point your CLI at a different control plane.
+Start on Linux or macOS with Docker running and [uv](https://docs.astral.sh/uv/) available. The following commands use the published package. For an installed CLI, use `fereld` in place of `uvx fereld@latest`. Check your CLI profile first. A saved remote login or FERELD_CONTROL_PLANE_URL can point your CLI at a different control plane.
 
 ### Machine A
 
 ```sh
-uvx fereld@1.11.0 setup
-uvx fereld@1.11.0 worker verify
-uvx fereld@1.11.0 worker invite
+uvx fereld@latest setup
+uvx fereld@latest worker verify
+uvx fereld@latest worker invite
 ```
 
 The local control plane binds to 127.0.0.1:8080 by default. Setup checks Docker and waits for database readiness and local worker registration. The verification task uses the client's Python minor version in Docker. Allow time for the first image pull. The invitation expires after five minutes and can be redeemed once. Share it privately. Only invite machines you trust with application code and data.
@@ -119,7 +119,7 @@ The local control plane binds to 127.0.0.1:8080 by default. Setup checks Docker 
 Use a trusted SSH account on A with TCP forwarding allowed. Check the host key independently and set up key-based SSH access first. Use a dedicated account restricted to forwarding to 127.0.0.1:8080 where possible. The worker requires Docker access and will execute code submitted to A.
 
 ```sh
-uvx fereld@1.11.0 worker join --ssh user@machine-a --region remote
+uvx fereld@latest worker join --ssh user@machine-a --region remote
 ```
 
 Paste the invitation at the hidden prompt. Never paste the administrator key. For automation, pass `--token /path/to/invitation` with an owner-only file (mode 0600) on first enrollment. Remove the file after use. The worker runs in the foreground and uses local port 18080 for the tunnel. Keep it open. For a control plane already served over HTTPS use `--server https://your-host.example` instead of `--ssh`. Remote plaintext HTTP is rejected.
@@ -129,15 +129,15 @@ The per-server identity file in ~/.fereld/workers is private to the worker user.
 ### Back on A
 
 ```sh
-uvx fereld@1.11.0 status
-uvx fereld@1.11.0 worker verify --region remote
+uvx fereld@latest status
+uvx fereld@latest worker verify --region remote
 ```
 
-With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@1.11.0 worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Other replicas recheck revocation before processing messages and after five seconds of idle time. A database outage or blocked event loop can delay disconnects.
+With only B in that region, verify should report 144 and show B's worker ID. To withdraw access, use `uvx fereld@latest worker revoke WORKER_ID`. This disconnects the worker attached to that control-plane process and rejects reconnects. It cannot terminate code already running on a remote host. Stop the agent there too. Other replicas recheck revocation before processing messages and after five seconds of idle time. A database outage or blocked event loop can delay disconnects.
 
 On a matching checkout, `fereld worker invite` prints an invitation ID to standard error and the secret to standard output. Keep the ID. Run `fereld worker withdraw INVITATION_ID` to invalidate unused redemptions. If the worker already joined, revoke its worker ID separately. Withdrawal and enrollment serialize against the same database row.
 
-Stop local services with `uvx fereld@1.11.0 stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.
+Stop local services with `uvx fereld@latest stop`. Data and logs remain in ~/.fereld/local. Source checkout wrappers set FERELD_HOME to the checkout directory to preserve its data. Use the same launcher to start and stop a given instance.
 
 ## Manual wallet reconciliation
 
