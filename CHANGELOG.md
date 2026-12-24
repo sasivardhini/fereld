@@ -5,7 +5,7 @@
 Security:
 
 - Hosted app domains and health check paths are validated before they reach the gateway config. Before this, anyone able to create an app could add directives to the config shared by all apps, or take over a domain used by another organization.
-- The worker no longer follows links that a task leaves in its workspace. Before this, a task could return files from the worker host, including from inside gVisor.
+- The worker no longer follows links that a task leaves in its workspace. Before this, a link left in place of a result file could make the worker read a file on its own host.
 - Values for hosted apps and most managed services are no longer visible in the process list while a container starts. Redis and Valkey passwords still are.
 - Set `FERELD_METRICS_TOKEN` to require a bearer token on `/metrics`.
 - The Kubernetes worker no longer runs privileged or in the host PID namespace. It still mounts the Docker socket, which gives it root on the node.
