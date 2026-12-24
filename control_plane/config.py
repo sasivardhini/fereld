@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -15,6 +16,8 @@ else:
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 INSECURE_DEFAULT_KEYS = {"dev-secret-key", "cluster-secret-token", "changeme", "secret", ""}
+log = logging.getLogger("fereld.config")
+
 DEV_SECRETS_FILE = Path(os.getenv("FERELD_DEV_SECRETS_FILE", Path.home() / ".fereld" / "dev-secrets.json"))
 
 
@@ -31,17 +34,20 @@ def _load_or_create_loopback_dev_secrets() -> tuple[str, str]:
             cls_t = data.get("cluster_token", "")
             if api_k and cls_t and api_k not in INSECURE_DEFAULT_KEYS and cls_t not in INSECURE_DEFAULT_KEYS:
                 return api_k, cls_t
-    except Exception:
-        pass
+    except (OSError, ValueError, AttributeError) as exc:
+        log.warning("Replacing unreadable local credentials in %s: %s", DEV_SECRETS_FILE, exc)
 
     api_k = f"fereld_dev_{secrets.token_urlsafe(24)}"
     cls_t = f"fereld_cluster_{secrets.token_urlsafe(24)}"
     try:
         DEV_SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        DEV_SECRETS_FILE.write_text(json.dumps({"api_key": api_k, "cluster_token": cls_t}, indent=2), encoding="utf-8")
-        os.chmod(DEV_SECRETS_FILE, 0o600)
-    except Exception:
-        pass
+        # Create the file private; a chmod after writing would leave a window where other users can read it.
+        fd = os.open(DEV_SECRETS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.chmod(DEV_SECRETS_FILE, 0o600)
+            json.dump({"api_key": api_k, "cluster_token": cls_t}, handle, indent=2)
+    except OSError as exc:
+        log.warning("Could not save local credentials to %s; new ones will be generated on restart: %s", DEV_SECRETS_FILE, exc)
     return api_k, cls_t
 
 

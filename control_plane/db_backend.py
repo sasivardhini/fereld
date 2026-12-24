@@ -232,8 +232,9 @@ def get_db() -> UnifiedConnection:
     try:
         conn.execute("PRAGMA foreign_keys=ON;")
         conn.execute("PRAGMA busy_timeout=15000;")
-    except Exception:
-        pass
+    except sqlite3.Error:
+        conn.close()
+        raise
     return UnifiedConnection(conn, pg=False, pool=None)
 
 

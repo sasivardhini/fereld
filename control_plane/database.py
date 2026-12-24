@@ -92,7 +92,7 @@ def init_db():
             cursor.execute("PRAGMA synchronous=NORMAL;")
             conn.commit()
         except Exception:
-            pass
+            log.warning("Could not enable SQLite WAL mode; writers will block readers", exc_info=True)
         cursor.close()
     conn.close()
 

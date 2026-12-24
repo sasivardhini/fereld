@@ -149,7 +149,7 @@ class CronScheduler:
             from .hosting import HostingPlatform
             HostingPlatform._shutdown_event.clear()
         except Exception:
-            pass
+            log.warning("Could not reset the hosting shutdown signal", exc_info=True)
         self.is_running = True
         self.task = asyncio.create_task(self._loop())
         log.info("Cron scheduler started")
@@ -170,13 +170,13 @@ class CronScheduler:
             from .hosting import HostingPlatform
             HostingPlatform._shutdown_event.set()
         except Exception:
-            pass
+            log.warning("Could not signal hosting deployments to stop", exc_info=True)
         wh = getattr(self, "_webhook_task", None)
         if wh and not wh.done():
             try:
                 await asyncio.wait_for(wh, timeout=timeout)
             except Exception:
-                pass
+                log.warning("A webhook deployment did not finish cleanly before shutdown", exc_info=True)
         if self.task and not self.task.done():
             self.task.cancel()
         try:

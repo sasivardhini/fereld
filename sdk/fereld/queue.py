@@ -53,11 +53,19 @@ class DistributedQueue:
                     data = json.loads(res.read().decode())
                     if not data.get("empty"):
                         return data["item"]
-            except Exception:
-                pass
+                last_error = None
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    raise RuntimeError(f"Queue '{self.name}' get was rejected: HTTP {exc.code}") from exc
+                last_error = exc
+            except (OSError, ValueError) as exc:
+                last_error = exc
+
+            if last_error is not None and timeout is None:
+                raise RuntimeError(f"Could not read queue '{self.name}': {last_error}") from last_error
 
             if timeout is not None and (time.time() - start) >= timeout:
-                raise TimeoutError(f"Queue '{self.name}' get timed out after {timeout}s")
+                raise TimeoutError(f"Queue '{self.name}' get timed out after {timeout}s") from last_error
 
             if timeout is None:
                 return None

@@ -1,6 +1,7 @@
 import cloudpickle
 import base64
 import json
+import sys
 import urllib.request
 import urllib.error
 from typing import Callable, Optional, Union, Dict, List
@@ -13,6 +14,16 @@ from .retries import Retries
 from .cron import Cron, Period
 from .cls import RemoteClassWrapper
 from .config import config
+
+
+def _warn_unregistered(what: str, exc: Exception) -> None:
+    """Importing an app must work without a control plane, so a failed registration warns and never raises."""
+    if isinstance(exc, urllib.error.HTTPError):
+        reason = f"HTTP {exc.code}"
+    else:
+        reason = str(getattr(exc, "reason", None) or exc)
+    print(f"[Fereld] {what} was not registered with {config.control_plane_url}: {reason}", file=sys.stderr)
+
 
 class App:
     def __init__(self, name: str = "default-app"):
@@ -324,8 +335,8 @@ class App:
             )
             with urllib.request.urlopen(req, timeout=5):
                 print(f"\033[32m[LLM Engine Registered]\033[0m \033[1m{model_id}\033[0m ({engine.upper()}) -> OpenAI Gateway Live")
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn_unregistered(f"LLM engine {model_id}", exc)
 
     def lora(
         self,
@@ -418,8 +429,8 @@ class App:
             with urllib.request.urlopen(req, timeout=5):
                 sched_desc = f"every {schedule.seconds}s" if schedule.type == "PERIOD" else f"cron({schedule.expr})"
                 print(f"\033[32m[Cron Scheduled]\033[0m {self.name}/{remote_fn.name}() -> \033[1m{sched_desc}\033[0m")
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn_unregistered(f"Schedule for {self.name}/{remote_fn.name}", exc)
 
     def _register_web_endpoint(self, remote_fn: RemoteFunction, method: str, auth: bool = False, is_asgi: bool = False, stream: bool = False):
         endpoint_url = f"{config.control_plane_url}/v1/web/register"
@@ -468,5 +479,5 @@ class App:
                 full_url = f"{config.control_plane_url}{url_path}"
                 tag = "ASGI Web App Live" if is_asgi else f"Web Endpoint Live: {method.upper()}"
                 print(f"\033[32m[{tag}]\033[0m \033[1m{full_url}\033[0m")
-        except Exception:
-            pass
+        except Exception as exc:
+            _warn_unregistered(f"Web endpoint {self.name}/{remote_fn.name}", exc)

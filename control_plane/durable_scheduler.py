@@ -7,6 +7,7 @@ for Fereld (PostgreSQL + SQLite).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
 import re
@@ -24,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from . import config
 from .db_backend import db_transaction, get_database_url, get_db, is_postgres
 from .security import encrypt_task_env, encrypt_task_secrets
+
+log = logging.getLogger("fereld.durable_scheduler")
 
 DEFAULT_LEASE_TTL_SECONDS = float(os.getenv("FERELD_TASK_LEASE_TTL", "60.0"))
 MAX_GLOBAL_QUEUED_TASKS = int(os.getenv("FERELD_MAX_QUEUED_TASKS", "10000"))
@@ -1307,8 +1310,8 @@ class DurableScheduler:
                             (json.dumps(logs_list[-max_logs_per_task:]), row["task_id"]),
                         )
                         trimmed += 1
-                except Exception:
-                    pass
+                except ValueError:
+                    log.warning("Task %s has unreadable stored logs; leaving them untrimmed", row["task_id"])
         return {"deleted_tasks": deleted_tasks, "deleted_outbox": deleted_outbox, "trimmed_logs": trimmed}
 
     @staticmethod

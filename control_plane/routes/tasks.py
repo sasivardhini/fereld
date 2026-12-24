@@ -473,7 +473,7 @@ async def release_task_debug(task_id: str, auth: dict = Depends(verify_api_key))
         try:
             await ws.send_json({"type": "DEBUG_RELEASE", "task_id": task.task_id})
         except Exception:
-            pass
+            log.warning("Could not release the debug hold for %s; it will expire on the worker", task.task_id, exc_info=True)
     return {"status": "RELEASED", "task_id": task.task_id}
 
 @router.websocket("/v1/tasks/{task_id}/stream")

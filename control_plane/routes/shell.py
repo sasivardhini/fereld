@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
@@ -6,6 +7,7 @@ from ..state import state
 from ..auth import verify_ws_token, websocket_credentials
 
 router = APIRouter()
+log = logging.getLogger("fereld.shell")
 
 @router.websocket("/ws/shell")
 async def shell_websocket(
@@ -70,15 +72,17 @@ async def shell_websocket(
                     "data": msg
                 })
         except WebSocketDisconnect:
-            await worker_ws.send_json({
-                "type": "STOP_SHELL",
-                "session_id": session_id
-            })
+            pass
 
     try:
         await client_to_worker()
     except Exception:
-        pass
+        log.warning("Shell session %s ended unexpectedly", session_id, exc_info=True)
     finally:
+        # However the session ended, the worker must remove its container.
+        try:
+            await worker_ws.send_json({"type": "STOP_SHELL", "session_id": session_id})
+        except Exception:
+            log.warning("Could not tell the worker to stop shell session %s", session_id, exc_info=True)
         if session_id in state.client_subscribers:
             del state.client_subscribers[session_id]

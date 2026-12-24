@@ -1,8 +1,11 @@
 import json
+import logging
 import os
 from pathlib import Path
 from urllib.parse import urlparse
 
+
+log = logging.getLogger("fereld.config")
 
 DEFAULT_CONTROL_PLANE_URL = "http://localhost:8080"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -40,8 +43,8 @@ class Config:
                     disk_key = str(data["api_key"]).strip()
                     if disk_key not in _LEGACY_PLACEHOLDERS:
                         self.api_key = disk_key
-            except Exception:
-                pass
+            except (OSError, ValueError, AttributeError) as exc:
+                log.warning("Ignoring unreadable %s: %s", config_file, exc)
 
     def _load_local_dev_secret(self):
         dev_file = Path.home() / ".fereld" / "dev-secrets.json"
@@ -50,8 +53,8 @@ class Config:
                 data = json.loads(dev_file.read_text())
                 if data.get("api_key"):
                     self.api_key = str(data["api_key"]).strip()
-            except Exception:
-                pass
+            except (OSError, ValueError, AttributeError) as exc:
+                log.warning("Ignoring unreadable %s: %s", dev_file, exc)
 
     @property
     def ws_url(self) -> str:

@@ -1,8 +1,11 @@
 import json
+import logging
 import urllib.request
 import urllib.error
 from typing import Optional, Any
 from .config import config
+
+log = logging.getLogger("fereld.sandbox")
 
 class StreamBuffer:
     def __init__(self, content: str = ""):
@@ -125,8 +128,8 @@ class Sandbox:
         try:
             with urllib.request.urlopen(req, timeout=10):
                 self._terminated = True
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("Could not terminate sandbox %s; it runs until its timeout: %s", self.sandbox_id, exc)
 
     def __enter__(self):
         return self
