@@ -20,3 +20,9 @@
    - Fereld only signals Ollama and llama.cpp processes owned by the current process. Existing inference PIDs from persisted records carry no signaling authority.
 6. **Known Preview Limitations**:
    - Fereld is currently a trusted-workload preview. Unverified multi-tenant hostile code execution requires external Firecracker/Kata hardware qualification and an independent security audit.
+
+## Identity and audit operations
+
+Both the explicit enterprise adapter and the API require a verified HS256 identity before applying role policy. The adapter requires an explicit secret. Configure issuer, audience and secret together for API sign-in. Use a dedicated issuer secret and rotate it on every replica together. The OpenBao client requires a direct endpoint and rejects redirects.
+
+PostgreSQL audit writers serialize head selection and insertions inside one transaction. The global verification route checks continuity of the recorded chain. Its hash covers the previous hash, organization, actor ID, action, resource type and ID, status and timestamp. Preserve actor roles, source addresses and event details in an independently controlled archive. A successful chain check does not prove those fields or detect deletion of the tail.

@@ -122,6 +122,10 @@ class AuditLog:
     ) -> str:
         now = round(time.time(), 6)
         with db_transaction(immediate=True) as (conn, cur):
+            # Serialize head selection and insertion, including the first record.
+            # SQLite already holds BEGIN IMMEDIATE. PostgreSQL readers may continue.
+            if conn.is_postgres:
+                cur.execute("LOCK TABLE audit_logs IN SHARE ROW EXCLUSIVE MODE")
             cur.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
             last = cur.fetchone()
             prev_hash = last["entry_hash"] if last else ("0" * 64)

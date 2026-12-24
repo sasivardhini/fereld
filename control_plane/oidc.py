@@ -6,13 +6,9 @@ import hashlib
 import hmac
 import json
 import os
-import time
 from typing import Any, Dict, Optional
 
-
-def _b64url_decode(segment: str) -> bytes:
-    padding = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode(segment + padding)
+from .enterprise_auth import verified_claims
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -51,41 +47,8 @@ def verify_oidc_jwt(token: str, *, now: Optional[float] = None) -> Optional[Dict
     default_role = os.getenv("FERELD_OIDC_DEFAULT_ROLE", "member").strip().lower() or "member"
     default_org = os.getenv("FERELD_OIDC_DEFAULT_ORG", "default-org").strip() or "default-org"
 
-    parts = token.split(".")
-    try:
-        header = json.loads(_b64url_decode(parts[0]))
-        claims = json.loads(_b64url_decode(parts[1]))
-        signature = _b64url_decode(parts[2])
-    except Exception as exc:
-        raise ValueError("Malformed OIDC JWT") from exc
-
-    if not isinstance(header, dict) or header.get("alg") != "HS256":
-        raise ValueError("Unsupported OIDC JWT algorithm")
-    if not isinstance(claims, dict):
-        raise ValueError("Invalid OIDC JWT claims")
-
-    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
-    expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-    if not hmac.compare_digest(signature, expected_sig):
-        raise ValueError("Invalid OIDC JWT signature")
-
-    ts = time.time() if now is None else float(now)
-    if claims.get("iss") != issuer:
-        raise ValueError("OIDC JWT issuer mismatch")
-    aud = claims.get("aud")
-    aud_ok = aud == audience or (isinstance(aud, list) and audience in aud)
-    if not aud_ok:
-        raise ValueError("OIDC JWT audience mismatch")
-    exp = claims.get("exp")
-    if not isinstance(exp, (int, float)) or ts >= float(exp):
-        raise ValueError("OIDC JWT expired")
-    nbf = claims.get("nbf")
-    if isinstance(nbf, (int, float)) and ts < float(nbf):
-        raise ValueError("OIDC JWT not yet valid")
-    sub = str(claims.get("sub") or "").strip()
-    if not sub:
-        raise ValueError("OIDC JWT missing subject")
-
+    claims = verified_claims(token, issuer=issuer, audience=audience, secret=secret, now=now)
+    sub = claims["sub"].strip()
     role_claim = str(claims.get("role") or claims.get("fereld_role") or default_role).strip().lower()
     if role_claim not in ("read_only", "viewer", "member", "developer", "admin"):
         role_claim = default_role

@@ -87,7 +87,7 @@ jobs:
           pip install -e .
       - name: Run Ruff lint on core modules
         run: |
-          ruff check control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/cluster.py sdk/fereld/onboarding.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
+          ruff check control_plane/oidc.py sdk/fereld/ai_reliability.py scripts/qualify_cuda.py scripts/soak_reliability.py control_plane/db_backend.py control_plane/migrations.py control_plane/durable_scheduler.py control_plane/ha_coordinator.py control_plane/security.py control_plane/hosting.py control_plane/networking.py control_plane/gpu_manager.py control_plane/agent_platform.py control_plane/observability.py control_plane/enterprise_auth.py control_plane/build_runner.py control_plane/routes/security.py control_plane/routes/hosting.py control_plane/routes/platform.py control_plane/temporal_workflows.py sdk/fereld/cluster.py sdk/fereld/onboarding.py sdk/fereld/recovery.py sdk/fereld/dbrecovery.py sdk/fereld/handover.py sdk/fereld/hosting.py sdk/fereld/releases.py
       - name: Prepare local Docker integration images
         run: |
           docker pull python:3.10-slim

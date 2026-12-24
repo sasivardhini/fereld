@@ -32,11 +32,6 @@ wait_sql() {
     echo "Timed out waiting for PostgreSQL condition: $query" >&2
     return 1
 }
-connect_db() {
-    local port
-    port=$(docker port "$1" 5432/tcp)
-    export FERELD_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:${port##*:}/postgres"
-}
 primary=$(docker run -d --network "$network" --network-alias primary -p 127.0.0.1::5432 \
     -e POSTGRES_PASSWORD -e PGPASSWORD postgres:17)
 wait_sql "$primary" "SELECT current_setting('listen_addresses') = '*'"
@@ -53,32 +48,42 @@ standby=$(docker run -d --network "$network" -p 127.0.0.1::5432 -e PGPASSWORD po
 ')
 wait_sql "$standby" 'SELECT pg_is_in_recovery()'
 wait_sql "$primary" "SELECT EXISTS (SELECT 1 FROM pg_stat_replication WHERE state = 'streaming')"
-connect_db "$primary"
-python - <<'PY'
-from control_plane.database import init_db
+primary_port=$(docker port "$primary" 5432/tcp)
+standby_port=$(docker port "$standby" 5432/tcp)
+export FERELD_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:${primary_port##*:},127.0.0.1:${standby_port##*:}/postgres?target_session_attrs=read-write&connect_timeout=3"
+python - "$primary" "$standby" <<'PY'
+import subprocess
+import sys
+import time
+
+from control_plane.database import Database, init_db
+from control_plane.db_backend import get_db
 from control_plane.durable_scheduler import DurableScheduler as scheduler
 
+primary, standby = sys.argv[1:]
 init_db()
 scheduler.enqueue_task(dict(task_id="promotion", app_name="drill", function_name="compute",
                             org_id="default-org", image="python", payload_b64="e30="))
 task = scheduler.claim_next_task_for_worker("before", lease_ttl=5)
 assert task["status"] == "RUNNING" and task["attempt_count"] == 1
-PY
-lsn=$(docker exec "$primary" psql -U postgres -Atqc 'SELECT pg_current_wal_flush_lsn()')
-wait_sql "$standby" "SELECT pg_last_wal_replay_lsn() >= '$lsn'::pg_lsn"
-started=$(python -c 'import time; print(time.monotonic())')
-docker kill "$primary" >/dev/null
-test "$(docker inspect -f '{{.State.Running}}' "$primary")" = false
-docker exec -u postgres "$standby" pg_ctl promote -w -t 60
-wait_sql "$standby" 'SELECT NOT pg_is_in_recovery()'
-connect_db "$standby"
-python - <<'PY'
-import time
-from control_plane.database import Database, init_db
-from control_plane.db_backend import get_db
-from control_plane.durable_scheduler import DurableScheduler as scheduler
+with get_db() as db:
+    lsn = db.execute("SELECT pg_current_wal_flush_lsn()::text AS pos").fetchone()["pos"]
 
-init_db()
+for _ in range(60):
+    replay = subprocess.check_output(
+        ["docker", "exec", standby, "psql", "-U", "postgres", "-Atqc",
+         f"SELECT pg_last_wal_replay_lsn() >= '{lsn}'::pg_lsn"], text=True)
+    if replay.strip() == "t":
+        break
+    time.sleep(1)
+else:
+    raise RuntimeError("Standby did not replay the claim")
+started = time.monotonic()
+subprocess.run(["docker", "kill", primary], check=True, stdout=subprocess.DEVNULL)
+if subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}", primary], text=True).strip() != "false":
+    raise RuntimeError("Original primary is not fenced")
+subprocess.run(["docker", "exec", "-u", "postgres", standby, "pg_ctl", "promote", "-w", "-t", "60"], check=True)
+# Leave the live pool and DSN untouched. libpq must select the writable endpoint.
 with get_db() as db:
     old = db.execute("SELECT * FROM tasks WHERE task_id='promotion'").fetchone()
 assert old["status"] == "RUNNING"
@@ -95,10 +100,9 @@ with get_db() as db:
     statuses = db.execute("SELECT status FROM task_attempts WHERE task_id='promotion' ORDER BY fencing_token").fetchall()
     assert [r["status"] for r in statuses] == ["LEASE_EXPIRED", "COMPLETED"]
     assert db.execute("SELECT status FROM tasks WHERE task_id='promotion'").fetchone()["status"] == "COMPLETED"
-print("Confirmed replay, promotion, recovery, stale rejection and one completed attempt")
-PY
-python - "$started" <<'PY'
-import sys
-import time
-print(f"primary_loss_to_verified_completion_seconds={time.monotonic() - float(sys.argv[1]):.3f}")
+elapsed = time.monotonic() - started
+print("Confirmed replay, promotion, live pool reconnection, stale rejection and one completed attempt")
+print(f"primary_loss_to_verified_completion_seconds={elapsed:.3f}")
+if elapsed >= 30:
+    raise RuntimeError("Recovery exceeded the 30-second drill target")
 PY

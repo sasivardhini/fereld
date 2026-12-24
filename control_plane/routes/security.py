@@ -1,6 +1,6 @@
 from contextlib import suppress
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..state import state
@@ -22,13 +22,13 @@ class WorkerEnrollRequest(BaseModel):
 
 
 @router.get("/audit-logs")
-async def get_audit_logs(limit: int = 100, auth: dict = Depends(require_role("read_only"))):
+def get_audit_logs(limit: int = Query(100, ge=1, le=1000), auth: dict = Depends(require_role("read_only"))):
     org_id = auth.get("org_id", "default-org")
     return {"org_id": org_id, "logs": AuditLog.list_logs(org_id=org_id, limit=limit)}
 
 
 @router.get("/audit-logs/verify")
-async def verify_audit_chain(auth: dict = Depends(require_role("admin"))):
+def verify_audit_chain(auth: dict = Depends(require_role("admin"))):
     return AuditLog.verify_chain()
 
 
