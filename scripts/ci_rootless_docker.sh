@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Starts a rootless Docker daemon for the current user on an Ubuntu CI runner.
 set -euo pipefail
-if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
-    sudo apt-get update -q
-    sudo apt-get install -y -q uidmap slirp4netns docker-ce-rootless-extras
-fi
+sudo apt-get update -q
+sudo apt-get install -y -q uidmap slirp4netns
+# The runner has Docker but not its rootless scripts, so take the ones that match its version.
+version="$(docker version --format '{{.Server.Version}}')"
+curl -fsSL --retry 3 "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-${version%%[+~-]*}.tgz" |
+    sudo tar -xz -C /usr/local/bin --strip-components=1
 # Ubuntu 24.04 blocks user namespaces for programs without an AppArmor profile.
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 # systemd delegates only memory and pids to users by default, and Docker ignores CPU limits without the rest.

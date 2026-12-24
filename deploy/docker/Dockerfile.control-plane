@@ -18,6 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml LICENSE /app/
+COPY examples/ai-release-check /app/examples/ai-release-check
 COPY sdk /app/sdk
 COPY agent /app/agent
 COPY control_plane /app/control_plane
