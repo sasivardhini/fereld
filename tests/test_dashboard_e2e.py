@@ -37,6 +37,21 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+_SAVE_FAILED_TASK = """
+import time
+from control_plane.database import Database, init_db
+from control_plane.state import TaskRecord
+init_db()
+now = time.time()
+Database.save_task(TaskRecord(
+    task_id="t-failed", app_name="reports", function_name="import_orders", image="python:3.11-slim",
+    status="FAILED", created_at=now, started_at=now, completed_at=now,
+    error="Traceback (most recent call last):\\n\\x1b[31mFileNotFoundError: orders.csv\\x1b[0m",
+    logs=["reading orders.csv\\n", "stopped\\n"],
+).model_dump())
+"""
+
+
 class DashboardBrowserE2ETests(unittest.TestCase):
     def test_dashboard_renders_and_queries_live_api_in_headless_browser(self):
         try:
@@ -75,6 +90,7 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                 "no_proxy": "127.0.0.1,localhost",
                 "NO_PROXY": "127.0.0.1,localhost",
             }
+            subprocess.run([backend_python, "-c", _SAVE_FAILED_TASK], cwd=str(repo_root), env=env, check=True)
             cp_proc = subprocess.Popen(
                 [backend_python, "-m", "uvicorn", "control_plane.main:app", "--host", "127.0.0.1", "--port", str(cp_port)],
                 cwd=str(repo_root),
@@ -165,8 +181,19 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.click("button:has-text('Connect')")
                         page.wait_for_function("document.body.innerText.includes('0 workers connected')", timeout=10000)
                         overview = page.text_content("main")
-                        for text in ("Workers", "Latest tasks", "Nothing has run yet", "sqlite", "scheduling"):
+                        for text in ("Workers", "Latest tasks", "1 of the last 1 failed", "sqlite", "scheduling"):
                             self.assertIn(text, overview)
+                        page.wait_for_selector("td:text-is('FileNotFoundError: orders.csv')", timeout=10000)
+
+                        page.click("a[href='#tasks']")
+                        page.wait_for_selector("text=Only failed", timeout=10000)
+                        self.assertNotIn("orders.csv", page.text_content("main"))
+                        page.click("button:text-is('failed')")
+                        page.wait_for_selector("td.detail pre", timeout=10000)
+                        self.assertEqual(page.locator("td.detail pre").all_text_contents(),
+                                         ["Traceback (most recent call last):\nFileNotFoundError: orders.csv", "reading orders.csv\nstopped"])
+                        page.click("button:text-is('failed')")
+                        self.assertEqual(page.locator("td.detail").count(), 0)
 
                         page.set_viewport_size({"width": 390, "height": 844})
                         self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)

@@ -23,6 +23,7 @@ Fixed:
 Added:
 
 - `verify-ai` as a [GitHub Action and a separate package](verify-ai/README.md) that needs only PyYAML.
+- The dashboard shows why a task failed. Select a failed task for the full error and its output.
 
 ## 1.11.0
 

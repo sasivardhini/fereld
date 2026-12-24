@@ -25,6 +25,11 @@ export interface Task {
   dead_lettered?: boolean;
 }
 
+export interface TaskLogs {
+  error: string | null;
+  logs: string[];
+}
+
 export interface DeployedApp {
   app_name: string;
   endpoints: string[];
@@ -107,6 +112,14 @@ export async function loadSnapshot(key: string, signal: AbortSignal): Promise<Sn
     balance: wallet && (wallet.wallet?.balance_usd ?? null),
     transactions: wallet && (wallet.recent_transactions),
   };
+}
+
+const withoutColours = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
+// Errors and logs can hold customer data, so /api/status leaves them out and they are read per task.
+export async function loadTaskLogs(taskId: string, key: string, signal: AbortSignal): Promise<TaskLogs> {
+  const { error, logs } = await read("/v1/tasks/" + encodeURIComponent(taskId) + "/logs", key, signal);
+  return { error: error && withoutColours(error), logs: (logs ?? []).map((line: string) => withoutColours(line).replace(/\n$/, "")) };
 }
 
 export function duration(seconds: number): string {

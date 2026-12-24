@@ -1,5 +1,5 @@
-import React, { ReactNode, useState } from "react";
-import { Snapshot, Task, Worker, duration, request, when } from "./api";
+import React, { Fragment, ReactNode, useEffect, useState } from "react";
+import { Snapshot, Task, TaskLogs, Worker, duration, loadTaskLogs, request, when } from "./api";
 
 interface Column<T> {
   title: string;
@@ -7,21 +7,35 @@ interface Column<T> {
   className?: string;
 }
 
-function Table<T>({ rows, columns, id, empty }: { rows: T[]; columns: Column<T>[]; id: (row: T) => string; empty: ReactNode }) {
+interface TableProps<T> {
+  rows: T[];
+  columns: Column<T>[];
+  id: (row: T) => string;
+  empty: ReactNode;
+  // Shown in a full-width row under the row it belongs to.
+  detail?: (row: T) => ReactNode;
+}
+
+function Table<T>({ rows, columns, id, empty, detail }: TableProps<T>) {
   if (!rows.length) return <p className="quiet">{empty}</p>;
   return <div className="scroll"><table>
     <thead><tr>{columns.map(c => <th key={c.title} className={c.className}>{c.title}</th>)}</tr></thead>
-    <tbody>{rows.map(row => <tr key={id(row)}>
-      {columns.map(c => <td key={c.title} className={c.className}>{c.cell(row)}</td>)}
-    </tr>)}</tbody>
+    <tbody>{rows.map(row => {
+      const below = detail?.(row);
+      return <Fragment key={id(row)}>
+        <tr className={below ? "open" : undefined}>
+          {columns.map(c => <td key={c.title} className={c.className}>{c.cell(row)}</td>)}
+        </tr>
+        {below && <tr><td colSpan={columns.length} className="detail">{below}</td></tr>}
+      </Fragment>;
+    })}</tbody>
   </table></div>;
 }
 
 const isFailed = (task: Task) => task.status === "FAILED" || task.dead_lettered === true;
 
 function taskStatus(task: Task) {
-  const label = isFailed(task) ? "failed" : task.status.toLowerCase();
-  return <span className={isFailed(task) ? "failed" : task.status === "RUNNING" ? "running" : undefined}>{label}</span>;
+  return <span className={task.status === "RUNNING" ? "running" : undefined}>{task.status.toLowerCase()}</span>;
 }
 
 function taskTime(task: Task) {
@@ -39,8 +53,45 @@ const taskColumns: Column<Task>[] = [
   { title: "Task ID", cell: t => <code title={t.task_id}>{t.task_id.slice(0, 8)}</code> },
 ];
 
-function TaskTable({ tasks, empty }: { tasks: Task[]; empty: ReactNode }) {
-  return <Table rows={tasks} columns={taskColumns} id={t => t.task_id} empty={empty} />;
+// The last line of a Python traceback names the exception.
+const lastLine = (text: string) => text.trimEnd().split("\n").pop() ?? "";
+
+function Failure({ task, token, full }: { task: Task; token: string; full: boolean }) {
+  const [result, setResult] = useState<TaskLogs | null>(null);
+  const [problem, setProblem] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setResult(null);
+    setProblem("");
+    loadTaskLogs(task.task_id, token, controller.signal).then(setResult, (error: Error) => {
+      if (!controller.signal.aborted) setProblem(error instanceof TypeError ? "The server cannot be reached." : error.message);
+    });
+    return () => controller.abort();
+  }, [task.task_id, task.attempt_count, task.completed_at, token]);
+
+  if (problem) return <span className="quiet">The reason could not be loaded. {problem}</span>;
+  if (!result) return <span className="quiet">Loading the reason</span>;
+  const error = result.error || "The worker gave no reason.";
+  if (!full) return <>{lastLine(error)}</>;
+  return <>
+    <pre>{error}</pre>
+    {result.logs.length > 0 && <><h3>Output</h3><pre className="output">{result.logs.join("\n")}</pre></>}
+  </>;
+}
+
+function TaskTable({ tasks, token, empty, reasons = false }: { tasks: Task[]; token: string; empty: ReactNode; reasons?: boolean }) {
+  const [open, setOpen] = useState("");
+  const columns = taskColumns.map(column => column.title !== "Status" ? column : {
+    ...column,
+    cell: (t: Task) => isFailed(t)
+      ? <button className="plain failed" aria-expanded={open === t.task_id} title="Show the error"
+        onClick={() => setOpen(open === t.task_id ? "" : t.task_id)}>failed</button>
+      : taskStatus(t),
+  });
+  if (reasons) columns.splice(2, 0, { title: "Reason", cell: t => <Failure task={t} token={token} full={false} />, className: "wrap" });
+  return <Table rows={tasks} columns={columns} id={t => t.task_id} empty={empty}
+    detail={t => isFailed(t) && open === t.task_id && <Failure task={t} token={token} full />} />;
 }
 
 function Slots({ worker }: { worker: Worker }) {
@@ -72,7 +123,7 @@ function WorkerTable({ workers }: { workers: Worker[] }) {
 const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
 const newestFirst = (tasks: Task[]) => [...tasks].sort((a, b) => b.created_at - a.created_at);
 
-export function Overview({ data }: { data: Snapshot }) {
+export function Overview({ data, token }: { data: Snapshot; token: string }) {
   const { workers, tasks } = data.status;
   const recent = newestFirst(tasks);
   const failed = recent.filter(isFailed);
@@ -87,7 +138,7 @@ export function Overview({ data }: { data: Snapshot }) {
     </p>
     {failed.length > 0 && <section className="block">
       <h2>Failed</h2>
-      <TaskTable tasks={failed.slice(0, 5)} empty="" />
+      <TaskTable tasks={failed.slice(0, 5)} token={token} empty="" reasons />
     </section>}
     <section className="block">
       <h2>Workers</h2>
@@ -95,7 +146,7 @@ export function Overview({ data }: { data: Snapshot }) {
     </section>
     <section className="block">
       <h2>Latest tasks</h2>
-      <TaskTable tasks={recent.slice(0, 10)} empty={<>Nothing has run yet. Run <code>fereld worker verify</code> to send a test task.</>} />
+      <TaskTable tasks={recent.slice(0, 10)} token={token} empty={<>Nothing has run yet. Run <code>fereld worker verify</code> to send a test task.</>} />
     </section>
     <section className="block">
       <h2>Control plane</h2>
@@ -109,7 +160,7 @@ export function Overview({ data }: { data: Snapshot }) {
   </>;
 }
 
-export function Tasks({ data }: { data: Snapshot }) {
+export function Tasks({ data, token }: { data: Snapshot; token: string }) {
   const [onlyFailed, setOnlyFailed] = useState(false);
   const { tasks, total_tasks: total } = data.status;
   const shown = newestFirst(onlyFailed ? tasks.filter(isFailed) : tasks);
@@ -118,7 +169,7 @@ export function Tasks({ data }: { data: Snapshot }) {
       <p className="quiet">{total > tasks.length ? "Latest " + tasks.length + " of " + total : count(tasks.length, "task")}</p>
       <label><input type="checkbox" checked={onlyFailed} onChange={e => setOnlyFailed(e.target.checked)} /> Only failed</label>
     </div>
-    <TaskTable tasks={shown} empty={onlyFailed ? "None of these tasks failed." : "Nothing has run yet."} />
+    <TaskTable tasks={shown} token={token} empty={onlyFailed ? "None of these tasks failed." : "Nothing has run yet."} />
   </section>;
 }
 

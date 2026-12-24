@@ -108,8 +108,8 @@ export default function App(): React.ReactElement {
       </div>
       {notice && <p className="block" role="status">{notice}</p>}
       {data && <>
-        {page === "overview" && <Overview data={data} />}
-        {page === "tasks" && <Tasks data={data} />}
+        {page === "overview" && <Overview data={data} token={token} />}
+        {page === "tasks" && <Tasks data={data} token={token} />}
         {page === "workers" && <Workers data={data} />}
         {page === "apps" && <Apps data={data} remove={remove} />}
         {page === "keys" && <Keys data={data} remove={remove} />}
