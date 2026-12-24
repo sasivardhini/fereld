@@ -6,12 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
 
 from agent.worker import _read_task_file, _write_task_file
 from control_plane.hosting import HostingPlatform
-from control_plane.main import app
 from control_plane.networking import generate_caddyfile
+from control_plane.routes import metrics
 from tests._isolated_db import IsolatedDatabaseTestCase
 
 
@@ -89,14 +89,19 @@ class TaskFileTests(unittest.TestCase):
         self.assertIsNone(_read_task_file(self.path))
 
 
-class MetricsTokenTests(IsolatedDatabaseTestCase):
+class MetricsTokenTests(unittest.TestCase):
+    def test_route_checks_the_token(self):
+        [route] = [r for r in metrics.router.routes if r.path == "/metrics"]
+        self.assertIn(metrics._check_metrics_token, [d.dependency for d in route.dependencies])
+
     def test_token_is_required_once_configured(self):
-        client = TestClient(app)
-        self.assertEqual(client.get("/metrics").status_code, 200)
+        metrics._check_metrics_token(None)
         with patch.dict(os.environ, {"FERELD_METRICS_TOKEN": "scrape"}):
-            self.assertEqual(client.get("/metrics").status_code, 401)
-            self.assertEqual(client.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code, 401)
-            self.assertEqual(client.get("/metrics", headers={"Authorization": "Bearer scrape"}).status_code, 200)
+            for header in (None, "", "Bearer wrong", "Bearer "):
+                with self.subTest(header=header), self.assertRaises(HTTPException) as denied:
+                    metrics._check_metrics_token(header)
+                self.assertEqual(denied.exception.status_code, 401)
+            metrics._check_metrics_token("Bearer scrape")
 
 
 if __name__ == "__main__":
