@@ -9,7 +9,7 @@
    - `fereld_plan_deploy` creates a server-side `gate_id` bound to `sha256(canonical_json(action_name, payload))` with an expiration timestamp (`expires_at`).
    - Only an `admin`/`owner` can resolve the gate to mint a single-use `approval_token` (stored hashed as `token_hash`).
    - `POST /v1/hosting/apps/{app_id}/deploy` atomically verifies `status == 'APPROVED'`, expiry, `action_hash`, and `token_hash` via `hmac.compare_digest`, then transitions the gate to `CONSUMED` to prevent replay or parameter tampering.
-3. **Git & Secret Handling (`control_plane/hosting.py`)**:
+3. **Git & Secret Handling (`control_plane/hosting*.py`)**:
    - Private Git HTTPS tokens are delivered via ephemeral `0o700` `GIT_ASKPASS` scripts + `FERELD_GIT_ASKPASS_TOKEN` env var (never in `argv`), with stderr redaction.
    - Stored secrets and managed DB credentials are encrypted at rest with Fernet (`FERELD_SECRET_KEY`).
 4. **Sandbox & Browser Egress Isolation (`control_plane/agent_platform.py`)**:

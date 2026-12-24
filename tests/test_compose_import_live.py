@@ -21,18 +21,20 @@ import time
 import unittest
 import urllib.request
 import uuid
-from urllib.parse import urlsplit
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sdk"))
 sys.path.insert(0, str(ROOT))
 
-from control_plane.database import Database  # noqa: E402
-from control_plane import manifest as M  # noqa: E402
-from control_plane.security import decrypt_secret_payload  # noqa: E402
 from fereld.compose_import import EXIT_OK, add_import_parser, parse_env_file, run_import  # noqa: E402
+
+from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_runtime  # noqa: E402
+from control_plane.database import Database  # noqa: E402
+from control_plane.security import decrypt_secret_payload  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 from tests.test_manifest_drift import _rows  # noqa: E402
 
@@ -88,8 +90,13 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
         return code, buf.getvalue()
 
     def test_imported_compose_stack_deploys_and_runs(self):
-        from control_plane.routes.hosting import (ManifestApplyReq, apply_manifest_route, managed_service_connection_route,
-                                                  manifest_drift_route, rollback_manifest_route)
+        from control_plane.routes.hosting import (
+            ManifestApplyReq,
+            apply_manifest_route,
+            managed_service_connection_route,
+            manifest_drift_route,
+            rollback_manifest_route,
+        )
         from control_plane.routes.secrets import SecretCreateRequest, create_or_update_secret
 
         run = uuid.uuid4().hex[:8]
@@ -103,7 +110,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
         def app_containers():
             names = []
             for row in _rows("SELECT app_id FROM hosted_apps WHERE org_id = ?", (org,)):
-                names += M._find_app_containers(row["app_id"])
+                names += manifest_runtime._find_app_containers(row["app_id"])
             return names
 
         try:
@@ -340,7 +347,7 @@ class LiveComposeImportDeployTests(IsolatedDatabaseTestCase):
             self.assertEqual(ctx.exception.report["failed_component"], "web")
         finally:
             for row in _rows("SELECT app_id FROM hosted_apps WHERE org_id = ?", (org,)):
-                for name in M._find_app_containers(row["app_id"]):
+                for name in manifest_runtime._find_app_containers(row["app_id"]):
                     _docker("rm", "-f", name)
 
 

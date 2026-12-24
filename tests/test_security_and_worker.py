@@ -138,8 +138,9 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
         expected_root = Path(__file__).resolve().parent.parent
         self.assertEqual(cp_config.BASE_DIR, expected_root)
         self.assertEqual(cp_config.DB_PATH, expected_root / "fereld.db")
-        db_source = (expected_root / "control_plane" / "database.py").read_text(encoding="utf-8")
-        self.assertNotIn("/Users/", db_source)
+        control_plane = expected_root / "control_plane"
+        for source in (control_plane / "database.py", *control_plane.glob("db_*.py")):
+            self.assertNotIn("/Users/", source.read_text(encoding="utf-8"), source.name)
 
     def test_auth_required_on_openai_status_and_cancel(self):
         with tempfile.TemporaryDirectory() as tmpdir:

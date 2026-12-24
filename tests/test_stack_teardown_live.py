@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "sdk"))
 sys.path.insert(0, str(ROOT))
 
 from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_runtime  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.hosting import HostingPlatform  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
@@ -86,7 +87,7 @@ class _LiveBase(IsolatedDatabaseTestCase):
     def app_containers(self):
         names = []
         for row in _rows("SELECT app_id FROM hosted_apps WHERE org_id = ?", (self.org,)):
-            names += M._find_app_containers(row["app_id"])
+            names += manifest_runtime._find_app_containers(row["app_id"])
         return names
 
     def _cleanup(self):
@@ -103,9 +104,15 @@ class _LiveBase(IsolatedDatabaseTestCase):
 
 class LiveStackTeardownTests(_LiveBase):
     def test_teardown_keeps_data_redeploy_readopts_and_delete_data_removes_everything(self):
-        from control_plane.routes.hosting import (ManifestApplyReq, ManifestTeardownReq, apply_manifest_route, manifest_drift_route,
-                                                  teardown_manifest_route)
         from fastapi import HTTPException
+
+        from control_plane.routes.hosting import (
+            ManifestApplyReq,
+            ManifestTeardownReq,
+            apply_manifest_route,
+            manifest_drift_route,
+            teardown_manifest_route,
+        )
 
         stack = f"td-live-{self.run_id}"
         network = M.stack_network_name(self.org, stack)
@@ -119,8 +126,8 @@ class LiveStackTeardownTests(_LiveBase):
         svc = res["services"]
         db = f"fereld-svc-{svc['db']['service_id']}"
         db_volume = f"{db}-data"
-        web = M._find_app_containers(svc["web"]["app_id"])
-        files = M._find_app_containers(svc["files"]["app_id"])
+        web = manifest_runtime._find_app_containers(svc["web"]["app_id"])
+        files = manifest_runtime._find_app_containers(svc["files"]["app_id"])
         self.assertEqual((len(web), len(files)), (1, 1))
         password = urlsplit(M.managed_service_connection(self.org, stack, "db")["uri"]).password
         self.assertEqual(_redis_cli(db, password, "SET", "survives", "yes"), "OK")
@@ -155,10 +162,10 @@ class LiveStackTeardownTests(_LiveBase):
         self.assertEqual(res2["status"], "ACTIVE", json.dumps(res2, indent=1))
         self.assertEqual(sorted(res2["readopted"]), ["db", "files"])
         self.assertEqual(res2["services"]["db"]["service_id"], svc["db"]["service_id"])
-        self.assertEqual(M._find_app_containers(svc["files"]["app_id"]), files)
+        self.assertEqual(manifest_runtime._find_app_containers(svc["files"]["app_id"]), files)
         self.assertEqual(_redis_cli(db, password, "GET", "survives"), "yes")
         self.assertEqual(_docker("exec", files[0], "cat", "/data/f.txt").stdout.strip(), "kept")
-        new_web = M._find_app_containers(res2["services"]["web"]["app_id"])
+        new_web = manifest_runtime._find_app_containers(res2["services"]["web"]["app_id"])
         self.assertEqual(len(new_web), 1)
         self.assertTrue(_running(new_web[0]))
         self.assertEqual(asyncio.run(manifest_drift_route(stack, auth=self.member))["status"], "ACTIVE")
@@ -205,7 +212,7 @@ class LiveStandaloneServiceTests(_LiveBase):
                                          run_options={"command": ["python", "-m", "http.server", "8080"], "healthcheck": hc,
                                                       "health_timeout": 60})
         self.assertEqual(dep["status"], "ACTIVE", dep)
-        client = M._find_app_containers(app["app_id"])[0]
+        client = manifest_runtime._find_app_containers(app["app_id"])[0]
 
         probe = (
             "import socket, sys\n"

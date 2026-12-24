@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi import HTTPException  # noqa: E402
 
 from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_runtime  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.hosting import HostingPlatform  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
@@ -57,8 +58,8 @@ class _TeardownBase(IsolatedDatabaseTestCase):
         """Fake platform + no Docker binary for the cleanup helpers; network/volume removal recorded."""
         return _Patched([
             *self.rt.patches(),
-            patch.object(M, "_docker_cmd", return_value=None),
-            patch.object(M, "_docker_inspect", return_value=(False, None)),
+            patch.object(manifest_runtime, "_docker_cmd", return_value=None),
+            patch.object(manifest_runtime, "_docker_inspect", return_value=(False, None)),
             patch("shutil.which", return_value=None),
             patch.object(HostingPlatform, "remove_network_if_empty", side_effect=self._remove_network),
             patch.object(M, "_remove_volume", side_effect=self._remove_volume),
@@ -349,7 +350,7 @@ class StandaloneServiceTests(IsolatedDatabaseTestCase):
         prj = HostingPlatform.create_project(other, "p")
         HostingPlatform.provision_managed_service(other, prj["project_id"], prj["default_env_id"], "redis", "cache", standalone=True)
         rt = FakeRuntime()
-        with _Patched(rt.patches()), patch.object(M, "_docker_cmd", return_value=None):
+        with _Patched(rt.patches()), patch.object(manifest_runtime, "_docker_cmd", return_value=None):
             M.reconcile_manifest(self.org, M.parse_manifest("version: '1'\nname: s\nservices:\n  db:\n    template: redis\n"))
         self._provision(name="db")
 
@@ -359,8 +360,8 @@ class StandaloneServiceTests(IsolatedDatabaseTestCase):
         sid = self._provision()["service_id"]
         net = HostingPlatform.org_network_name(self.org)
         detached = {"NetworkSettings": {"Networks": {"bridge": {}}}}
-        with patch.object(M, "_docker_inspect", return_value=(True, detached)), \
-                patch.object(M, "_docker_cmd", return_value=_proc(0, "127.0.0.1:55002\n")), \
+        with patch.object(manifest_runtime, "_docker_inspect", return_value=(True, detached)), \
+                patch.object(manifest_runtime, "_docker_cmd", return_value=_proc(0, "127.0.0.1:55002\n")), \
                 patch.object(HostingPlatform, "ensure_network") as ensure, patch.object(HostingPlatform, "connect_network") as connect:
             res = asyncio.run(service_connection_route(sid, auth=self.member))
         self.assertEqual(res["scope"], "org")
@@ -377,7 +378,7 @@ class StandaloneServiceTests(IsolatedDatabaseTestCase):
         self.assertEqual([(r["actor_id"], r["status"], r["resource_id"]) for r in logs], [("k1", "ALLOWED", sid)])
         self.assertNotIn(password, json.dumps(logs))
 
-        with patch.object(M, "_docker_inspect", return_value=(False, None)), patch.object(M, "_docker_cmd", return_value=None):
+        with patch.object(manifest_runtime, "_docker_inspect", return_value=(False, None)), patch.object(manifest_runtime, "_docker_cmd", return_value=None):
             for auth, code in (({"org_id": "other", "role": "member"}, 404), ({**self.member, "is_agent": True}, 403)):
                 with self.assertRaises(HTTPException) as ctx:
                     asyncio.run(service_connection_route(sid, auth=auth))
@@ -385,7 +386,7 @@ class StandaloneServiceTests(IsolatedDatabaseTestCase):
 
     def test_connection_by_id_of_a_stack_service_uses_the_stack_alias(self):
         rt = FakeRuntime()
-        with _Patched(rt.patches()), patch.object(M, "_docker_cmd", return_value=None):
+        with _Patched(rt.patches()), patch.object(manifest_runtime, "_docker_cmd", return_value=None):
             res = M.reconcile_manifest(self.org, M.parse_manifest("version: '1'\nname: s\nservices:\n  db:\n    template: postgres\n"))
             conn = M.standalone_service_connection(self.org, res["services"]["db"]["service_id"])
         self.assertEqual((conn["scope"], conn["host"], conn["network"]), ("stack", "db", M.stack_network_name(self.org, "s")))
@@ -427,8 +428,8 @@ class AppsJoinTheOrgNetworkTests(IsolatedDatabaseTestCase):
             return _proc(0, "127.0.0.1:41000\n" if cmd[1] == "port" else "cid\n")
 
         opts = HostingPlatform._with_org_network("o", {"network": {"name": "fereld-net-x-shop", "aliases": ["web"]}})
-        with patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker"), \
-                patch("control_plane.hosting.subprocess.run", side_effect=run), \
+        with patch("control_plane.hosting_containers.shutil.which", return_value="/usr/bin/docker"), \
+                patch("control_plane.hosting_containers.subprocess.run", side_effect=run), \
                 patch.object(HostingPlatform, "ensure_network"), \
                 patch.object(HostingPlatform, "connect_network", side_effect=lambda *a: calls.append(["connect", a[1]])):
             res = HostingPlatform._run_docker_container("c1", "img", 8080, run_options=opts)

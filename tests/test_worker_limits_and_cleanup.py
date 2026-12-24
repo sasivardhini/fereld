@@ -5,7 +5,8 @@ from unittest.mock import MagicMock
 
 import docker
 
-from agent.worker import FereldWorker, _discard_container
+from agent.worker import FereldWorker
+from agent.worker_files import _discard_container
 
 
 class ResourceLimitTests(unittest.TestCase):

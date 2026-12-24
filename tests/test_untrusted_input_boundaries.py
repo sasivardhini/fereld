@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
-from agent.worker import _read_task_file, _write_task_file
+from agent.worker_files import _read_task_file, _write_task_file
 from control_plane.hosting import HostingPlatform
 from control_plane.networking import generate_caddyfile
 from control_plane.routes import metrics

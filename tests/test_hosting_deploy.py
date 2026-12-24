@@ -51,7 +51,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
             git_branch="main",
         )
         # Missing digest + no docker binary must fail closed (never fabricate synthetic sha256)
-        with patch("control_plane.hosting.shutil.which", return_value=None):
+        with patch("control_plane.hosting_containers.shutil.which", return_value=None):
             with self.assertRaises(ValueError):
                 HostingPlatform.deploy_app(app["app_id"], "org-audit", "c1", "api:v1")
 
@@ -79,9 +79,9 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
             )
         # Route succeeds when runtime (docker) is configured and healthcheck passes
         with (
-            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
+            patch("control_plane.hosting_containers.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
-                "control_plane.hosting.subprocess.run",
+                "control_plane.hosting_containers.subprocess.run",
                 side_effect=[
                     MagicMock(returncode=0, stdout="", stderr=""),  # _immutable_image_ref inspect
                     MagicMock(returncode=0, stdout="cid_rb\n", stderr=""),
@@ -133,9 +133,9 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
         routes_json_path.write_text(json.dumps({"other.example.com": {"domain": "other.example.com", "upstream": "127.0.0.1:9999", "health_uri": "/health"}}))
         gw_cfg_path.write_text("other.example.com {\n  reverse_proxy 127.0.0.1:9999\n}\n")
         with (
-            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
+            patch("control_plane.hosting_containers.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
-                "control_plane.hosting.subprocess.run",
+                "control_plane.hosting_containers.subprocess.run",
                 side_effect=[
                     MagicMock(returncode=0, stdout="api@sha256:realoci123\n", stderr=""),
                     MagicMock(returncode=0, stdout="", stderr=""),  # _immutable_image_ref inspect
@@ -172,7 +172,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
         # Gateway reload failure AND reload timeout MUST restore previous Caddyfile and raise RuntimeError
         prev_gw = gw_cfg_path.read_text()
         with (
-            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="caddy reload failed")),
+            patch("control_plane.hosting_containers.subprocess.run", return_value=MagicMock(returncode=1, stderr="caddy reload failed")),
             patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": "caddy reload"}),
         ):
             with self.assertRaises(RuntimeError):
@@ -180,7 +180,7 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
         self.assertEqual(gw_cfg_path.read_text(), prev_gw)
 
         with (
-            patch("control_plane.hosting.subprocess.run", side_effect=subprocess.TimeoutExpired("caddy", 15)),
+            patch("control_plane.hosting_containers.subprocess.run", side_effect=subprocess.TimeoutExpired("caddy", 15)),
             patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": "caddy reload"}),
         ):
             with self.assertRaises(RuntimeError):
@@ -188,8 +188,8 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
         self.assertEqual(gw_cfg_path.read_text(), prev_gw)
 
         with (
-            patch("control_plane.hosting.shutil.which", return_value="/usr/bin/caddy"),
-            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=1, stderr="invalid caddyfile")),
+            patch("control_plane.hosting_containers.shutil.which", return_value="/usr/bin/caddy"),
+            patch("control_plane.hosting_containers.subprocess.run", return_value=MagicMock(returncode=1, stderr="invalid caddyfile")),
             patch.dict(os.environ, {"FERELD_GATEWAY_CONFIG_PATH": str(gw_cfg_path), "FERELD_GATEWAY_RELOAD_CMD": ""}),
         ):
             with self.assertRaises(RuntimeError):
@@ -243,9 +243,9 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
             hsrv.server_close()
 
         with (
-            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
+            patch("control_plane.hosting_containers.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
             patch(
-                "control_plane.hosting.subprocess.run",
+                "control_plane.hosting_containers.subprocess.run",
                 side_effect=[
                     MagicMock(returncode=0, stdout=f"fereld-app-{app['app_id']}-old\nfereld-app-{app['app_id']}-new\n", stderr=""),
                     MagicMock(returncode=0, stdout="", stderr=""),
@@ -338,8 +338,8 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
 
         # Local Docker image ID vs Registry OCI manifest digest
         with (
-            patch("control_plane.hosting.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
-            patch("control_plane.hosting.subprocess.run", return_value=MagicMock(returncode=0, stdout="sha256:localid999\n")),
+            patch("control_plane.hosting_containers.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
+            patch("control_plane.hosting_containers.subprocess.run", return_value=MagicMock(returncode=0, stdout="sha256:localid999\n")),
         ):
             self.assertEqual(HostingPlatform._immutable_image_ref("myimg:v1", "sha256:localid999"), "sha256:localid999")
             self.assertEqual(HostingPlatform._immutable_image_ref("myimg:v1", "sha256:ocimanifest"), "myimg@sha256:ocimanifest")

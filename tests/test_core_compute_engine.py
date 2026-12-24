@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import fereld  # noqa: E402
-from agent.worker import _mount_member  # noqa: E402
+from agent.worker_files import _mount_member  # noqa: E402
 from fereld.cls import enter, exit, method  # noqa: E402
 from fereld.function import FunctionCall  # noqa: E402
 

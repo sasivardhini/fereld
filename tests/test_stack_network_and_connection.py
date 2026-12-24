@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi import HTTPException  # noqa: E402
 
 from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_inspect, manifest_runtime  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.hosting import HostingPlatform  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
@@ -90,7 +91,7 @@ class StackNetworkReconcileTests(IsolatedDatabaseTestCase):
         self.rt.deploy_app, self.rt.provision = capture_deploy, capture_provision
 
     def _deploy(self, raw):
-        with _Patched(self.rt.patches()), patch.object(M, "_docker_cmd", return_value=None):
+        with _Patched(self.rt.patches()), patch.object(manifest_runtime, "_docker_cmd", return_value=None):
             return M.reconcile_manifest(self.org, M.parse_manifest(raw))
 
     def test_every_component_joins_the_stack_network_and_uris_are_resolved(self):
@@ -137,8 +138,8 @@ class StackNetworkReconcileTests(IsolatedDatabaseTestCase):
 
         def drift(mode):
             self.mode = mode
-            with patch.object(M, "_docker_inspect", side_effect=inspect), patch.object(M, "_image_matches_digest", return_value=True), \
-                    patch.object(M, "_docker_cmd", return_value=None):
+            with patch.object(manifest_runtime, "_docker_inspect", side_effect=inspect), patch.object(manifest_inspect, "_image_matches_digest", return_value=True), \
+                    patch.object(manifest_runtime, "_docker_cmd", return_value=None):
                 return M.manifest_drift(self.org, "shop")
 
         rep = drift("ok")
@@ -158,8 +159,8 @@ class StackNetworkReconcileTests(IsolatedDatabaseTestCase):
         net = M.stack_network_name(self.org, "shop")
         detached = {"NetworkSettings": {"Networks": {"bridge": {}}}}
         with _Patched(self.rt.patches()), \
-                patch.object(M, "_docker_inspect", return_value=(True, detached)), \
-                patch.object(M, "_image_matches_digest", return_value=True), patch.object(M, "_docker_cmd", return_value=None), \
+                patch.object(manifest_runtime, "_docker_inspect", return_value=(True, detached)), \
+                patch.object(manifest_inspect, "_image_matches_digest", return_value=True), patch.object(manifest_runtime, "_docker_cmd", return_value=None), \
                 patch.object(HostingPlatform, "ensure_network") as ensure, patch.object(HostingPlatform, "connect_network") as connect:
             M.reconcile_manifest(self.org, M.parse_manifest(STACK))
         ensure.assert_called_with(net, {"fereld.org": self.org, "fereld.manifest": "shop"})
@@ -173,10 +174,10 @@ class ConnectionApiTests(IsolatedDatabaseTestCase):
 
         org = Database.create_organization("conn-org")["org_id"]
         rt = FakeRuntime()
-        with _Patched(rt.patches()), patch.object(M, "_docker_cmd", return_value=None):
+        with _Patched(rt.patches()), patch.object(manifest_runtime, "_docker_cmd", return_value=None):
             M.reconcile_manifest(org, M.parse_manifest(STACK))
         member = {"org_id": org, "role": "member", "key_id": "k1"}
-        with patch.object(M, "_docker_cmd", return_value=_proc(0, "127.0.0.1:55001\n")):
+        with patch.object(manifest_runtime, "_docker_cmd", return_value=_proc(0, "127.0.0.1:55001\n")):
             res = asyncio.run(managed_service_connection_route("shop", "db", auth=member))
         self.assertTrue(res["uri"].endswith("@db:5432/db"))
         self.assertTrue(res["host_uri"].endswith("@127.0.0.1:55001/db"))
@@ -212,53 +213,53 @@ class ConnectionApiTests(IsolatedDatabaseTestCase):
 
 class ReadinessAndPullTests(unittest.TestCase):
     def setUp(self):
-        which = patch("control_plane.hosting.shutil.which", return_value="/usr/bin/docker")
+        which = patch("control_plane.hosting_containers.shutil.which", return_value="/usr/bin/docker")
         which.start()
         self.addCleanup(which.stop)
 
     def test_exited_container_is_not_ready(self):
-        with patch("control_plane.hosting.subprocess.run", return_value=_proc(0, "false \n")):
+        with patch("control_plane.hosting_containers.subprocess.run", return_value=_proc(0, "false \n")):
             self.assertFalse(HostingPlatform._managed_service_ready("c", "postgres", 5432, timeout=5))
 
     def test_protocol_probe_must_answer_before_ready(self):
         seq = [_proc(0, "true \n"), _proc(2, "", "no response"),  # still initialising
                _proc(0, "true \n"), _proc(0, "1\n")]
-        with patch("control_plane.hosting.subprocess.run", side_effect=seq) as run, patch("control_plane.hosting.time.sleep"):
+        with patch("control_plane.hosting_containers.subprocess.run", side_effect=seq) as run, patch("control_plane.hosting_containers.time.sleep"):
             self.assertTrue(HostingPlatform._managed_service_ready("c", "postgres", 5432, timeout=30))
         probe = run.call_args_list[1].args[0]
         self.assertEqual(probe[:4], ["/usr/bin/docker", "exec", "c", "sh"])
         self.assertIn('PGPASSWORD="$POSTGRES_PASSWORD"', probe[-1])  # the password is read inside the container
 
     def test_unhealthy_docker_health_is_not_ready(self):
-        with patch("control_plane.hosting.subprocess.run", return_value=_proc(0, "true unhealthy\n")):
+        with patch("control_plane.hosting_containers.subprocess.run", return_value=_proc(0, "true unhealthy\n")):
             self.assertFalse(HostingPlatform._managed_service_ready("c", "qdrant", 6333, timeout=5))
 
     def test_missing_image_is_pulled_and_pull_errors_are_clear(self):
-        with patch("control_plane.hosting.subprocess.run", side_effect=[_proc(1, "", "No such image"), _proc(0, "pulled")]) as run:
+        with patch("control_plane.hosting_containers.subprocess.run", side_effect=[_proc(1, "", "No such image"), _proc(0, "pulled")]) as run:
             HostingPlatform.ensure_image("redis:7-alpine")
         self.assertEqual(run.call_args_list[1].args[0], ["/usr/bin/docker", "pull", "redis:7-alpine"])
-        with patch("control_plane.hosting.subprocess.run",
+        with patch("control_plane.hosting_containers.subprocess.run",
                    side_effect=[_proc(1, "", "No such image"), _proc(1, "", "Error response: pull access denied for nope\n")]):
             with self.assertRaisesRegex(RuntimeError, "could not be pulled: Error response: pull access denied"):
                 HostingPlatform.ensure_image("nope:1")
-        with patch("control_plane.hosting.subprocess.run", return_value=_proc(0, "[]")) as run:
+        with patch("control_plane.hosting_containers.subprocess.run", return_value=_proc(0, "[]")) as run:
             HostingPlatform.ensure_image("present:1")
         self.assertEqual(run.call_count, 1)
 
     def test_app_deploy_digest_resolution_pulls_in_docker_mode_only(self):
         missing = [_proc(1, "", "No such image"), _proc(1, "", "No such image")]
-        with patch("control_plane.hosting.subprocess.run", side_effect=missing):
+        with patch("control_plane.hosting_containers.subprocess.run", side_effect=missing):
             with self.assertRaisesRegex(ValueError, "Cannot resolve real OCI digest"):
                 HostingPlatform.resolve_oci_image_digest("app:1")
         seq = missing + [_proc(1, "", "No such image"), _proc(0, "ok"), _proc(0, "app@sha256:abc\n")]
-        with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}), patch("control_plane.hosting.subprocess.run", side_effect=seq):
+        with patch.dict(os.environ, {"FERELD_HOSTING_RUNTIME": "docker"}), patch("control_plane.hosting_containers.subprocess.run", side_effect=seq):
             self.assertEqual(HostingPlatform.resolve_oci_image_digest("app:1"), "sha256:abc")
 
     def test_network_is_removed_only_when_empty(self):
-        with patch("control_plane.hosting.subprocess.run", return_value=_proc(0, "2\n")) as run:
+        with patch("control_plane.hosting_containers.subprocess.run", return_value=_proc(0, "2\n")) as run:
             self.assertFalse(HostingPlatform.remove_network_if_empty("n"))
         self.assertEqual(run.call_count, 1)
-        with patch("control_plane.hosting.subprocess.run", side_effect=[_proc(0, "0\n"), _proc(0)]) as run:
+        with patch("control_plane.hosting_containers.subprocess.run", side_effect=[_proc(0, "0\n"), _proc(0)]) as run:
             self.assertTrue(HostingPlatform.remove_network_if_empty("n"))
         self.assertEqual(run.call_args_list[1].args[0], ["/usr/bin/docker", "network", "rm", "n"])
 

@@ -23,10 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_inspect, manifest_runtime  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.db_backend import get_db  # noqa: E402
 from control_plane.hosting import HostingPlatform  # noqa: E402
-from control_plane import manifest as M  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 
 _real_deploy_app = HostingPlatform.deploy_app.__func__
@@ -97,8 +98,8 @@ class _Patched:
 def _no_containers():
     """Docker reachable, but no Fereld container/volume exists."""
     return _Patched([
-        patch.object(M, "_docker_inspect", return_value=(True, None)),
-        patch.object(M, "_find_app_containers", return_value=[]),
+        patch.object(manifest_runtime, "_docker_inspect", return_value=(True, None)),
+        patch.object(manifest_runtime, "_find_app_containers", return_value=[]),
     ])
 
 
@@ -119,8 +120,8 @@ def _fake_containers(running=True, image_ok=True):
         return True, doc
 
     return _Patched([
-        patch.object(M, "_docker_inspect", side_effect=inspect),
-        patch.object(M, "_image_matches_digest", return_value=image_ok),
+        patch.object(manifest_runtime, "_docker_inspect", side_effect=inspect),
+        patch.object(manifest_inspect, "_image_matches_digest", return_value=image_ok),
     ])
 
 
@@ -216,7 +217,7 @@ class ManifestDriftTests(IsolatedDatabaseTestCase):
         self.assertEqual({c["state"] for c in report["components"]}, {"unhealthy"})
 
         # A docker-unreachable host must not claim ACTIVE either.
-        with patch.object(M, "_docker_inspect", return_value=(False, None)):
+        with patch.object(manifest_runtime, "_docker_inspect", return_value=(False, None)):
             self.assertEqual(M.manifest_drift(self.org, "shop")["status"], "UNKNOWN")
 
         # Out-of-band redeploy of api is detected as config drift.
@@ -251,14 +252,14 @@ class ManifestDriftTests(IsolatedDatabaseTestCase):
             patch.object(InferenceEngineAdapter, "check_server_health", return_value=True),
         ):
             M.reconcile_manifest(self.org, M.parse_manifest(raw))
-            with patch.object(M, "_served_models", return_value=["qwen2.5:0.5b"]):
+            with patch.object(manifest_inspect, "_served_models", return_value=["qwen2.5:0.5b"]):
                 self.assertEqual(M.manifest_drift(self.org, "llm")["status"], "ACTIVE")
-            with patch.object(M, "_served_models", return_value=["llama3:latest"]):
+            with patch.object(manifest_inspect, "_served_models", return_value=["llama3:latest"]):
                 rep = M.manifest_drift(self.org, "llm")
                 self.assertEqual(rep["status"], "DEGRADED")
                 self.assertEqual(rep["components"][0]["diffs"][0]["field"], "model")
                 self.assertFalse(rep["components"][0]["repairable"])
-            with patch.object(M, "_served_models", return_value=None):
+            with patch.object(manifest_inspect, "_served_models", return_value=None):
                 rep = M.manifest_drift(self.org, "llm")
                 self.assertEqual(rep["status"], "ACTIVE")
                 self.assertIsNone(rep["components"][0]["model_verified"])
@@ -392,8 +393,13 @@ class ManifestDriftTests(IsolatedDatabaseTestCase):
 
     def test_routes_and_cli(self):
         from fastapi import HTTPException
+
         from control_plane.routes.hosting import (
-            ManifestApplyReq, ManifestDriftReq, apply_manifest_route, manifest_drift_from_yaml_route, manifest_drift_route,
+            ManifestApplyReq,
+            ManifestDriftReq,
+            apply_manifest_route,
+            manifest_drift_from_yaml_route,
+            manifest_drift_route,
         )
         member = {"org_id": self.org, "role": "member"}
         with self.assertRaises(HTTPException) as nf:

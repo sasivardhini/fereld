@@ -147,7 +147,8 @@ class ClientHeaderTests(unittest.TestCase):
         from pathlib import Path
 
         root = Path(__file__).resolve().parents[1]
-        for rel in ("sdk/fereld/function.py", "sdk/fereld/cli.py", "agent/worker.py"):
+        workers = [str(p.relative_to(root)) for p in sorted((root / "agent").glob("worker*.py"))]
+        for rel in ("sdk/fereld/function.py", "sdk/fereld/cli.py", *workers):
             text = (root / rel).read_text()
             self.assertNotIn("?token={config.api_key}", text, rel)
             self.assertNotIn("?token={self.token}", text, rel)

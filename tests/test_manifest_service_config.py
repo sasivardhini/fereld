@@ -18,9 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from control_plane import manifest as M  # noqa: E402
+from control_plane import manifest_inspect, manifest_runtime  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.hosting import HostingPlatform  # noqa: E402
-from control_plane import manifest as M  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402
 from tests.test_manifest_drift import FakeRuntime, _Patched, _rows  # noqa: E402
 
@@ -158,7 +159,7 @@ class ServiceConfigReconcileTests(IsolatedDatabaseTestCase):
         self._deploy(CONFIGURED + "  web:\n    image: shop/web:v1\n")
         res = self._deploy("version: '1'\nname: cfg\nservices:\n  web:\n    image: shop/web:v1\n")
         self.assertIn("api", res["retained_services"])  # mounts named volumes: never removed implicitly
-        with patch.object(M, "_docker_inspect", return_value=(True, None)), patch.object(M, "_find_app_containers", return_value=[]):
+        with patch.object(manifest_runtime, "_docker_inspect", return_value=(True, None)), patch.object(manifest_runtime, "_find_app_containers", return_value=[]):
             res = self._deploy("version: '1'\nname: cfg\nservices:\n  web:\n    image: shop/web:v1\n", repair=True)
         self.assertEqual(res["repair"]["repaired"], ["web"])
 
@@ -190,7 +191,7 @@ class ServiceConfigReconcileTests(IsolatedDatabaseTestCase):
         }
 
         def drift_with(doc):
-            with patch.object(M, "_docker_inspect", return_value=(True, doc)), patch.object(M, "_image_matches_digest", return_value=True):
+            with patch.object(manifest_runtime, "_docker_inspect", return_value=(True, doc)), patch.object(manifest_inspect, "_image_matches_digest", return_value=True):
                 return M.manifest_drift(self.org, "cfg")
 
         rep = drift_with(good)

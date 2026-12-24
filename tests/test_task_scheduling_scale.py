@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent.worker import _task_warm_key  # noqa: E402
+from agent.worker_tasks import _task_warm_key  # noqa: E402
 from control_plane.database import Database  # noqa: E402
 from control_plane.durable_scheduler import DurableScheduler  # noqa: E402
 from tests._isolated_db import IsolatedDatabaseTestCase  # noqa: E402

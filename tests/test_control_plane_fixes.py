@@ -33,7 +33,7 @@ class GpuAnyMatchesEveryModelTests(IsolatedDatabaseTestCase):
 
 class AsgiSetupFailureSurfacesTests(unittest.TestCase):
     def _runner_namespace(self):
-        from agent.worker import RUNNER_SCRIPT
+        from agent.worker_files import RUNNER_SCRIPT
 
         ns = {"__name__": "fereld_runner_under_test"}
         exec(compile(RUNNER_SCRIPT, "<runner>", "exec"), ns)
@@ -397,7 +397,7 @@ class SwallowedErrorsAreLoggedTests(IsolatedDatabaseTestCase):
 
         from control_plane.database import Database
 
-        with patch("control_plane.database.get_db") as get_db:
+        with patch("control_plane.db_billing.get_db") as get_db:
             get_db.return_value.cursor.return_value.execute.side_effect = RuntimeError("disk full")
             with self.assertLogs("fereld.database", level="WARNING"):
                 Database.record_compute_telemetry({"task_id": "t-telemetry", "started_at": 1.0, "completed_at": 2.0})

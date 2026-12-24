@@ -131,7 +131,7 @@ class GpuSchedulingAndWorkerTests(unittest.TestCase):
         self.assertEqual(t4_reqs[0].device_ids, ["GPU-T4-0"])
 
         # GPU tasks must NOT reuse warm containers
-        from agent.worker import _task_warm_key
+        from agent.worker_tasks import _task_warm_key
         t_a = {"org_id": "o1", "app_name": "a", "function_name": "f", "image": "py", "keep_warm": 60, "gpu": True, "allocated_gpu_uuids": ["GPU-0"]}
         self.assertIsNone(_task_warm_key(t_a))
 
