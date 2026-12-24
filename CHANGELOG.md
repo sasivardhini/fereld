@@ -16,6 +16,10 @@ Behavior to check before upgrading:
 - `DistributedQueue.get()` raises when the server cannot be reached or rejects the credentials. It used to return `None`, as if the queue were empty.
 - Failed registrations of endpoints, schedules and models print a warning.
 
+Fixed:
+
+- The dashboard is rebuilt around tables of tasks, workers, apps and keys. It lists registered GPUs, which always showed as 0, and no longer prints colour codes in the shell.
+
 Added:
 
 - `verify-ai` as a [GitHub Action and a separate package](verify-ai/README.md) that needs only PyYAML.

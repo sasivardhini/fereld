@@ -50,7 +50,7 @@ if __name__ == "__main__":
     print(square.remote(12))  # runs in a container on a worker, prints 144
 ```
 
-![The Fereld dashboard with one local worker, after running hello.py and examples/02_parallel_map.py](docs/images/dashboard.png)
+![The Fereld dashboard with one worker, two running tasks and one failure](docs/images/dashboard.png)
 
 | To | Read |
 | --- | --- |

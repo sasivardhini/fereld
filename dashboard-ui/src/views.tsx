@@ -1,0 +1,248 @@
+import React, { ReactNode, useState } from "react";
+import { Snapshot, Task, Worker, duration, request, when } from "./api";
+
+interface Column<T> {
+  title: string;
+  cell: (row: T) => ReactNode;
+  className?: string;
+}
+
+function Table<T>({ rows, columns, id, empty }: { rows: T[]; columns: Column<T>[]; id: (row: T) => string; empty: ReactNode }) {
+  if (!rows.length) return <p className="quiet">{empty}</p>;
+  return <div className="scroll"><table>
+    <thead><tr>{columns.map(c => <th key={c.title} className={c.className}>{c.title}</th>)}</tr></thead>
+    <tbody>{rows.map(row => <tr key={id(row)}>
+      {columns.map(c => <td key={c.title} className={c.className}>{c.cell(row)}</td>)}
+    </tr>)}</tbody>
+  </table></div>;
+}
+
+const isFailed = (task: Task) => task.status === "FAILED" || task.dead_lettered === true;
+
+function taskStatus(task: Task) {
+  const label = isFailed(task) ? "failed" : task.status.toLowerCase();
+  return <span className={isFailed(task) ? "failed" : task.status === "RUNNING" ? "running" : undefined}>{label}</span>;
+}
+
+function taskTime(task: Task) {
+  if (!task.started_at) return "";
+  return duration(Math.max(0, (task.completed_at ?? Date.now() / 1000) - task.started_at));
+}
+
+const taskColumns: Column<Task>[] = [
+  { title: "Function", cell: t => t.app_name + "." + t.function_name },
+  { title: "Status", cell: taskStatus },
+  { title: "Created", cell: t => when(t.created_at) },
+  { title: "Took", cell: taskTime, className: "num" },
+  { title: "Attempts", cell: t => t.attempt_count, className: "num" },
+  { title: "Worker", cell: t => t.worker_id ?? <span className="quiet">not assigned</span> },
+  { title: "Task ID", cell: t => <code title={t.task_id}>{t.task_id.slice(0, 8)}</code> },
+];
+
+function TaskTable({ tasks, empty }: { tasks: Task[]; empty: ReactNode }) {
+  return <Table rows={tasks} columns={taskColumns} id={t => t.task_id} empty={empty} />;
+}
+
+function Slots({ worker }: { worker: Worker }) {
+  const { active_tasks: used, max_containers: total } = worker;
+  return <>
+    {total <= 16 && <span className="slots" aria-hidden="true">
+      {Array.from({ length: total }, (_, i) => <i key={i} className={i < used ? "used" : undefined} />)}
+    </span>}
+    {used} of {total}
+  </>;
+}
+
+const workerColumns: Column<Worker>[] = [
+  { title: "Worker", cell: w => w.worker_id },
+  { title: "Host", cell: w => w.hostname },
+  { title: "Slots in use", cell: w => <Slots worker={w} /> },
+  { title: "CPUs", cell: w => w.cpu_count, className: "num" },
+  { title: "Memory", cell: w => w.ram_gb.toFixed(1) + " GB", className: "num" },
+  { title: "Tasks done", cell: w => w.total_tasks_completed, className: "num" },
+  { title: "Region", cell: w => w.region },
+  { title: "Runtimes", cell: w => w.sandbox_runtimes.join(", ") },
+];
+
+function WorkerTable({ workers }: { workers: Worker[] }) {
+  return <Table rows={workers} columns={workerColumns} id={w => w.worker_id}
+    empty={<>No workers are connected, so tasks will wait. Run <code>fereld worker invite</code> to add a machine.</>} />;
+}
+
+const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
+const newestFirst = (tasks: Task[]) => [...tasks].sort((a, b) => b.created_at - a.created_at);
+
+export function Overview({ data }: { data: Snapshot }) {
+  const { workers, tasks } = data.status;
+  const recent = newestFirst(tasks);
+  const failed = recent.filter(isFailed);
+  const running = tasks.filter(t => t.status === "RUNNING").length;
+  const queued = tasks.filter(t => t.status === "QUEUED").length;
+  return <>
+    <p className="lead">
+      {count(workers.length, "worker")} connected. {count(running, "task")} running, {queued} queued.{" "}
+      {failed.length
+        ? <span className="failed">{failed.length} of the last {tasks.length} failed.</span>
+        : tasks.length > 0 && "No recent failures."}
+    </p>
+    {failed.length > 0 && <section className="block">
+      <h2>Failed</h2>
+      <TaskTable tasks={failed.slice(0, 5)} empty="" />
+    </section>}
+    <section className="block">
+      <h2>Workers</h2>
+      <WorkerTable workers={workers} />
+    </section>
+    <section className="block">
+      <h2>Latest tasks</h2>
+      <TaskTable tasks={recent.slice(0, 10)} empty={<>Nothing has run yet. Run <code>fereld worker verify</code> to send a test task.</>} />
+    </section>
+    <section className="block">
+      <h2>Control plane</h2>
+      {data.leader
+        ? <dl>
+          <dt>Database</dt><dd>{data.leader.backend}</dd>
+          <dt>This node</dt><dd>{data.leader.current_node_id}, {data.leader.is_leader ? "scheduling" : "on standby"}</dd>
+        </dl>
+        : <p className="quiet">Status could not be loaded.</p>}
+    </section>
+  </>;
+}
+
+export function Tasks({ data }: { data: Snapshot }) {
+  const [onlyFailed, setOnlyFailed] = useState(false);
+  const { tasks, total_tasks: total } = data.status;
+  const shown = newestFirst(onlyFailed ? tasks.filter(isFailed) : tasks);
+  return <section className="block">
+    <div className="top">
+      <p className="quiet">{total > tasks.length ? "Latest " + tasks.length + " of " + total : count(tasks.length, "task")}</p>
+      <label><input type="checkbox" checked={onlyFailed} onChange={e => setOnlyFailed(e.target.checked)} /> Only failed</label>
+    </div>
+    <TaskTable tasks={shown} empty={onlyFailed ? "None of these tasks failed." : "Nothing has run yet."} />
+  </section>;
+}
+
+export function Workers({ data }: { data: Snapshot }) {
+  return <>
+    <section className="block"><WorkerTable workers={data.status.workers} /></section>
+    <section className="block">
+      <h2>GPUs</h2>
+      {data.gpus === null
+        ? <p className="quiet">The GPU list could not be loaded.</p>
+        : <Table rows={data.gpus.map((gpu, index) => ({ ...gpu, index }))} id={g => String(g.index)} empty="No GPUs registered."
+          columns={[
+            { title: "GPU", cell: g => g.name },
+            { title: "Memory", cell: g => (g.vram_total_mb / 1024).toFixed(1) + " GB", className: "num" },
+            { title: "Worker", cell: g => g.worker_id ?? "" },
+          ]} />}
+    </section>
+  </>;
+}
+
+type Remove = (kind: "keys" | "apps", id: string, question: string) => void;
+
+export function Apps({ data, remove }: { data: Snapshot; remove: Remove }) {
+  return <>
+    <section className="block">
+      <Table rows={data.status.apps} id={a => a.app_name} empty={<>No apps deployed. Deploy one with <code>fereld deploy app.py</code>.</>}
+        columns={[
+          { title: "App", cell: a => a.app_name },
+          { title: "Endpoints", cell: a => a.endpoints.map(e => <div key={e}><code>{e}</code></div>), className: "wrap" },
+          { title: "Schedules", cell: a => a.crons.map(c => <div key={c}>{c}</div>), className: "wrap" },
+          { title: "Calls", cell: a => a.total_invocations, className: "num" },
+          { title: "", cell: a => <button className="plain" onClick={() => remove("apps", a.app_name, "Stop " + a.app_name + "?")}>Stop</button>, className: "num" },
+        ]} />
+    </section>
+    {data.status.llms.length > 0 && <section className="block">
+      <h2>Models</h2>
+      <Table rows={data.status.llms} id={m => m.model_id} empty="" columns={[
+        { title: "Model", cell: m => m.model_id },
+        { title: "Engine", cell: m => m.engine },
+        { title: "Context", cell: m => m.context_length, className: "num" },
+        { title: "App", cell: m => m.app_name },
+      ]} />
+    </section>}
+    <section className="block">
+      <h2>Services you can add</h2>
+      <p className="quiet">{data.templates ? data.templates.join(", ") : "The list could not be loaded."}</p>
+    </section>
+  </>;
+}
+
+export function Keys({ data, remove }: { data: Snapshot; remove: Remove }) {
+  return <section className="block">
+    <Table rows={data.status.api_keys} id={k => k.key_id} empty="No API keys."
+      columns={[
+        { title: "Name", cell: k => k.name },
+        { title: "Role", cell: k => k.role.replace("_", " ") },
+        { title: "Created", cell: k => when(k.created_at) },
+        { title: "Key ID", cell: k => <code>{k.key_id}</code> },
+        {
+          title: "", className: "num",
+          cell: k => k.key_id !== "key-root" &&
+            <button className="plain" onClick={() => remove("keys", k.key_id, "Revoke " + k.name + "? Anything using it stops working.")}>Revoke</button>,
+        },
+      ]} />
+  </section>;
+}
+
+export function Usage({ data }: { data: Snapshot }) {
+  const { telemetry } = data.status;
+  return <>
+    <section className="block"><dl>
+      <dt>CPU time</dt><dd>{duration(telemetry.total_cpu_seconds ?? 0)}</dd>
+      <dt>GPU time</dt><dd>{duration(telemetry.total_gpu_seconds ?? 0)}</dd>
+      <dt>Balance</dt><dd>{data.balance === null ? "could not be loaded" : "$" + data.balance.toFixed(2)}</dd>
+    </dl></section>
+    <section className="block">
+      <h2>Latest transactions</h2>
+      <Table rows={data.transactions ?? []} id={t => t.transaction_id} empty="No transactions."
+        columns={[
+          { title: "Date", cell: t => when(t.created_at) },
+          { title: "Description", cell: t => t.description, className: "wrap" },
+          { title: "Type", cell: t => t.type.toLowerCase() },
+          { title: "Amount", cell: t => "$" + t.amount_usd.toFixed(4), className: "num" },
+        ]} />
+    </section>
+  </>;
+}
+
+export function Api({ data, token }: { data: Snapshot; token: string }) {
+  const [path, setPath] = useState("/v1/cluster/ha/status");
+  const [answer, setAnswer] = useState("");
+
+  async function send() {
+    const url = new URL(path, location.origin);
+    if (url.origin !== location.origin || !["/api/", "/v1/", "/health/"].some(prefix => url.pathname.startsWith(prefix))) {
+      setAnswer("Use a path on this server that starts with /api/, /v1/ or /health/.");
+      return;
+    }
+    try {
+      const response = await request(url.pathname + url.search, token);
+      const text = await response.text();
+      let body = text;
+      try { body = JSON.stringify(JSON.parse(text), null, 2); } catch { /* not JSON */ }
+      setAnswer("HTTP " + response.status + "\n" + body);
+    } catch {
+      setAnswer("The request failed.");
+    }
+  }
+
+  return <>
+    <section className="block">
+      <form className="row" onSubmit={event => { event.preventDefault(); send(); }}>
+        <input className="mono" aria-label="Endpoint path" value={path} onChange={e => setPath(e.target.value)} />
+        <button>Send GET</button>
+      </form>
+      {answer && <pre>{answer}</pre>}
+    </section>
+    <section className="block">
+      <h2>Everything in /api/status</h2>
+      {Object.entries(data.status).filter(([, value]) => Array.isArray(value)).map(([name, value]) =>
+        <details key={name}>
+          <summary>{name.replace(/_/g, " ")} <span className="quiet">{(value as unknown[]).length}</span></summary>
+          <pre>{JSON.stringify(value, null, 2)}</pre>
+        </details>)}
+    </section>
+  </>;
+}

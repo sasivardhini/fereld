@@ -156,38 +156,42 @@ class DashboardBrowserE2ETests(unittest.TestCase):
                         page.on("pageerror", lambda err: page_errors.append(str(err)))
                         page.goto(f"http://127.0.0.1:{ui_port}/", wait_until="networkidle", timeout=15000)
 
-                        self.assertIn("Fereld Control Plane", page.text_content("h1"))
-                        page.fill('input[aria-label="API Key"]', api_key)
-                        page.wait_for_function("document.body.innerText.includes('Connected Workers: 0')", timeout=10000)
-                        body_text = page.text_content("main") or ""
-                        for heading in (
-                            "1. Are my machines connected?",
-                            "2. Are my applications healthy?",
-                            "3. Are my workloads running?",
-                            "4. What failed?",
-                            "5. Can I recover my data?",
-                        ):
-                            self.assertIn(heading, body_text)
+                        page.fill('input[aria-label="API key"]', "wrong-key")
+                        page.click("button:has-text('Connect')")
+                        page.wait_for_function("document.body.innerText.includes('rejected this API key')", timeout=10000)
+                        page.click("button:has-text('Disconnect')")
+
+                        page.fill('input[aria-label="API key"]', api_key)
+                        page.click("button:has-text('Connect')")
+                        page.wait_for_function("document.body.innerText.includes('0 workers connected')", timeout=10000)
+                        overview = page.text_content("main")
+                        for text in ("Workers", "Latest tasks", "Nothing has run yet", "sqlite", "scheduling"):
+                            self.assertIn(text, overview)
 
                         page.set_viewport_size({"width": 390, "height": 844})
-                        self.assertIn("Connected Workers: 0", page.text_content("main"))
+                        self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
                         page.set_viewport_size({"width": 1280, "height": 800})
 
-                        page.click("button:has-text('Theme: dark')")
-                        self.assertIn("Theme: light", page.text_content("header"))
+                        before = page.evaluate("getComputedStyle(document.body).backgroundColor")
+                        page.click("button:has-text(' theme')")
+                        self.assertNotEqual(before, page.evaluate("getComputedStyle(document.body).backgroundColor"))
 
-                        page.click("button:has-text('WORKERS')")
-                        self.assertIn("Registered GPUs: 0", page.text_content("main"))
+                        page.click("a[href='#workers']")
+                        page.wait_for_function("document.body.innerText.includes('No GPUs registered')", timeout=10000)
 
-                        page.click("button:has-text('HOSTING')")
+                        page.click("a[href='#apps']")
                         page.wait_for_function("document.body.innerText.includes('postgres')", timeout=10000)
 
-                        page.click("button:has-text('BILLING')")
+                        page.click("a[href='#keys']")
+                        page.wait_for_function("document.body.innerText.includes('key-root')", timeout=10000)
+                        self.assertEqual(page.locator("button:has-text('Revoke')").count(), 0)
+
+                        page.click("a[href='#usage']")
                         page.wait_for_function("document.body.innerText.includes('$50.00')", timeout=10000)
 
-                        page.click("button:has-text('PLAYGROUND')")
+                        page.click("a[href='#api']")
                         page.click("button:has-text('Send GET')")
-                        page.wait_for_function("document.body.innerText.includes('node_id')", timeout=10000)
+                        page.wait_for_function("document.body.innerText.includes('current_node_id')", timeout=10000)
                         self.assertEqual(page_errors, [])
                     finally:
                         browser.close()
