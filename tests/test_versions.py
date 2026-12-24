@@ -34,6 +34,18 @@ class VersionConsistencyTest(unittest.TestCase):
         for tag in re.findall(r'tag: "([^"]+)"', values):
             self.assertEqual(tag, self.version)
 
+    def test_compose_images_match_sdk(self):
+        compose = (ROOT / "docker-compose.prod.yml").read_text()
+        tags = re.findall(r"image: fereld/[\w-]+:(\S+)", compose)
+        self.assertEqual(tags, [self.version] * 2)
+
+    def test_standalone_verify_package_matches_sdk(self):
+        package = ROOT / "verify-ai"
+        self.assertIn(f'version = "{self.version}"', (package / "pyproject.toml").read_text())
+        self.assertIn(f'__version__ = "{self.version}"', (package / "fereld_verify" / "__init__.py").read_text())
+        for name in ("ai_reliability.py", "verify_cli.py"):
+            self.assertEqual((package / "fereld_verify" / name).read_bytes(), (ROOT / "sdk" / "fereld" / name).read_bytes())
+
     def test_docs_do_not_name_another_release(self):
         stale = []
         for path in (ROOT / "docs").glob("*.md"):

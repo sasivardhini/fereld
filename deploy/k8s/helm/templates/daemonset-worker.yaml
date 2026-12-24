@@ -17,7 +17,7 @@ spec:
         {{- include "fereld.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker
     spec:
-      hostPID: true
+      automountServiceAccountToken: false
       {{- with .Values.workerDaemonSet.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -38,14 +38,27 @@ spec:
             - "http://{{ include "fereld.fullname" . }}-control-plane:8080"
             - "--region"
             - "k8s-cloud"
+            # A stable id lets a restarted pod clean up containers left on its node.
+            - "--id"
+            - "$(FERELD_NODE_NAME)"
           env:
+            - name: FERELD_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
             - name: FERELD_CLUSTER_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "fereld.authSecretName" . }}
                   key: FERELD_CLUSTER_TOKEN
           securityContext:
-            privileged: true
+            # The worker only talks to the Docker socket. That socket still gives it root on the node.
+            privileged: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             {{- toYaml .Values.workerDaemonSet.resources | nindent 12 }}
           volumeMounts:

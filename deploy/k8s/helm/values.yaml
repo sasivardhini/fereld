@@ -3,7 +3,7 @@ global:
   clusterName: "fereld-prod"
 
 controlPlane:
-  # Single control plane replica with durable SQLite storage is supported in v1.6.
+  # Single control plane replica with durable SQLite storage is supported.
   replicaCount: 1
   image:
     repository: "fereld/control-plane"

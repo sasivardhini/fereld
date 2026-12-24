@@ -3,9 +3,6 @@ Fereld Kubernetes Operator (Controller).
 Reconciles FereldFunction and FereldCluster custom resources,
 managing dynamic worker Pod scheduling and GPU resource allocation on K8s.
 """
-import os
-import time
-import json
 import shutil
 import subprocess
 from typing import Dict, Any, List
