@@ -76,6 +76,7 @@ result = compute.remote(7)
 assert result == {"answer": 49, "container": True}, result
 print("Verified real Docker task result:", result)
 PY
+FERELD_TEST_LIVE_SHELL=1 timeout 120s python -m unittest -v tests.test_shell
 
 if [ "${FERELD_TEST_GVISOR:-0}" = "1" ]; then
 timeout 120s python - <<'PY'

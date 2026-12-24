@@ -1,47 +1,27 @@
-"""
-Test Fereld Interactive Shell over WebSocket
-"""
+"""Interactive shell over WebSocket. Needs a control plane with a Docker worker; ci_runtime_smoke.sh provides one."""
 
 import asyncio
-import json
-from fereld.config import config
+import os
+import unittest
+from urllib.parse import urlencode
+
 from fereld._ws import connect_authenticated
+from fereld.config import config
 
-async def test_shell():
-    ws_base = config.control_plane_url.replace("http://", "ws://").replace("https://", "wss://")
-    ws_url = f"{ws_base}/ws/shell?image=python:3.10-slim&gpu=false"
-    print("Connecting to Fereld Interactive Shell...")
 
-    async with connect_authenticated(ws_url, config.api_key) as ws:
-        # Read spawn banner
-        msg = await ws.recv()
-        print(f"Shell Banner: {msg.strip()}")
+@unittest.skipUnless(os.getenv("FERELD_TEST_LIVE_SHELL") == "1", "set FERELD_TEST_LIVE_SHELL=1 with a running cluster")
+class InteractiveShellTests(unittest.IsolatedAsyncioTestCase):
+    async def test_commands_run_in_the_requested_container(self):
+        query = urlencode({"image": os.getenv("FERELD_SMOKE_IMAGE", "python:3.10-slim"), "gpu": "false"})
+        async with connect_authenticated(f"{config.ws_url}/ws/shell?{query}", config.api_key) as ws:
+            await asyncio.wait_for(ws.recv(), timeout=60)
+            # The terminal echoes input, so the expected text must not appear in the command itself.
+            await ws.send("echo shell-$((6 * 7)); test -f /.dockerenv && echo in-container-$((1 + 1))\n")
+            received = ""
+            while "shell-42" not in received or "in-container-2" not in received:
+                received += await asyncio.wait_for(ws.recv(), timeout=30)
+            await ws.send("exit\n")
 
-        # Wait for container to be ready
-        ready_chunk = await asyncio.wait_for(ws.recv(), timeout=60.0)
-        print(f"Container: {ready_chunk.strip()}")
-
-        # Send command
-        await ws.send("uname -a && python --version && exit\n")
-
-        received = ""
-        while True:
-            try:
-                chunk = await asyncio.wait_for(ws.recv(), timeout=8.0)
-                print(f"[RECV]: {repr(chunk)}")
-                received += chunk
-                if "Linux" in received or "Python" in received:
-                    break
-            except asyncio.TimeoutError:
-                print("[Timeout waiting for more chunks]")
-                break
-
-        print("\n--- Shell Output Received ---")
-        print(received.strip())
-        print("-----------------------------\n")
-
-        assert "Linux" in received or "Python 3.10" in received, "Interactive shell did not execute commands"
-        print("Interactive Remote Shell test PASSED!")
 
 if __name__ == "__main__":
-    asyncio.run(test_shell())
+    unittest.main()

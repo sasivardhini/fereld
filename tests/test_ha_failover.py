@@ -32,9 +32,12 @@ class _HATestMixin:
             return HACoordinator.try_acquire_or_renew_lease(
                 lease_name="scheduler_leader",
                 holder_id=f"replica-{idx}",
-                ttl_seconds=0.1,
+                ttl_seconds=10.0,
+                now=start,
             )
 
+        # A fixed clock keeps the lease from expiring midway through the race on a slow machine.
+        start = 1000.0
         with ThreadPoolExecutor(max_workers=4) as ex:
             results = list(ex.map(_acquire, range(4)))
 
@@ -46,21 +49,20 @@ class _HATestMixin:
         self.assertEqual(winners[0]["fencing_token"], 1)
 
         # Leader renews while valid -> fencing_token stays 1
-        renew = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id=first_leader, ttl_seconds=0.05)
+        renew = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id=first_leader, ttl_seconds=10.0, now=start + 5)
         self.assertTrue(renew["is_leader"])
         self.assertEqual(renew["fencing_token"], 1)
 
         # Simulate leader crash: lease expires
-        time.sleep(0.08)
         standby = "replica-standby"
-        takeover = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id=standby, ttl_seconds=10.0)
+        takeover = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id=standby, ttl_seconds=10.0, now=start + 16)
         self.assertTrue(takeover["is_leader"])
         self.assertEqual(takeover["holder_id"], standby)
         self.assertEqual(takeover["fencing_token"], 2)
 
         # Graceful release -> immediate failover to another node
         self.assertTrue(HACoordinator.release_lease("scheduler_leader", holder_id=standby))
-        next_up = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id="replica-new", ttl_seconds=10.0)
+        next_up = HACoordinator.try_acquire_or_renew_lease("scheduler_leader", holder_id="replica-new", ttl_seconds=10.0, now=start + 17)
         self.assertTrue(next_up["is_leader"])
         self.assertEqual(next_up["holder_id"], "replica-new")
 
