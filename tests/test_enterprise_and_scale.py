@@ -190,18 +190,10 @@ class TestEnterpriseAndScale(unittest.TestCase):
             close_all_pools()
             config.DATABASE_URL = orig_url
 
-    def test_org_budgets_and_project_cost_allocation(self):
-        Database.set_org_budget("org-bud", 10.0, alert_threshold_pct=50)
-        self.assertTrue(Database.check_budget_allowed("org-bud")["allowed"])
+    def test_project_cost_allocation(self):
         Database.topup_wallet("org-bud", 20.0)
         Database.deduct_wallet("org-bud", 6.0, task_id="t-b1")
-        st = Database.check_budget_allowed("org-bud")
-        self.assertTrue(st["allowed"])
-        self.assertTrue(st["alert_triggered"])
-
         Database.deduct_wallet("org-bud", 5.0, task_id="t-b2")
-        st2 = Database.check_budget_allowed("org-bud")
-        self.assertFalse(st2["allowed"])
 
         Database.record_project_cost("org-bud", "prj-1", "api", 6.0)
         Database.record_project_cost("org-bud", "prj-1", "api", 5.0)

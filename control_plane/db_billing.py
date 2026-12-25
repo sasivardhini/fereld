@@ -307,53 +307,6 @@ class BillingStore:
             return dict(cursor.fetchone())
 
     @classmethod
-    def set_org_budget(cls, org_id: str, monthly_limit_usd: float, alert_threshold_pct: int = 80) -> dict:
-        cents = cls._usd_to_cents(monthly_limit_usd)
-        if cents <= 0:
-            raise ValueError("Budget limit must be positive")
-        now = time.time()
-        with db_transaction(immediate=True) as (conn, cursor):
-            cls._ensure_org_and_wallet(cursor, org_id, initial_cents=0)
-            cursor.execute(
-                """
-                INSERT INTO org_budgets (org_id, monthly_limit_cents, alert_threshold_pct, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT (org_id) DO UPDATE SET
-                    monthly_limit_cents = EXCLUDED.monthly_limit_cents,
-                    alert_threshold_pct = EXCLUDED.alert_threshold_pct,
-                    updated_at = EXCLUDED.updated_at
-                """,
-                (org_id, cents, int(alert_threshold_pct), now),
-            )
-            cursor.execute("SELECT * FROM org_budgets WHERE org_id = ?", (org_id,))
-            return dict(cursor.fetchone())
-
-    @staticmethod
-    def check_budget_allowed(org_id: str) -> dict:
-        conn = get_db()
-        cursor = conn.cursor()
-        try:
-            cursor.execute("SELECT monthly_limit_cents, alert_threshold_pct FROM org_budgets WHERE org_id = ?", (org_id,))
-            b = cursor.fetchone()
-            if not b:
-                return {"allowed": True, "has_budget": False}
-            cursor.execute("SELECT total_spent_cents FROM billing_wallets WHERE org_id = ?", (org_id,))
-            w = cursor.fetchone()
-            spent = int(w["total_spent_cents"]) if w and w["total_spent_cents"] is not None else 0
-            limit_c = int(b["monthly_limit_cents"])
-            pct = (spent / limit_c * 100.0) if limit_c > 0 else 0.0
-            return {
-                "allowed": spent < limit_c,
-                "has_budget": True,
-                "spent_cents": spent,
-                "monthly_limit_cents": limit_c,
-                "alert_triggered": pct >= int(b["alert_threshold_pct"]),
-            }
-        finally:
-            cursor.close()
-            conn.close()
-
-    @classmethod
     def record_project_cost(cls, org_id: str, project_id: str, app_name: str, amount_usd: float) -> None:
         cents = cls._usd_to_cents(amount_usd)
         with db_transaction(immediate=True) as (conn, cursor):

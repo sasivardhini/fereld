@@ -14,12 +14,10 @@
    - Stored secrets and managed DB credentials are encrypted at rest with Fernet (`FERELD_SECRET_KEY`).
 4. **Sandbox & Browser Egress Isolation (`control_plane/agent_platform.py`)**:
    - Browser sessions require `--internal` Docker networking + an explicit filtering proxy (`FERELD_BROWSER_PROXY_URL`) or `network_mode=none`, plus DNS SSRF/private-IP checks and `runsc` (gVisor) runtime verification.
-5. **Provider and Inference Control**:
-   - The Temporal and SkyPilot lifecycle APIs require platform root. Provider records are bound to an organization and kept outside the public Dict API.
-   - Temporal callers select timer durations. Operators configure the server, namespace, and task queue, and workers register only deterministic timer workflows.
+5. **Inference Control**:
    - Fereld only signals Ollama and llama.cpp processes owned by the current process. Existing inference PIDs from persisted records carry no signaling authority.
 6. **Known Preview Limitations**:
-   - Fereld is currently a trusted-workload preview. Unverified multi-tenant hostile code execution requires external Firecracker/Kata hardware qualification and an independent security audit.
+   - Fereld is currently a trusted-workload preview. Hostile multi-tenant code execution requires an independent security audit and stronger hardware isolation beyond Docker/gVisor.
 
 ## Identity and audit operations
 

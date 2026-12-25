@@ -1,6 +1,6 @@
 # Community hardware testing
 
-Contributors with NVIDIA GPUs, bare-metal KVM (Firecracker/Kata), or multi-node clusters can run reproducible qualification scripts and submit results via GitHub Issues or Pull Requests.
+Contributors with NVIDIA GPUs or multi-node clusters can run reproducible qualification scripts and submit results via GitHub Issues or Pull Requests.
 
 ## 1. NVIDIA GPU & Docker `--gpus` Check
 ```bash

@@ -23,13 +23,12 @@ Each of these was a one-off run on the maintainer's own hardware. None is repeat
 | Enrolled worker | Ubuntu ARM64 control plane and separate worker VM over an SSH tunnel, 17 Dec 2026 | A reused single-use token returned 401. The remote Docker job returned 144. Revocation removed the active worker, closed its socket with 4003 and rejected reconnects with 403. |
 | Scheduler VM loss | Two Ubuntu guests sharing PostgreSQL, 17 Dec 2026 | After the active guest stopped, the standby took the lease in 12.982 s and dispatched a Docker job. The database survived. |
 | Encrypted [application recovery](REHEARSAL.md) | Two Ubuntu ARM64 VMs on one Mac, PostgreSQL 17 and Restic 0.18.1, 17 Dec 2026 | After transfer of the encrypted repository and shutdown of the source VM, the target restored a row and upload. The RAG example separately retrieved the same reference from recovered documents using the existing host model. No physical HA or model recovery was exercised. |
-| Temporal timers | Local Temporal 1.32.3, SDK 1.35.0 | A timer workflow completed; a cancelled timer returned `CANCELED` |
 
 Measured numbers and how to reproduce them are in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
 
 ## Not tested
 
-Multi-GPU and multi-node GPU work, vLLM and SGLang on GPUs, Firecracker and Kata, SkyPilot provisioning on any cloud, Temporal for anything beyond timers, public ACME certificates, clusters larger than a few workers, long soak tests, and an independent security review.
+Multi-GPU and multi-node GPU work, vLLM and SGLang on GPUs, public ACME certificates, clusters larger than a few workers, long soak tests, and an independent security review.
 
 ## Evidence for a release candidate
 

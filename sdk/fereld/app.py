@@ -73,7 +73,7 @@ class App:
         Decorator that marks a Python function for remote serverless execution.
         Optionally supports scheduled background execution via schedule=fereld.Cron(...) or Period(...),
         dynamic micro-batching via batched=True, distributed multi-worker training via workers=N or distributed=True,
-        microvm isolation via sandbox="microvm", regional federation via region="us-east",
+        gVisor isolation via sandbox="gvisor", regional federation via region="us-east",
         container keep-warm via keep_warm=300 (seconds), retries, concurrency limits, port forwarding, and secrets.
         """
         def decorator(fn: Callable) -> RemoteFunction:

@@ -18,4 +18,4 @@ Every push to `main` runs [CI](../.github/workflows/ci.yml) on GitHub-hosted Ubu
 
 Tested by hand, not in CI: Ollama inference forwarding on a Mac, and CUDA on one NVIDIA Tesla T4 (Google Colab). See [benchmark results](BENCHMARK_RESULTS.md) and [hardware compatibility](HARDWARE_COMPATIBILITY.md).
 
-Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, Firecracker and Kata, SkyPilot cloud provisioning, Temporal beyond timer workflows, public ACME certificates, Kubernetes clusters with several nodes, GPUs or a cloud provider, clusters with more than a few workers, and long-running soak tests.
+Not yet tested: multi-GPU workloads, vLLM and SGLang on real GPUs, public ACME certificates, Kubernetes clusters with several nodes, GPUs or a cloud provider, clusters with more than a few workers, and long-running soak tests.

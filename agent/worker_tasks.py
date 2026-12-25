@@ -335,6 +335,11 @@ fn(*args, **kwargs)
                 extra_run_kwargs["pids_limit"] = 64
                 extra_run_kwargs["network_mode"] = "none"
                 extra_run_kwargs["tmpfs"] = {"/tmp": "rw,noexec,nosuid,size=64m"}
+            elif sandbox != "docker":
+                raise RuntimeError(
+                    f"Isolation policy fail-closed: unknown sandbox runtime '{sandbox}' "
+                    "(supported: 'docker', 'gvisor', 'hardened_docker')."
+                )
 
             # Never allow untrusted workloads to mount host Docker socket or sensitive host paths
             forbidden_prefixes = ("/var/run/docker.sock", "/run/docker.sock", "/etc", "/root", "/proc", "/sys")

@@ -116,8 +116,8 @@ class TestSecurityAndIsolation(unittest.TestCase):
         agent.specs = {"gpus": []}
 
         ws = AsyncMock()
-        # Requesting gvisor or microvm when neither runsc nor kata/firecracker exists MUST fail closed
-        for iso_mode in ("gvisor", "microvm", "kata"):
+        # Requesting gvisor, removed runtimes, or misspelled runtimes MUST fail closed
+        for iso_mode in ("gvisor", "gvsior", "microvm", "kata"):
             asyncio.run(
                 agent._execute_task(
                     ws,
