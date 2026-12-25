@@ -132,7 +132,7 @@ class TestSecurityAndIsolation(unittest.TestCase):
                 )
             )
             sent_payloads = [call.args[0] for call in ws.send.call_args_list]
-            self.assertTrue(any("TASK_FAILED" in p and "fail-closed" in p for p in sent_payloads))
+            self.assertTrue(any("TASK_FAILED" in p and "Sandbox isolation error" in p for p in sent_payloads))
             ws.send.reset_mock()
 
         limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=60.0)

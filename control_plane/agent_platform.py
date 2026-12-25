@@ -698,7 +698,7 @@ class BrowserSandboxRunner:
 
         docker_bin = shutil.which("docker")
         if not docker_bin:
-            raise RuntimeError(f"Isolation policy fail-closed: Docker CLI unavailable for '{runtime}' browser sandbox")
+            raise RuntimeError(f"Sandbox isolation error: Docker CLI unavailable for '{runtime}' browser sandbox")
         info_proc = subprocess.run(
             [docker_bin, "info", "--format", "{{json .Runtimes}}"],
             capture_output=True,
@@ -707,15 +707,15 @@ class BrowserSandboxRunner:
             timeout=10,
         )
         if info_proc.returncode != 0:
-            raise RuntimeError("Isolation policy fail-closed: Docker daemon unreachable for browser sandbox")
+            raise RuntimeError("Sandbox isolation error: Docker daemon unreachable for browser sandbox")
         try:
             runtimes = json.loads((info_proc.stdout or "").strip() or "{}")
         except json.JSONDecodeError as exc:
-            raise RuntimeError("Isolation policy fail-closed: failed to inspect Docker runtimes") from exc
+            raise RuntimeError("Sandbox isolation error: failed to inspect Docker runtimes") from exc
 
         if runtime == "gvisor":
             if "runsc" not in runtimes:
-                raise RuntimeError("Isolation policy fail-closed: gVisor ('runsc') runtime is not available on this host")
+                raise RuntimeError("Sandbox isolation error: gVisor ('runsc') runtime is not available on this host")
             return "runsc"
         raise ValueError(f"Unsupported or removed browser sandbox runtime: '{runtime}' (use 'gvisor')")
 
@@ -822,7 +822,7 @@ class BrowserSandboxRunner:
             if not allow_unfiltered:
                 if not egress_net or not egress_proxy:
                     raise RuntimeError(
-                        "Isolation policy fail-closed: genuine network-level egress policy required "
+                        "Sandbox isolation error: network egress policy required "
                         "(configure --internal FERELD_BROWSER_EGRESS_NETWORK + FERELD_BROWSER_EGRESS_PROXY, or network_mode='none')"
                     )
                 net_chk = subprocess.run(
@@ -834,8 +834,8 @@ class BrowserSandboxRunner:
                 )
                 if net_chk.returncode != 0 or (net_chk.stdout or "").strip().lower() != "true":
                     raise RuntimeError(
-                        f"Isolation policy fail-closed: Docker network '{egress_net}' must be created with --internal "
-                        "so the browser sandbox has zero direct kernel/bridge egress"
+                        f"Sandbox isolation error: Docker network '{egress_net}' must be created with --internal "
+                        "so the browser sandbox has no direct bridge egress"
                     )
             if egress_net:
                 net_flags.append(f"--network={egress_net}")

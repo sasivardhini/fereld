@@ -75,7 +75,7 @@ class BrowserSandboxTests(IsolatedDatabaseTestCase):
                 os.environ.pop("FERELD_BROWSER_EGRESS_NETWORK", None)
                 os.environ.pop("FERELD_BROWSER_EGRESS_PROXY", None)
                 os.environ.pop("FERELD_ALLOW_UNFILTERED_SANDBOX_EGRESS", None)
-                with self.assertRaisesRegex(RuntimeError, "genuine network-level egress policy required"):
+                with self.assertRaisesRegex(RuntimeError, "network egress policy required"):
                     BrowserSandboxRunner.execute_session("org-b", "ws-1", "https://example.com", runtime="gvisor")
             # With --internal network + filtering proxy configured, passes --network=<egress_net> + proxy env
             with patch.dict(

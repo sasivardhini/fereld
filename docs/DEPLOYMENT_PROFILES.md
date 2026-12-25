@@ -1,6 +1,6 @@
 # Deployment profiles and support boundaries
 
-Fereld is a developer preview for trusted operators. This is the support reference for the [architecture](ARCHITECTURE.md), [operations guide](production-operations.md) and [qualification record](RELEASE_QUALIFICATION.md). No profile currently carries a production availability guarantee.
+Fereld is a developer preview for trusted operators. This is the support reference for the [architecture](ARCHITECTURE.md), [operations guide](production-operations.md) and [testing status](TESTING.md). No profile currently carries a production availability guarantee.
 
 | Capability | Status | Scope and evidence required for wider support |
 |---|---|---|
@@ -10,12 +10,12 @@ Fereld is a developer preview for trusted operators. This is the support referen
 | Scheduler leadership transfer | Experimental | A standby can acquire a fenced lease while the shared PostgreSQL server survives. Qualify loss of the database, worker routing and gateway before relying on service continuity. |
 | Git-backed Compose recovery | Beta | [Supported profile](hosting.md#application-backup-and-verified-restore) with one official PostgreSQL service, pinned images and local named volumes. Require a [rehearsal](REHEARSAL.md) on the actual workload. |
 | Local inference | Experimental | Ollama forwarding has been exercised. Independently qualify the model, weights, runtime, permissions and recovery for each deployment. |
-| NVIDIA workers | Experimental | A standalone CUDA check does not qualify a Fereld worker. Require a real scheduled task on each declared hardware profile. See the [hardware matrix](HARDWARE_COMPATIBILITY.md). |
+| NVIDIA workers | Experimental | A standalone CUDA check does not qualify a Fereld worker. Require a real scheduled task on each declared hardware profile. |
 | Wallets & Stripe billing | Experimental | Wallet top-ups, Stripe webhook verification, and usage exports are present for pilot workflows without production billing SLAs. |
 | LoRA registry & OpenAI-compatible inference endpoint | Experimental | `/v1/models` and `/v1/chat/completions` forwarding and LoRA registration are experimental; qualify per model and runtime. |
 | Multiple control planes | Experimental | Multi-replica control plane coordination and leader election require shared PostgreSQL and independent failover qualification. |
 | Browser sandbox | Experimental | `/v1/agents/browser/session` runs SSRF-checked headless sessions in isolated `gvisor` containers (`runsc` required on host). |
-| Hostile public workloads | Unsupported | Docker and trusted internal execution do not provide a public tenant isolation guarantee. See the [threat model](THREAT_MODEL.md). |
+| Hostile public workloads | Unsupported | Docker and trusted internal execution do not provide a public tenant isolation guarantee. See [limitations](LIMITATIONS.md). |
 
 Beta means exercised under the listed conditions. Experimental means a partial implementation or a limited demonstration. Stable requires repeated independent real-infrastructure qualification and a documented upgrade and recovery process. No capability has been promoted to stable.
 

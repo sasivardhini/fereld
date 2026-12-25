@@ -92,5 +92,3 @@ if __name__ == "__main__":
         print(f"  • Workflow: {latest['name']} [Status: {latest['status']}]")
         for s in latest["steps"]:
             print(f"    - Step: {s['step_name']} ({s['status']}, {s['duration_seconds']}s)")
-
-    print("\nExample 37 (DAG Workflow Pipeline) PASSED successfully!")

@@ -86,5 +86,3 @@ if __name__ == "__main__":
         assert data3["status"] == "echoed"
         assert data3["payload"]["platform"] == "Fereld"
 
-    print("\nExample 26 (Full FastAPI ASGI Web App) PASSED perfectly!")
-

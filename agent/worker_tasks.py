@@ -300,11 +300,11 @@ fn(*args, **kwargs)
                     res_tags.append(f"Port: {p}->{p}")
             res_str = f" [{', '.join(res_tags)}]" if res_tags else ""
 
-            # Genuine Runtime Isolation (Fail-Closed on Unsupported or Removed Runtimes)
+            # Require an explicit, supported sandbox runtime (never fall back to plain Docker).
             sandbox = (task_data.get("sandbox") or "docker").lower().strip()
             if sandbox in ("kata", "kata-runtime", "firecracker", "microvm"):
                 raise RuntimeError(
-                    f"Isolation policy fail-closed: '{sandbox}' runtime option has been removed; use 'gvisor'."
+                    f"Sandbox isolation error: '{sandbox}' runtime option has been removed; use 'gvisor'."
                 )
             if sandbox == "gvisor":
                 available_runtimes = {}
@@ -316,7 +316,7 @@ fn(*args, **kwargs)
 
                 if "runsc" not in available_runtimes:
                     raise RuntimeError(
-                        "Isolation policy fail-closed: gVisor ('runsc') runtime was requested but is not installed on this worker."
+                        "Sandbox isolation error: gVisor ('runsc') runtime was requested but is not installed on this worker."
                     )
                 extra_run_kwargs["runtime"] = available_runtimes["runsc"]
 
@@ -337,7 +337,7 @@ fn(*args, **kwargs)
                 extra_run_kwargs["tmpfs"] = {"/tmp": "rw,noexec,nosuid,size=64m"}
             elif sandbox != "docker":
                 raise RuntimeError(
-                    f"Isolation policy fail-closed: unknown sandbox runtime '{sandbox}' "
+                    f"Sandbox isolation error: unknown sandbox runtime '{sandbox}' "
                     "(supported: 'docker', 'gvisor', 'hardened_docker')."
                 )
 

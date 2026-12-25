@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.1
+
+Fixed:
+
+- Unrecognized or misspelled `sandbox` runtime names now fail with an explicit error instead of running in plain Docker.
+- Removed `examples/35_microvm_sandbox.py` and updated SDK docstrings to reference `gvisor`.
+- Consolidated `docs/` and `examples/`, and removed stale references to removed features and `temporalio` from CI.
+
 ## 1.12.0
 
 Security:

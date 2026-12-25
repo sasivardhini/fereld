@@ -68,9 +68,6 @@ def main():
         sb.terminate()
         print(f"Sandbox {sb.sandbox_id} terminated.")
 
-    print("=" * 70)
-    print("Example 49 passed successfully!\n")
-
 if __name__ == "__main__":
     main()
 
