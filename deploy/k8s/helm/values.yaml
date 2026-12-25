@@ -8,7 +8,7 @@ controlPlane:
   image:
     # Fereld does not publish images. Build deploy/docker/Dockerfile.control-plane and push it to your registry.
     repository: ""
-    tag: "1.12.0"
+    tag: "1.12.1"
     pullPolicy: "IfNotPresent"
   service:
     type: ClusterIP
@@ -53,7 +53,7 @@ workerDaemonSet:
   image:
     # Build deploy/docker/Dockerfile.worker and push it to your registry.
     repository: ""
-    tag: "1.12.0"
+    tag: "1.12.1"
     pullPolicy: "IfNotPresent"
   maxContainers: 4
   # Each worker pod runs its own Docker daemon, because most clusters have none on their nodes.

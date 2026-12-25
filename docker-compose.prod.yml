@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.control-plane
-    image: fereld/control-plane:1.12.0
+    image: fereld/control-plane:1.12.1
     restart: unless-stopped
     working_dir: /app
     volumes:
@@ -29,7 +29,7 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile.worker
-    image: fereld/worker-agent:1.12.0
+    image: fereld/worker-agent:1.12.1
     restart: unless-stopped
     working_dir: /app
     volumes:
