@@ -22,7 +22,7 @@ The demo checks two releases of a small document assistant. The second one start
 
 [Full sample report](examples/ai-release-check/sample-report.md). To check your own assistant, [write a suite](examples/ai-release-check/README.md#check-your-own-assistant) and run `uvx fereld@latest verify-ai ai-suite.yaml`.
 
-We also ran it on [AnythingLLM with a local model](docs/CASE_STUDY_ANYTHINGLLM.md). It blocked a release that still held last year's returns policy, and it missed one muddled answer.
+We also ran it on [AnythingLLM with a local model](docs/CASE_STUDY_ANYTHINGLLM.md). It blocked a release that still held last year's returns policy, and it missed one muddled answer. The same check on [Open WebUI, LightRAG and AnythingLLM](docs/CASE_STUDY_THREE_ASSISTANTS.md) caught that policy in all three, and gave one false alarm.
 
 It works with any assistant that answers JSON requests over HTTP. The demo needs no Docker, GPU or API key. Checks compare text, status codes and sources. To compare meaning, add [a judge model](examples/ai-release-check/README.md#check-your-own-assistant), which can run locally.
 
@@ -53,6 +53,8 @@ def square(x: int) -> int:
 if __name__ == "__main__":
     print(square.remote(12))  # runs in a container on a worker, prints 144
 ```
+
+On a 4-CPU GitHub runner, with everything on one machine, a small job took 0.47 seconds in a new container and 0.12 seconds in a warm one. Plain `docker run` took 0.24 seconds. These are medians of 15 runs. [The script](scripts/job_latency.py) measures your own cluster, and CI prints new numbers on every change.
 
 ![The Fereld dashboard with one worker, two running tasks and one failure](docs/images/dashboard.png)
 

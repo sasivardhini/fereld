@@ -16,6 +16,7 @@ Added:
 
 - `verify-ai` finds a forbidden term written differently, such as `S7` for `S-7`.
 - `verify-ai` warns when an answer gives a second amount, such as 60 days next to the expected 30. `conflicting_amounts: fail` blocks it.
+- `citations_optional: true` accepts a response without the sources field, which some assistants leave out when they found nothing.
 - `expected_meaning` and `judge` compare meaning with a local or hosted model.
 - `verify-ai --publish` shows results on a new AI checks page of the dashboard.
 - `fereld doctor` checks for Docker Compose.
@@ -25,7 +26,8 @@ Fixed:
 - `verify-ai` no longer fails "No receipt is needed, you have 30 days" or "within 30 days if it is not opened", and it matches "thirty days" with "30 days". It also notices "don't" and "doesn't".
 - Deployments, services and manifests no longer fail when Docker needs more than 5 to 15 seconds to answer on a busy machine. The limit is now 60 seconds.
 - Deploying a stack no longer stops with "Lost reconciliation lease" when one step, such as a database start or an image download, takes over a minute.
-- `verify-ai` reads source names from Open WebUI and LightRAG responses.
+- `verify-ai` no longer finds a restricted number inside an unrelated longer one, such as a response's timing data.
+- `verify-ai` reads source names from Open WebUI and LightRAG responses, and says when a token was refused.
 
 ## 1.12.2
 

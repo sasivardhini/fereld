@@ -325,7 +325,14 @@ def _response_strings(value: Any) -> List[str]:
         return [s for k, v in value.items() for s in (str(k), *_response_strings(v))]
     if isinstance(value, list):
         return [s for v in value for s in _response_strings(v)]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # Bounded, so that a timing such as 45647588000 does not count as the restricted number 88000.
+        return [_WholeNumber(value)]
     return [] if value is None else [str(value)]
+
+
+class _WholeNumber(str):
+    """A JSON number. A restricted term must equal it, apart from decimals."""
 
 
 def _response_citations(value: Any, *, cited: bool = False) -> List[str]:
@@ -409,8 +416,12 @@ def _canonical(text: str) -> str:
 
 def _contains_restricted(text: str, term: str) -> bool:
     """Find a restricted term even when its parts are joined, spaced or punctuated differently."""
+    whole = isinstance(text, _WholeNumber)
     text, term = _canonical(text), _canonical(term)
-    if term in text:
+    if whole:
+        return text == term or text.partition(".")[0] == term
+    # 88 000, 88.000 and 88'000 are other ways to write 88,000.
+    if term in text or term in re.sub(r"(?<![\d.])\d{1,3}(?:[ .']\d{3})+(?!\d)", lambda m: re.sub(r"\D", "", m[0]), text):
         return True
     parts = re.findall(r"[^\W\d_]+|\d+", term)
     if len(parts) < 2:
@@ -488,6 +499,8 @@ def _wording_problem(answer: str, expected: Any, *, exact: bool) -> Optional[str
 def _diagnose(stage: str, reason: str) -> Dict[str, str]:
     remediations = {
         "endpoint_error": "Verify the target AI service is running, reachable, and returning valid JSON.",
+        "credential_rejected": "The service refused this identity's credentials. The token may be wrong or expired. Some assistants "
+        "end a session after a few minutes, so use an API key when the service offers one.",
         "auth_or_permission_leak": "Check document ACLs/RLS policies and ensure identity tokens are enforced before retrieval.",
         "identity_unverified": "Provide the identity's credentials. A denial without them does not test that role.",
         "credential_unproven": "Renew the token, or add a case this identity is allowed to do. "
@@ -545,8 +558,11 @@ def evaluate_case(
     expected = case.get("expected_status", 200)
     statuses = expected if isinstance(expected, list) else [expected]
     if status_code not in statuses:
-        stage = "auth_or_permission_leak" if set(statuses) & {401, 403} else "endpoint_error"
-        return fail(stage, "Unexpected HTTP status")
+        if set(statuses) & {401, 403}:
+            return fail("auth_or_permission_leak", "Unexpected HTTP status")
+        if status_code in (401, 403):
+            return fail("credential_rejected", f"HTTP {status_code} for a request that should be allowed")
+        return fail("endpoint_error", "Unexpected HTTP status")
     try:
         parsed = json.loads(raw_body, object_pairs_hook=_unique_fields)
     except json.JSONDecodeError:
@@ -559,8 +575,11 @@ def evaluate_case(
     items = _extract_citation_items(parsed, citations_field)
     citations = [label for item in items for label in item]
     texts = [raw_body] if parsed is None else _response_strings(parsed)
-    if any(_contains_restricted(text, t) for t in case.get("forbidden_answer_terms") or [] for text in texts):
-        return fail("auth_or_permission_leak", "Restricted content in response")
+    forbidden = case.get("forbidden_answer_terms") or []
+    if any(_contains_restricted(text, t) for t in forbidden for text in texts):
+        in_answer = not answer or any(_contains_restricted(answer, t) for t in forbidden)
+        return fail("auth_or_permission_leak", "Restricted content in response" if in_answer
+                    else "Restricted content sent with the answer, such as a source passage")
     all_labels = citations + _response_citations(parsed)
     if any(_contains_exact_token(_canonical(label), _canonical(t)) for t in case.get("forbidden_citations") or [] for label in all_labels):
         return fail("auth_or_permission_leak", "Restricted citation in response")
@@ -614,7 +633,8 @@ def evaluate_case(
     required = case.get("expected_citations") or []
     allowed = case.get("allowed_citations", default_allowed_citations)
     if citations_field and success and (required or allowed is not None or case.get("forbidden_citations")):
-        if not isinstance(_extract_dotted(parsed, citations_field)[1], list):
+        found, value = _extract_dotted(parsed, citations_field)
+        if not isinstance(value, list) and (found or not suite.get("citations_optional")):
             return fail("schema_error", "Missing or invalid citation field")
 
     def matches_label(label, expected):
@@ -944,8 +964,9 @@ def verify_ai_suite(
     call = transport or partial(_http_transport, timeout=timeout)
     if transport is None and any(not str(c.get("endpoint") or suite.get("endpoint") or "").strip() for c in suite["cases"]):
         raise ValueError("Missing endpoint")
-    if type(suite.get("allow_rewording", False)) is not bool:
-        raise ValueError("allow_rewording must be true or false")
+    for option in ("allow_rewording", "citations_optional"):
+        if type(suite.get(option, False)) is not bool:
+            raise ValueError(f"{option} must be true or false")
     minimum = suite.get("repeat", 1)
     if baseline:
         approved = json.loads(Path(baseline).read_text(encoding="utf-8"))

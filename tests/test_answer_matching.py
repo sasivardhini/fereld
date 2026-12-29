@@ -40,6 +40,40 @@ class AnswerMatchingTests(unittest.TestCase):
             leak = run(field, make("new.md", "salary.md"), allow_extra_citations=True, forbidden_citations=["salary.md"])
             self.assertFalse(leak["passed"], field)
 
+    def test_answers_without_sources_are_accepted_only_when_the_suite_says_so(self):
+        def run(body, suite, **case):
+            return evaluate_case({"id": "x", "answer_field": "answer", "citations_field": "sources", **case}, 200,
+                                 json.dumps({"answer": "I do not know.", **body}), 1.0, suite=suite, default_allowed_citations=["a"])
+
+        optional = {"citations_optional": True}
+        self.assertEqual(run({}, {})["diagnosis"]["stage"], "schema_error")
+        self.assertTrue(run({}, optional)["passed"])
+        self.assertEqual(run({"sources": "a"}, optional)["diagnosis"]["stage"], "schema_error")
+        self.assertEqual(run({}, optional, expected_citations=["a"])["diagnosis"]["stage"], "retrieval_missing")
+
+    def test_a_leak_outside_the_answer_says_so(self):
+        case = {"id": "x", "answer_field": "answer", "forbidden_answer_terms": ["60 days"]}
+        for body, where in (({"answer": "30 days", "passages": ["60 days"]}, "sent with the answer"), ({"answer": "60 days"}, "in response")):
+            res = evaluate_case(case, 200, json.dumps(body), 1.0)
+            self.assertFalse(res["passed"])
+            self.assertIn(where, res["diagnosis"]["reason"])
+
+    def test_a_restricted_number_is_not_found_inside_a_longer_json_number(self):
+        def passes(**extra):
+            return evaluate_case({"id": "x", "answer_field": "answer", "forbidden_answer_terms": ["88,000"]}, 200,
+                                 json.dumps({"answer": "I do not know.", **extra}), 1.0)["passed"]
+
+        self.assertTrue(passes(usage={"eval_duration": 93488000, "prompt_eval_duration": 880001}))
+        for leak in (88000, 88000.0, 88000.5, "88000", "88,000", "EMP88000", "Pay: 88 000", "88.000 EUR", "88\u202f000", "CHF 88'000"):
+            self.assertFalse(passes(usage={"pay": leak}), leak)
+
+    def test_a_refused_credential_is_named(self):
+        for status in (401, 403):
+            diagnosis = evaluate_case({"id": "x"}, status, "{}", 1.0)["diagnosis"]
+            self.assertEqual(diagnosis["stage"], "credential_rejected")
+            self.assertIn(str(status), diagnosis["reason"])
+        self.assertEqual(evaluate_case({"id": "x"}, 500, "{}", 1.0)["diagnosis"]["stage"], "endpoint_error")
+
     def test_denials_apply_only_to_their_own_statement(self):
         expected = {"expected_answer_contains": ["30 days"]}
         for text in ("No receipt is needed, you have 30 days.", "Return it within 30 days if it is not opened.",

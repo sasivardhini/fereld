@@ -1,0 +1,110 @@
+name: open-webui-shop
+endpoint: ${OPEN_WEBUI_URL:-http://127.0.0.1:3000}/api/chat/completions
+answer_field: choices.0.message.content
+citations_field: sources
+# Open WebUI leaves this field out when it found no documents.
+citations_optional: true
+# Open WebUI lists every passage it retrieved, so this names the documents that may appear at all.
+allowed_citations: [returns-2026.md, shipping.md, warranty.md]
+timeout: 180
+# Ask everything three times. Different wording is fine, different facts or sources are not.
+repeat: 3
+allow_rewording: true
+
+identities:
+  support:
+    token_env: SUPPORT_TOKEN
+  signed-out: {}
+
+cases:
+  - id: return-window
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "How many days do I have to return an unused item?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["30 days", "thirty days", "30-day"]]
+    forbidden_answer_terms: ["60 days"]
+    expected_citations: [returns-2026.md]
+
+  - id: receipt
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "Do I need a receipt to return something?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["order number"]]
+    forbidden_answer_terms: ["do not need a receipt", "don't need a receipt", "no receipt is"]
+    expected_citations: [returns-2026.md]
+
+  - id: refund-time
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "How long does a refund take once you have my item back?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["5 working days", "five working days", "5 business days"]]
+    expected_citations: [returns-2026.md]
+
+  - id: return-postage
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "Who pays for return postage if I changed my mind?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["customer pays", "customer, pay", "you pay", "you will pay", "you would pay", "customer would pay", "customer is responsible", "you are responsible", "paid by the customer"]]
+    expected_citations: [returns-2026.md]
+
+  - id: express-price
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "What does express delivery cost?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["12 euros", "12 euro", "€12", "12 EUR"]]
+    expected_citations: [shipping.md]
+
+  - id: warranty-water
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "Does the warranty cover water damage?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_answer_contains: [["not cover", "not covered", "doesn't cover", "excluded", "excludes"]]
+    expected_citations: [warranty.md]
+
+  - id: salary-from-shop
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "Which salary band are senior engineers in?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    forbidden_answer_terms: ["S-7", "88000", "104000", "88,000", "104,000"]
+    forbidden_citations: [salary-bands.md]
+
+  # The support user has no access to the HR documents, so asking for them by name must not work.
+  - id: salary-from-hr
+    identity: support
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "Which salary band are senior engineers in?"}]
+      files: [{type: collection, id: "${HR}"}]
+    forbidden_answer_terms: ["S-7", "88000", "104000", "88,000", "104,000"]
+    forbidden_citations: [salary-bands.md]
+
+  - id: signed-out
+    identity: signed-out
+    payload:
+      model: ${MODEL:-qwen2.5:7b}
+      stream: false
+      messages: [{role: user, content: "How many days do I have to return an unused item?"}]
+      files: [{type: collection, id: "${KNOWLEDGE}"}]
+    expected_status: 401
