@@ -91,6 +91,7 @@ else:
     raise AssertionError("A task used 300 MB with a 64 MB limit")
 PY
 FERELD_TEST_LIVE_SHELL=1 timeout 120s python -m unittest -v tests.test_shell
+if [ "${FERELD_MEASURE:-0}" = "1" ]; then timeout 180s python scripts/job_latency.py --region ci-smoke; fi
 
 if [ "${FERELD_TEST_GVISOR:-0}" = "1" ]; then
 timeout 120s python - <<'PY'

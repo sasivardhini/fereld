@@ -5,7 +5,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from . import __version__
-from .routes import tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
+from .routes import ai_checks, tasks, workers, dashboard, web_endpoints, cron, state_stores, secrets, shell, volumes, apps, rbac, telemetry, workflows, metrics, autoscaler as autoscaler_route, artifacts, cluster_ha, billing, openai, sandboxes, lora, domains, health, security as security_route, hosting as hosting_route, platform as platform_route
 from .security import SlidingWindowRateLimiter
 from .request_limits import MAX_REQUEST_BYTES, RequestBodyLimitMiddleware
 from .config import HOST, PORT, is_loopback_host, validate_startup_credentials, DEV_SECRETS_FILE, database_backend
@@ -146,6 +146,7 @@ app.include_router(domains.router)
 app.include_router(security_route.router)
 app.include_router(hosting_route.router)
 app.include_router(platform_route.router)
+app.include_router(ai_checks.router)
 
 serve_react_dashboard = dashboard.dashboard_ui
 _UI_ASSETS_DIR = os.path.join(dashboard.UI_DIST, "assets")

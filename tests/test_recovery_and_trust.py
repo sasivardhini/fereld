@@ -251,6 +251,9 @@ class TestRecoveryAndTrustBoundary(unittest.TestCase):
             )
             self.assertEqual(st, 200)
             st, _ = await _asgi_request(app, "GET", "/v1/secrets/sec-a", headers=h_b)
+            self.assertEqual(st, 403)  # only admins read values
+            admin_b = Database.create_api_key("admin-b", org_id=org_b, role="admin")["token"]
+            st, _ = await _asgi_request(app, "GET", "/v1/secrets/sec-a", headers={**h_b, "Authorization": f"Bearer {admin_b}"})
             self.assertEqual(st, 404)
             st, raw = await _asgi_request(app, "GET", "/v1/secrets", headers=h_b)
             self.assertEqual(st, 200)

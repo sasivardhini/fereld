@@ -41,6 +41,8 @@ V2_SCHEMA_TABLES = (
     "payment_bindings",
     "token_usage_logs",
     "audit_logs",
+    "audit_head",
+    "ai_check_runs",
     "approval_gates",
     "backup_history",
     "projects",

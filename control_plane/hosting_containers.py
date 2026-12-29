@@ -24,7 +24,7 @@ class ContainerOps:
             capture_output=True,
             text=True,
             check=False,
-            timeout=15,
+            timeout=60,
         )
         raw = (res.stdout or "").strip()
         if res.returncode == 0 and "@" in raw:
@@ -34,7 +34,7 @@ class ContainerOps:
             capture_output=True,
             text=True,
             check=False,
-            timeout=15,
+            timeout=60,
         )
         raw_id = (res_id.stdout or "").strip()
         if res_id.returncode == 0 and raw_id.startswith("sha256:"):
@@ -50,7 +50,7 @@ class ContainerOps:
         docker_bin = shutil.which("docker")
         if not docker_bin:
             raise RuntimeError(f"Cannot pull image '{image}': docker binary unavailable")
-        if subprocess.run([docker_bin, "image", "inspect", image], capture_output=True, text=True, check=False, timeout=15).returncode == 0:
+        if subprocess.run([docker_bin, "image", "inspect", image], capture_output=True, text=True, check=False, timeout=60).returncode == 0:
             return
         try:
             pull = subprocess.run([docker_bin, "pull", image], capture_output=True, text=True, check=False, timeout=timeout)
@@ -66,12 +66,12 @@ class ContainerOps:
         docker_bin = shutil.which("docker")
         if not docker_bin:
             raise RuntimeError(f"Cannot create network '{name}': docker binary unavailable")
-        if subprocess.run([docker_bin, "network", "inspect", name], capture_output=True, text=True, check=False, timeout=10).returncode == 0:
+        if subprocess.run([docker_bin, "network", "inspect", name], capture_output=True, text=True, check=False, timeout=60).returncode == 0:
             return
         cmd = [docker_bin, "network", "create", "--driver", "bridge"]
         for key, value in sorted((labels or {}).items()):
             cmd.extend(["--label", f"{key}={value}"])
-        res = subprocess.run([*cmd, name], capture_output=True, text=True, check=False, timeout=20)
+        res = subprocess.run([*cmd, name], capture_output=True, text=True, check=False, timeout=60)
         if res.returncode != 0 and "already exists" not in (res.stderr or ""):
             raise RuntimeError(f"Could not create Docker network '{name}': {(res.stderr or '').strip()}")
 
@@ -84,7 +84,7 @@ class ContainerOps:
         cmd = [docker_bin, "network", "connect"]
         for alias in aliases:
             cmd.extend(["--alias", alias])
-        res = subprocess.run([*cmd, network, container], capture_output=True, text=True, check=False, timeout=20)
+        res = subprocess.run([*cmd, network, container], capture_output=True, text=True, check=False, timeout=60)
         if res.returncode != 0 and "already exists" not in (res.stderr or ""):
             raise RuntimeError(f"Could not attach {container} to network '{network}': {(res.stderr or '').strip()}")
 
@@ -95,12 +95,12 @@ class ContainerOps:
         if not docker_bin:
             return False
         res = subprocess.run([docker_bin, "network", "inspect", "--format", "{{len .Containers}}", name],
-                             capture_output=True, text=True, check=False, timeout=10)
+                             capture_output=True, text=True, check=False, timeout=60)
         if res.returncode != 0:
             return "not found" in (res.stderr or "").lower()
         if (res.stdout or "").strip() != "0":
             return False
-        return subprocess.run([docker_bin, "network", "rm", name], capture_output=True, check=False, timeout=20).returncode == 0
+        return subprocess.run([docker_bin, "network", "rm", name], capture_output=True, check=False, timeout=60).returncode == 0
 
     @staticmethod
     def org_network_name(org_id: str) -> str:
@@ -189,9 +189,9 @@ class ContainerOps:
                 if started.returncode != 0:
                     raise RuntimeError((started.stderr or "").strip() or "docker start failed")
             except Exception:
-                subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, check=False, timeout=15)
+                subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, check=False, timeout=60)
                 return {"ok": False, "host_port": None}
-        port_proc = subprocess.run([docker_bin, "port", container_name, str(port)], capture_output=True, text=True, check=False, timeout=10)
+        port_proc = subprocess.run([docker_bin, "port", container_name, str(port)], capture_output=True, text=True, check=False, timeout=60)
         host_port: Optional[int] = None
         if port_proc.returncode == 0:
             last_line = (port_proc.stdout or "").strip().splitlines()[-1] if (port_proc.stdout or "").strip() else ""
@@ -250,7 +250,7 @@ class ContainerOps:
         while time.time() < deadline:
             res = subprocess.run(
                 [docker_bin, "inspect", "--format", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", container_name],
-                capture_output=True, text=True, check=False, timeout=10,
+                capture_output=True, text=True, check=False, timeout=60,
             )
             out = (res.stdout or "").strip().split()
             if res.returncode != 0 or not out or out[0] != "true":
@@ -302,13 +302,13 @@ class ContainerOps:
         if not docker_bin:
             return
         prefix = f"fereld-app-{app_id}-"
-        ps = subprocess.run([docker_bin, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=False, timeout=10)
+        ps = subprocess.run([docker_bin, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=False, timeout=60)
         if ps.returncode != 0:
             return
         for name in (ps.stdout or "").splitlines():
             cname = name.strip()
             if cname.startswith(prefix) and cname != keep_container_name:
-                subprocess.run([docker_bin, "rm", "-f", cname], capture_output=True, check=False, timeout=10)
+                subprocess.run([docker_bin, "rm", "-f", cname], capture_output=True, check=False, timeout=60)
 
     @staticmethod
     def _immutable_image_ref(image_tag: str, digest: str) -> str:
@@ -325,7 +325,7 @@ class ContainerOps:
                     capture_output=True,
                     text=True,
                     check=False,
-                    timeout=5,
+                    timeout=60,
                 )
                 if chk.returncode == 0 and (chk.stdout or "").strip() == digest:
                     return digest

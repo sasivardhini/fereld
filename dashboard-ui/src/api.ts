@@ -74,11 +74,35 @@ export interface Transaction {
   created_at: number;
 }
 
+export interface CheckedCase {
+  id: string;
+  name: string;
+  identity: string;
+  passed: boolean;
+  diagnosis: { stage: string; reason: string; remediation: string } | null;
+  warnings: string[];
+}
+
+export interface AiCheck {
+  run_id: string;
+  created_at: number;
+  suite: string;
+  release: string | null;
+  passed: boolean;
+  incomplete: boolean;
+  total: number;
+  passed_count: number;
+  p95_latency_ms: number;
+  regressions: number;
+  cases: CheckedCase[];
+}
+
 export interface Snapshot {
   status: Status;
   // null means the request failed, which is shown differently from an empty list.
   leader: Leader | null;
   gpus: Gpu[] | null;
+  checks: AiCheck[] | null;
   templates: string[] | null;
   balance: number | null;
   transactions: Transaction[] | null;
@@ -97,17 +121,19 @@ async function read(path: string, key: string, signal: AbortSignal) {
 
 export async function loadSnapshot(key: string, signal: AbortSignal): Promise<Snapshot> {
   const optional = (path: string) => read(path, key, signal).catch(() => null);
-  const [status, leader, gpus, templates, wallet] = await Promise.all([
+  const [status, leader, gpus, templates, wallet, checks] = await Promise.all([
     read("/api/status", key, signal),
     optional("/v1/cluster/ha/status"),
     optional("/v1/gpus"),
     optional("/v1/hosting/templates"),
     optional("/v1/billing/wallet"),
+    optional("/v1/ai-checks"),
   ]);
   return {
     status,
     leader,
     gpus: gpus && gpus.devices,
+    checks: checks && checks.runs,
     templates: templates && Object.keys(templates.templates),
     balance: wallet && (wallet.wallet?.balance_usd ?? null),
     transactions: wallet && (wallet.recent_transactions),

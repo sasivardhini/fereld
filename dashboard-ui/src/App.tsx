@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Snapshot, loadSnapshot, request } from "./api";
 import { Shell } from "./Shell";
-import { Api, Apps, Keys, Overview, Tasks, Usage, Workers } from "./views";
+import { Api, Apps, Checks, Keys, Overview, Tasks, Usage, Workers } from "./views";
 
-const PAGES = { overview: "Overview", tasks: "Tasks", workers: "Workers", apps: "Apps", keys: "API keys", usage: "Usage", shell: "Shell", api: "API" };
+const PAGES = { overview: "Overview", checks: "AI checks", tasks: "Tasks", workers: "Workers", apps: "Apps", keys: "API keys", usage: "Usage", shell: "Shell", api: "API" };
 type Page = keyof typeof PAGES;
 
 function currentPage(): Page {
@@ -83,7 +83,7 @@ export default function App(): React.ReactElement {
   if (!token) return <Connect onConnect={setToken} />;
 
   const totals: Partial<Record<Page, number>> = data
-    ? { tasks: data.status.total_tasks, workers: data.status.workers.length, apps: data.status.apps.length }
+    ? { checks: data.checks?.length, tasks: data.status.total_tasks, workers: data.status.workers.length, apps: data.status.apps.length }
     : {};
 
   return <div className="frame">
@@ -109,6 +109,7 @@ export default function App(): React.ReactElement {
       {notice && <p className="block" role="status">{notice}</p>}
       {data && <>
         {page === "overview" && <Overview data={data} token={token} />}
+        {page === "checks" && <Checks data={data} />}
         {page === "tasks" && <Tasks data={data} token={token} />}
         {page === "workers" && <Workers data={data} />}
         {page === "apps" && <Apps data={data} remove={remove} />}

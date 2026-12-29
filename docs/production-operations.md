@@ -144,3 +144,12 @@ Stop local services with `uvx fereld@latest stop`. Data and logs remain in ~/.fe
 Only the platform root administrator can call `POST /v1/billing/reconcile`. Supply the existing wallet's `org_id`, a positive `amount_usd`, a `kind` of `REFUND` or `CHARGEBACK` and a unique nonblank `idempotency_key` (at most 255 characters). If the organization is omitted the operation targets the caller's organization. Use a stable external transaction reference for retries.
 
 The ledger serializes updates per wallet. Repeating a key with the same operation and amount returns the current wallet without a second adjustment. Reusing the key with a different amount or kind, selecting an unknown wallet or attempting to debit more than the available balance fails. Resolve insufficient funds separately before resubmitting. This API adjusts the internal ledger only. It does not send money through Stripe.
+
+## Audit log
+
+`GET /v1/security/audit-logs/verify` checks every entry and a signed count of entries. It reports an edited field, a deleted entry (also the newest one) and a removed count. The signature uses `FERELD_MASTER_KEY`.
+
+- Someone who has the database and the master key can rewrite the log. Someone who saved the database earlier can put the old copy back. To notice both, copy the `head` value from the answer to another system regularly, and check that `entries` never goes down.
+- Changing the master key makes the check report `head_mac_mismatch`. Record a passing check before you change it.
+- Entries written before 1.13.0 have a weaker signature. They are sealed as they are at the first new entry, so edits made before the upgrade cannot be found.
+- Stop every control plane before upgrading to 1.13.0. An older one would add entries that the check rejects.

@@ -4,7 +4,7 @@ import base64
 import json
 import unittest
 
-from tests._isolated_db import IsolatedDatabaseTestCase
+from tests._isolated_db import IsolatedDatabaseTestCase, rollback_through
 
 from control_plane.durable_scheduler import _gpu_matches, _parse_gpu_requirement
 from control_plane.gpu_manager import GPUInventoryManager
@@ -86,7 +86,7 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
 
     def test_migration_17_adds_web_endpoint_columns_and_rolls_back(self):
         from control_plane.db_backend import get_db
-        from control_plane.migrations import rollback_migration, run_migrations
+        from control_plane.migrations import run_migrations
 
         def cols():
             conn = get_db()
@@ -96,10 +96,9 @@ class MigrationRollbackOrderTests(IsolatedDatabaseTestCase):
                 conn.close()
 
         self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
-        self.assertTrue(rollback_migration(18))
-        self.assertTrue(rollback_migration(17))
+        rollback_through(17)
         self.assertFalse({"gpu_spec", "secrets_json"} & cols())
-        self.assertEqual(run_migrations()["applied"], ["0017_web_endpoint_gpu_spec_and_secrets", "0018_cron_job_gpu_spec"])
+        self.assertEqual(run_migrations()["applied"][:2], ["0017_web_endpoint_gpu_spec_and_secrets", "0018_cron_job_gpu_spec"])
         self.assertTrue({"gpu_spec", "secrets_json"} <= cols())
 
 

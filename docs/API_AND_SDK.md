@@ -35,4 +35,6 @@ cd sdk-ts && npm ci && npm run build
 - `POST /v1/agents/browser/session`: isolated browser sandbox session (`member`+, out-of-process `gVisor` required for execution)
 - `GET /v1/inference/engines`, `/v1/inference/usage`: inference engine status and token usage (`read_only`+)
 - `GET /v1/cluster/ha/status`: `scheduler_leader` lease, fencing token, and active replicas (`read_only`+)
-- `GET /v1/security/audit-logs`, `/v1/security/audit-logs/verify`: audit logs and tamper-evident hash chain verification
+- `GET /v1/security/audit-logs`, `/v1/security/audit-logs/verify`: audit logs, and a check that no entry was edited or deleted. See [what it can and cannot show](production-operations.md#audit-log)
+- `GET /v1/secrets/{name}`: secret values (`admin`). Members can list names and attach secrets to tasks. A task can print its own secrets, so give `member` keys only to people you trust with them
+- `POST /v1/ai-checks` (`member`), `GET /v1/ai-checks` (`read_only`): results published with `fereld verify-ai --publish`. The latest 200 per organization are kept

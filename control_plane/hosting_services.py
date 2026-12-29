@@ -69,7 +69,7 @@ class ManagedServices:
         while time.time() < deadline:
             st = subprocess.run(
                 [docker_bin, "inspect", "--format", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", container],
-                capture_output=True, text=True, check=False, timeout=10,
+                capture_output=True, text=True, check=False, timeout=60,
             )
             out = (st.stdout or "").strip().split()
             if st.returncode != 0 or not out or out[0] != "true":

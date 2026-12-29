@@ -1,5 +1,5 @@
 import React, { Fragment, ReactNode, useEffect, useState } from "react";
-import { Snapshot, Task, TaskLogs, Worker, duration, loadTaskLogs, request, when } from "./api";
+import { AiCheck, Snapshot, Task, TaskLogs, Worker, duration, loadTaskLogs, request, when } from "./api";
 
 interface Column<T> {
   title: string;
@@ -125,10 +125,68 @@ function WorkerTable({ workers }: { workers: Worker[] }) {
 const count = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
 const newestFirst = (tasks: Task[]) => [...tasks].sort((a, b) => b.created_at - a.created_at);
 
+const caseSentence = (check: AiCheck) => check.passed_count + " of " + check.total + " passed";
+
+function CheckDetail({ check }: { check: AiCheck }) {
+  const blocked = check.cases.filter(c => !c.passed);
+  const unsure = check.cases.filter(c => c.passed && c.warnings.length > 0);
+  return <>
+    {check.incomplete && <p>Some cases from the previous run are missing from this one.</p>}
+    {blocked.map(c => <div key={c.id} className="finding">
+      <strong>{c.name}</strong> <span className="quiet">as {c.identity}</span>
+      <p>{c.diagnosis?.reason ?? "No reason was given."}</p>
+      {c.diagnosis?.remediation && <p className="quiet">{c.diagnosis.remediation}</p>}
+    </div>)}
+    {unsure.map(c => <div key={c.id} className="finding">
+      <strong>{c.name}</strong> <span className="quiet">as {c.identity}</span>
+      <p>Passed, but the answer gives another amount in the same unit. Read it before you release.</p>
+    </div>)}
+    {!blocked.length && !unsure.length && !check.incomplete && <p>Every answer, source and permission was as expected.</p>}
+  </>;
+}
+
+function CheckTable({ checks }: { checks: AiCheck[] }) {
+  const [open, setOpen] = useState("");
+  return <Table rows={checks} id={c => c.run_id} empty=""
+    detail={c => open === c.run_id && <CheckDetail check={c} />}
+    columns={[
+      { title: "Assistant", cell: c => c.suite },
+      {
+        title: "Result", cell: c => <button className={c.passed ? "plain" : "plain failed"} aria-expanded={open === c.run_id}
+          onClick={() => setOpen(open === c.run_id ? "" : c.run_id)}>{c.passed ? "passed" : "blocked"}</button>,
+      },
+      { title: "Cases", cell: caseSentence },
+      { title: "Newly failing", cell: c => c.regressions, className: "num" },
+      { title: "Slowest answers (p95)", cell: c => duration(c.p95_latency_ms / 1000), className: "num" },
+      { title: "Release", cell: c => c.release ? <code title={c.release}>{c.release.slice(0, 12)}</code> : <span className="quiet">not named</span> },
+      { title: "Checked", cell: c => when(c.created_at) },
+    ]} />;
+}
+
+const publishHint = <>Run <code>fereld verify-ai ai-suite.yaml --publish</code> to show a result here.</>;
+
+export function Checks({ data }: { data: Snapshot }) {
+  if (!data.checks) return <p className="quiet">The AI checks could not be loaded.</p>;
+  if (!data.checks.length) return <div className="block">
+    <p>No AI checks yet. A check asks your assistant fixed questions as each kind of user, and blocks the release if an answer, a source or a permission is wrong.</p>
+    <ol className="steps">
+      <li>See one work: <code>fereld verify-ai --demo</code></li>
+      <li>Copy the <a href="https://github.com/sasivardhini/fereld/blob/main/examples/ai-release-check/ai-suite.yaml">example suite</a> and change its address and questions.</li>
+      <li>{publishHint}</li>
+    </ol>
+  </div>;
+  return <section className="block">
+    <p className="quiet hint">Select a result to see why. Questions and answers are not sent to this server.</p>
+    <CheckTable checks={data.checks} />
+  </section>;
+}
+
 export function Overview({ data, token }: { data: Snapshot; token: string }) {
   const { workers, tasks } = data.status;
   const recent = newestFirst(tasks);
   const failed = recent.filter(isFailed);
+  const checks = data.checks ?? [];
+  const latestChecks = checks.filter((c, i) => checks.findIndex(other => other.suite === c.suite) === i);
   const running = tasks.filter(t => t.status === "RUNNING").length;
   const queued = tasks.filter(t => t.status === "QUEUED").length;
   return <>
@@ -141,6 +199,10 @@ export function Overview({ data, token }: { data: Snapshot; token: string }) {
     {failed.length > 0 && <section className="block">
       <h2>Failed</h2>
       <TaskTable tasks={failed.slice(0, 5)} token={token} empty="" reasons />
+    </section>}
+    {data.checks && <section className="block">
+      <h2>AI checks</h2>
+      {latestChecks.length ? <CheckTable checks={latestChecks.slice(0, 5)} /> : <p className="quiet">None yet. {publishHint}</p>}
     </section>}
     <section className="block">
       <h2>Workers</h2>

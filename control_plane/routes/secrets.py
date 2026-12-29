@@ -22,7 +22,8 @@ async def list_secrets(auth: dict = Depends(require_role("read_only"))):
     return {"secrets": Database.list_secrets(org_id=org_id)}
 
 @router.get("/v1/secrets/{name}")
-async def get_secret(name: str, auth: dict = Depends(verify_api_key)):
+async def get_secret(name: str, auth: dict = Depends(require_role("admin"))):
+    """Return the values. Members can attach a secret to their tasks without reading it here."""
     org_id = auth.get("org_id", "default-org")
     env_vars = Database.get_secret(name, org_id=org_id)
     if env_vars is None:

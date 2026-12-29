@@ -343,12 +343,12 @@ class Deployments:
                     except Exception:
                         docker_bin = shutil.which("docker")
                         if docker_bin:
-                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=60)
                         raise
                 else:
                     docker_bin = shutil.which("docker")
                     if docker_bin:
-                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=60)
         else:
             launched = False
             healthy = False
@@ -485,12 +485,12 @@ class Deployments:
                     except Exception:
                         docker_bin = shutil.which("docker")
                         if docker_bin:
-                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                            subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=60)
                         raise
                 else:
                     docker_bin = shutil.which("docker")
                     if docker_bin:
-                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=10)
+                        subprocess.run([docker_bin, "rm", "-f", candidate_name], capture_output=True, check=False, timeout=60)
 
         if not redeployed:
             raise RuntimeError(f"Rollback container redeployment failed for {app_id} -> {target['image_digest']}")

@@ -15,9 +15,9 @@ if str(ROOT) not in sys.path:
 
 from control_plane.database import Database
 from control_plane.db_backend import db_transaction, get_db
-from control_plane.migrations import get_schema_status, rollback_migration, run_migrations
+from control_plane.migrations import get_schema_status, run_migrations
 from scripts.backup_sqlite import backup_database
-from tests._isolated_db import IsolatedDatabaseTestCase
+from tests._isolated_db import IsolatedDatabaseTestCase, rollback_through
 
 
 class BackupRestoreAndUpgradeTests(IsolatedDatabaseTestCase):
@@ -85,9 +85,7 @@ class BackupRestoreAndUpgradeTests(IsolatedDatabaseTestCase):
                 (org, "upgrade-stack", "proj-u", "env-u", "hash-u", time.time()),
             )
 
-        self.assertTrue(rollback_migration(18))
-        self.assertTrue(rollback_migration(17))
-        self.assertTrue(rollback_migration(16))
+        rollback_through(16)
         self.assertEqual(get_schema_status()["current_version"], 15)
 
         run_migrations()

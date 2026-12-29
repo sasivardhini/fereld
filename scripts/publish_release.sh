@@ -19,7 +19,7 @@ for file in "${files[@]}"; do
 done
 python3 "$here/check_wheel.py" "$work/${files[0]}"
 
-(cd "$work" && uvx twine upload --non-interactive "${files[@]}")
+(cd "$work" && uvx twine upload --non-interactive --disable-progress-bar "${files[@]}")
 
 echo "Waiting for PyPI to serve $version"
 for _ in $(seq 60); do

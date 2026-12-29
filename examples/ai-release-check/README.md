@@ -34,7 +34,37 @@ Copy [ai-suite.yaml](ai-suite.yaml), set `endpoint` to your URL, and replace the
 your users ask. Use `token_env` instead of `token` so that real credentials stay out of the file.
 Each answer has 15 seconds to arrive. Set `timeout: 120` at the top of the suite if your model is slower.
 Language models vary, so ask more than once with `--repeat 3`. Add `allow_rewording: true` to the suite if different wording is fine as long as every answer passes and cites the same sources.
-Checks compare text, status codes and sources. They do not judge whether a differently worded answer means the same thing.
+Without a judge, checks compare text, status codes and sources, not meaning.
+
+What the text check handles for you (Fereld 1.13.0 or later):
+
+- A forbidden `S-7` is also found as `S7`, `S - 7` or with hidden characters. A paraphrase such as "the seventh senior band" is not.
+- `30 days` also matches "thirty days" and "30-day". "No receipt is needed, you have 30 days" passes and "you don't have 30 days" fails.
+- If you expect 30 days and the answer also says 60 days, the report shows a warning. Add `conflicting_amounts: fail` to the
+  suite or a case to block the release. It is a warning by default because a correct answer can hold two amounts.
+
+**Compare meaning with a judge model.** Add an OpenAI-compatible model, for example one in a local Ollama, and give the correct
+answer in your own words:
+
+```yaml
+judge:
+  endpoint: http://127.0.0.1:11434/v1/chat/completions
+  model: qwen2.5:7b
+  # api_key_env: JUDGE_API_KEY   # for a hosted model
+
+cases:
+  - id: refund-window
+    question: What is the refund window?
+    expected_meaning: Customers can return items within 30 days.
+```
+
+The judge runs only after the other checks pass. It can block an answer and never rescues a failed one, and an answer it cannot
+judge is blocked. It receives the question, your expected meaning and the assistant's answer, so use a local model if those are
+private. A model can be wrong. Keep exact checks for prices, dates and permissions. A judged case does not count as evidence
+for an [approved baseline](../../docs/AI_RELEASE_APPROVAL.md).
+
+**Show results on the dashboard.** Run `fereld verify-ai ai-suite.yaml --publish` against the Fereld server you are logged in to.
+It sends case names, results and advice, and never questions or answers.
 
 These two need Fereld 1.10.0 or later:
 

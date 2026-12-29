@@ -11,7 +11,8 @@ fereld-verify --demo          # blocks a bad release of a built-in assistant
 fereld-verify ai-suite.yaml   # checks yours
 ```
 
-The options and suite format are the same as `fereld verify-ai`. Start with the
+The options and suite format are the same as `fereld verify-ai`. For `--publish`, set `FERELD_CONTROL_PLANE_URL` and
+`FERELD_API_KEY`. Start with the
 [demo](https://github.com/sasivardhini/fereld/tree/main/examples/ai-release-check).
 
 ## GitHub Action

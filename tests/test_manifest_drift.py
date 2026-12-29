@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from contextlib import redirect_stdout
@@ -375,6 +376,19 @@ class ManifestDriftTests(IsolatedDatabaseTestCase):
         self.assertTrue(res["idempotent_noop"])
         self.assertEqual(res["repair"], {"repaired": [], "manual_actions": []})
         self.assertEqual(res["status"], "ACTIVE")
+
+    def test_step_slower_than_the_lease_keeps_it(self):
+        real = M.stack_network
+
+        def network(*args, **kwargs):
+            time.sleep(6)
+            return real(*args, **kwargs)
+
+        with patch.object(M, "LEASE_TTL_S", 4.0), patch.object(M, "stack_network", side_effect=network):
+            self.assertEqual(self._deploy(STACK)["status"], "ACTIVE")
+        # Released for good: nothing takes it again after the deploy returned.
+        time.sleep(1.2)
+        self.assertEqual(_rows("SELECT COUNT(*) AS n FROM scheduler_leases WHERE lease_name LIKE 'manifest:%' AND holder_id != ''", ())[0]["n"], 0)
 
     def test_lost_fence_mid_apply_stops_side_effects_and_commits_nothing(self):
         from control_plane.ha_coordinator import HACoordinator

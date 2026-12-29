@@ -238,8 +238,10 @@ jobs:
         run: |
           python -m pip install -r control_plane/requirements.txt -r agent/requirements.txt
           python -m pip install -e .
-      - name: Verify SDK to control plane to Docker worker
+      - name: Verify SDK to control plane to Docker worker, and measure job speed
         run: bash scripts/ci_runtime_smoke.sh
+        env:
+          FERELD_MEASURE: "1"
 
   rootless:
     name: Worker on rootless Docker

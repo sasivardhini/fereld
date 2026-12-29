@@ -5,6 +5,13 @@ from pathlib import Path
 
 from control_plane import config
 from control_plane.database import init_db
+from control_plane.migrations import MIGRATIONS, rollback_migration
+
+
+def rollback_through(version: int) -> None:
+    """Undo the newest migrations, one at a time, down to and including `version`."""
+    for number in range(MIGRATIONS[-1].version, version - 1, -1):
+        assert rollback_migration(number)
 
 
 class IsolatedDatabaseTestCase(unittest.TestCase):

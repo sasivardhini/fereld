@@ -1,7 +1,7 @@
 """Regression tests: cron GPU type, synchronous request recovery across control planes, task secrets at rest."""
 import time
 
-from tests._isolated_db import IsolatedDatabaseTestCase
+from tests._isolated_db import IsolatedDatabaseTestCase, rollback_through
 
 from control_plane.gpu_manager import GPUInventoryManager
 
@@ -59,7 +59,7 @@ class CronGpuTypeTests(IsolatedDatabaseTestCase):
 
     def test_migration_18_adds_and_removes_column(self):
         from control_plane.db_backend import get_db
-        from control_plane.migrations import rollback_migration, run_migrations
+        from control_plane.migrations import run_migrations
 
         def cols():
             conn = get_db()
@@ -69,9 +69,9 @@ class CronGpuTypeTests(IsolatedDatabaseTestCase):
                 conn.close()
 
         self.assertIn("gpu_spec", cols())
-        self.assertTrue(rollback_migration(18))
+        rollback_through(18)
         self.assertNotIn("gpu_spec", cols())
-        self.assertEqual(run_migrations()["applied"], ["0018_cron_job_gpu_spec"])
+        self.assertEqual(run_migrations()["applied"][0], "0018_cron_job_gpu_spec")
 
 
 class SynchronousRequestRecoveryTests(IsolatedDatabaseTestCase):

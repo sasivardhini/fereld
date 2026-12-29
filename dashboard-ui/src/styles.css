@@ -65,6 +65,11 @@ td.detail pre { max-height: 320px; }
 th.num, td.num { text-align: right; }
 th:last-child, td:last-child { padding-right: 0; }
 
+.finding { padding: 8px 0; max-width: min(80ch, calc(100vw - 32px)); position: sticky; left: 0; }
+.finding + .finding { border-top: 1px solid var(--line); }
+.steps { margin: 12px 0 0; padding-left: 20px; display: grid; gap: 8px; }
+.hint { margin-bottom: 10px; }
+
 .slots { display: inline-flex; gap: 2px; margin-right: 8px; vertical-align: -1px; }
 .slots i { flex: none; width: 9px; height: 12px; border: 1px solid var(--quiet); }
 .slots i.used { background: var(--running); border-color: var(--running); }

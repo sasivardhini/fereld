@@ -1190,6 +1190,54 @@ def _migration_0018_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
             cur.execute("ALTER TABLE cron_jobs DROP COLUMN gpu_spec")
 
 
+def _migration_0019_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    # Entries written before this release hash fewer fields. They keep version 1.
+    _ensure_column(conn, cur, "audit_logs", "hash_version", "INTEGER NOT NULL DEFAULT 1")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audit_head (
+            id INTEGER PRIMARY KEY,
+            entries BIGINT NOT NULL,
+            last_hash TEXT NOT NULL,
+            legacy_entries BIGINT NOT NULL,
+            legacy_digest TEXT NOT NULL,
+            mac TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _migration_0019_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS audit_head")
+    if conn.is_postgres:
+        cur.execute("ALTER TABLE audit_logs DROP COLUMN IF EXISTS hash_version")
+    else:
+        cur.execute("PRAGMA table_info(audit_logs)")
+        if "hash_version" in {row["name"] for row in cur.fetchall()}:
+            cur.execute("ALTER TABLE audit_logs DROP COLUMN hash_version")
+
+
+def _migration_0020_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
+    cur.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS ai_check_runs (
+            run_id TEXT PRIMARY KEY,
+            org_id TEXT NOT NULL,
+            suite TEXT NOT NULL,
+            passed INTEGER NOT NULL,
+            report_json TEXT NOT NULL,
+            created_at {real_t} NOT NULL
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_ai_check_runs_org ON ai_check_runs (org_id, created_at DESC)")
+
+
+def _migration_0020_down(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
+    cur.execute("DROP TABLE IF EXISTS ai_check_runs")
+
+
 MIGRATIONS: List[Migration] = [
     Migration(version=1, name="0001_initial_schema", up=_migration_0001_up),
     Migration(version=2, name="0002_durable_scheduler_leases_and_fencing", up=_migration_0002_up, down=_migration_0002_down),
@@ -1209,6 +1257,8 @@ MIGRATIONS: List[Migration] = [
     Migration(version=16, name="0016_manifest_fencing_token", up=_migration_0016_up, down=_migration_0016_down),
     Migration(version=17, name="0017_web_endpoint_gpu_spec_and_secrets", up=_migration_0017_up, down=_migration_0017_down),
     Migration(version=18, name="0018_cron_job_gpu_spec", up=_migration_0018_up, down=_migration_0018_down),
+    Migration(version=19, name="0019_audit_log_head", up=_migration_0019_up, down=_migration_0019_down),
+    Migration(version=20, name="0020_ai_check_runs", up=_migration_0020_up, down=_migration_0020_down),
 ]
 
 

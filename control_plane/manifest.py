@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import manifest_runtime
@@ -50,6 +51,7 @@ __all__ = [
 ]
 
 log = logging.getLogger("fereld.manifest")
+LEASE_TTL_S = 60.0
 
 
 class ManifestFenceLost(RuntimeError):
@@ -98,10 +100,10 @@ def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_
             cur.execute("UPDATE app_deployments SET status = 'STOPPED' WHERE app_id = ? AND org_id = ?", (app_id, org_id))
             cur.execute("UPDATE hosted_apps SET status = 'REMOVED' WHERE app_id = ? AND org_id = ?", (app_id, org_id))
         if docker_bin:
-            ps = subprocess.run([docker_bin, "ps", "-a", "-q", "--filter", f"name={app_id}"], capture_output=True, text=True, check=False, timeout=10)
+            ps = subprocess.run([docker_bin, "ps", "-a", "-q", "--filter", f"name={app_id}"], capture_output=True, text=True, check=False, timeout=60)
             for cid in (ps.stdout or "").splitlines():
                 if cid.strip():
-                    subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=15)
+                    subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=60)
         return {"action": "removed"}
     if kind == "inference" and svc_record.get("process_id"):
         from .agent_platform import InferenceEngineAdapter
@@ -118,11 +120,11 @@ def _cleanup_removed_service(org_id: str, svc_record: Dict[str, Any], *, failed_
                 ("FAILED" if failed_attempt else "REMOVED", svc_id, org_id),
             )
         if docker_bin:
-            ps = subprocess.run([docker_bin, "ps", "-a", "-q", "--filter", f"name={svc_id}"], capture_output=True, text=True, check=False, timeout=10)
+            ps = subprocess.run([docker_bin, "ps", "-a", "-q", "--filter", f"name={svc_id}"], capture_output=True, text=True, check=False, timeout=60)
             for cid in (ps.stdout or "").splitlines():
                 if cid.strip():
                     # No `-v`: named data volumes survive container removal.
-                    subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=15)
+                    subprocess.run([docker_bin, "rm", "-f", cid.strip()], capture_output=True, check=False, timeout=60)
         return {"action": "removed"}
     return {"action": "noop"}
 
@@ -357,11 +359,40 @@ def _make_fence(lease_name: str, holder: str, fencing_token: int) -> Callable[[]
     from .ha_coordinator import HACoordinator
 
     def _fence() -> None:
-        res = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+        res = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=LEASE_TTL_S)
         if not res.get("is_leader") or int(res.get("fencing_token", -1)) != int(fencing_token):
             raise ManifestFenceLost(f"Lost reconciliation lease for manifest '{lease_name.rsplit(':', 1)[-1]}' (fencing token {fencing_token})")
 
     return _fence
+
+
+def _keep_lease(lease_name: str, holder: str, fencing_token: int) -> Callable[[], None]:
+    """Renews the lease in the background, since one step (an image pull, a database start) can outlast it.
+
+    Returns a function that stops renewing. A lost lease is not hidden: the next fence check still raises.
+    """
+    from .ha_coordinator import HACoordinator
+
+    stopped = threading.Event()
+
+    def _renew() -> None:
+        while not stopped.wait(LEASE_TTL_S / 4):
+            try:
+                res = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=LEASE_TTL_S)
+            except Exception:
+                log.warning("Could not renew lease %s, will retry", lease_name, exc_info=True)
+                continue
+            if not res.get("is_leader") or int(res.get("fencing_token", -1)) != fencing_token:
+                return
+
+    thread = threading.Thread(target=_renew, name="manifest-lease", daemon=True)
+    thread.start()
+
+    def _stop() -> None:
+        stopped.set()
+        thread.join()  # a renewal after the release would take the lease again
+
+    return _stop
 
 
 # ---------------------------------------------------------------------------
@@ -404,11 +435,12 @@ def reconcile_manifest(
     name = manifest["name"]
     lease_name = f"manifest:{org_id}:{name}"
     holder = f"manifest:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
-    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=LEASE_TTL_S)
     if not lease.get("is_leader"):
         raise RuntimeError(f"Manifest '{name}' is currently being reconciled by another worker")
     fencing_token = int(lease["fencing_token"])
     _fence = _make_fence(lease_name, holder, fencing_token)
+    stop_renewing = _keep_lease(lease_name, holder, fencing_token)
 
     try:
         spec_hash = _manifest_spec_hash(plan, manifest["policies"])
@@ -716,6 +748,7 @@ def reconcile_manifest(
             out["repair"] = {"repaired": sorted(force & touched_names), "manual_actions": manual_actions}
         return out
     finally:
+        stop_renewing()
         HACoordinator.release_lease(lease_name, holder_id=holder)
 
 
@@ -791,11 +824,12 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
 
     lease_name = f"manifest:{org_id}:{name}"
     holder = f"manifest-rb:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
-    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=LEASE_TTL_S)
     if not lease.get("is_leader"):
         raise RuntimeError(f"Manifest '{name}' is currently locked by another operation")
     fencing_token = int(lease["fencing_token"])
     fence = _make_fence(lease_name, holder, fencing_token)
+    stop_renewing = _keep_lease(lease_name, holder, fencing_token)
 
     try:
         existing_row = _load_deployment_row(org_id, name)
@@ -829,6 +863,7 @@ def rollback_manifest(org_id: str, name: str) -> Optional[Dict[str, Any]]:
             "status": "ROLLED_BACK",
         }
     finally:
+        stop_renewing()
         HACoordinator.release_lease(lease_name, holder_id=holder)
 
 
@@ -872,11 +907,12 @@ def teardown_manifest(org_id: str, name: str, *, delete_data: bool = False, conf
 
     lease_name = f"manifest:{org_id}:{name}"
     holder = f"manifest-td:{HACoordinator.get_node_id()}:{uuid.uuid4().hex[:8]}"
-    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=60.0)
+    lease = HACoordinator.try_acquire_or_renew_lease(lease_name, holder_id=holder, ttl_seconds=LEASE_TTL_S)
     if not lease.get("is_leader"):
         raise RuntimeError(f"Manifest '{name}' is currently being reconciled by another worker")
     fencing_token = int(lease["fencing_token"])
     fence = _make_fence(lease_name, holder, fencing_token)
+    stop_renewing = _keep_lease(lease_name, holder, fencing_token)
     try:
         row = _load_deployment_row(org_id, name)
         if not row:
@@ -956,6 +992,7 @@ def teardown_manifest(org_id: str, name: str, *, delete_data: bool = False, conf
             out["network_note"] = "network kept: containers are still attached to it" if retained or errors else "network could not be removed"
         return out
     finally:
+        stop_renewing()
         HACoordinator.release_lease(lease_name, holder_id=holder)
 
 

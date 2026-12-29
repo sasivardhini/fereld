@@ -23,6 +23,13 @@ def collect_diagnostics(api_url: str = "http://127.0.0.1:8080") -> Dict[str, Any
         except (OSError, subprocess.TimeoutExpired):
             docker_ok = False
 
+    compose_ok = False
+    if docker_bin:
+        try:
+            compose_ok = subprocess.run([docker_bin, "compose", "version"], capture_output=True, check=False, timeout=15).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            compose_ok = False
+
     runsc_ok = shutil.which("runsc") is not None
     nvidia_bin = shutil.which("nvidia-smi")
     gpus = []
@@ -46,6 +53,7 @@ def collect_diagnostics(api_url: str = "http://127.0.0.1:8080") -> Dict[str, Any
         "python_ok": sys.version_info >= (3, 10),
         "docker_installed": bool(docker_bin),
         "docker_daemon_ok": docker_ok,
+        "docker_compose_ok": compose_ok,
         "gvisor_runsc_installed": runsc_ok,
         "nvidia_smi_installed": bool(nvidia_bin),
         "gpus": gpus,
@@ -62,6 +70,7 @@ def print_diagnostics(api_url: str, *, as_json: bool = False) -> None:
         print(f"OS/Arch:        {diag['os']}/{diag['arch']}")
         print(f"Python:         {diag['python']} ({'ok' if diag['python_ok'] else 'upgrade required'})")
         print(f"Docker Daemon:  {'ok' if diag['docker_daemon_ok'] else ('installed but stopped' if diag['docker_installed'] else 'not found')}")
+        print(f"Docker Compose: {'ok' if diag['docker_compose_ok'] else 'not found, needed by fereld host'}")
         print(f"gVisor (runsc): {'ok' if diag['gvisor_runsc_installed'] else 'not found'}")
         print(f"NVIDIA GPUs:    {len(diag['gpus'])} detected ({', '.join(diag['gpus']) if diag['gpus'] else 'none'})")
         print(f"DB Backend:     {diag['database_backend']}")

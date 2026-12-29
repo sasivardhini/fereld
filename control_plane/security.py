@@ -1,7 +1,7 @@
 """
 Security helpers:
 - Authenticated encryption at rest for secrets (`enc_v1:...`)
-- Tamper-resistant hash-chained audit logs (`audit_logs`)
+- Hash-chained audit logs that show edits and deletions (`audit_logs`, `audit_head`)
 - Short-lived worker enrollment credentials & per-worker identity/revocation
 - Scoped service accounts
 - SSRF & path-traversal validation helpers
@@ -100,12 +100,55 @@ def decrypt_secret_payload(raw: str) -> Dict[str, str]:
 
 
 class AuditLog:
-    """Tamper-resistant hash-chained audit logging."""
+    """Hash-chained audit log that shows edits and deletions.
+
+    Every entry is authenticated with the master key and covers all of its fields. A signed head records how
+    many entries exist and the last hash, so deleting the newest entries is noticed too. Someone who has both the
+    database and the master key can still rewrite the log. Someone who saved an older copy of the head can put it
+    back, so keep the head returned by verify_chain() somewhere else and compare it.
+    """
+
+    _FIELDS = ("org_id", "actor_id", "actor_role", "action", "resource_type", "resource_id",
+               "status", "ip_address", "details_json")
 
     @staticmethod
-    def _compute_entry_hash(prev_hash: str, org_id: str, actor_id: str, action: str, resource_type: str, resource_id: str, status: str, created_at: float) -> str:
-        payload = f"{prev_hash}|{org_id}|{actor_id}|{action}|{resource_type}|{resource_id}|{status}|{created_at:.6f}"
+    def _mac(purpose: str, payload: Any) -> str:
+        key = hashlib.sha256(_master_key_bytes() + b":audit").digest()
+        return hmac.new(key, f"{purpose}:{json.dumps(payload)}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _entry_hash(row: Dict[str, Any], prev_hash: str) -> str:
+        fields = [row[name] or "" for name in AuditLog._FIELDS]
+        return AuditLog._mac("entry", [prev_hash, *fields, f"{float(row['created_at']):.6f}"])
+
+    @staticmethod
+    def _legacy_entry_hash(row: Dict[str, Any], prev_hash: str) -> str:
+        """Hash used before 1.13.0. It has no key and leaves out the role, address and details."""
+        fields = [row["org_id"], row["actor_id"], row["action"], row["resource_type"], row["resource_id"] or "", row["status"]]
+        payload = "|".join([prev_hash, *fields, f"{float(row['created_at']):.6f}"])
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _legacy_digest(rows: List[Dict[str, Any]]) -> str:
+        """Seal older entries as they are at the first write after upgrading."""
+        return AuditLog._mac("legacy", [[row["entry_hash"], *(row[name] or "" for name in AuditLog._FIELDS)] for row in rows])
+
+    @staticmethod
+    def _head_mac(head: Dict[str, Any]) -> str:
+        return AuditLog._mac("head", [int(head["entries"]), head["last_hash"], int(head["legacy_entries"]), head["legacy_digest"]])
+
+    @staticmethod
+    def _lock(conn, cur) -> None:
+        # Serializes writers and gives verify_chain() one consistent view.
+        # SQLite already holds BEGIN IMMEDIATE. PostgreSQL readers may continue.
+        if conn.is_postgres:
+            cur.execute("LOCK TABLE audit_logs IN SHARE ROW EXCLUSIVE MODE")
+
+    @staticmethod
+    def _read_head(cur) -> Optional[Dict[str, Any]]:
+        cur.execute("SELECT * FROM audit_head WHERE id = 1")
+        row = cur.fetchone()
+        return dict(row) if row else None
 
     @staticmethod
     def record(
@@ -120,41 +163,42 @@ class AuditLog:
         ip_address: str = "",
         details: Optional[Dict[str, Any]] = None,
     ) -> str:
-        now = round(time.time(), 6)
+        row = {
+            "org_id": org_id or "default-org", "actor_id": actor_id, "actor_role": actor_role, "action": action,
+            "resource_type": resource_type, "resource_id": resource_id or "", "status": status,
+            "ip_address": ip_address or "", "details_json": json.dumps(details or {}), "created_at": round(time.time(), 6),
+        }
         with db_transaction(immediate=True) as (conn, cur):
-            # Serialize head selection and insertion, including the first record.
-            # SQLite already holds BEGIN IMMEDIATE. PostgreSQL readers may continue.
-            if conn.is_postgres:
-                cur.execute("LOCK TABLE audit_logs IN SHARE ROW EXCLUSIVE MODE")
+            AuditLog._lock(conn, cur)
+            head = AuditLog._read_head(cur)
             cur.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
             last = cur.fetchone()
             prev_hash = last["entry_hash"] if last else ("0" * 64)
-            entry_hash = AuditLog._compute_entry_hash(
-                prev_hash, org_id or "default-org", actor_id, action, resource_type, resource_id or "", status, now
-            )
-            cur.execute(
-                """
-                INSERT INTO audit_logs (
-                    org_id, actor_id, actor_role, action, resource_type, resource_id,
-                    status, ip_address, details_json, prev_hash, entry_hash, created_at
+            if head is None:
+                cur.execute("SELECT * FROM audit_logs ORDER BY id ASC")
+                rows = [dict(r) for r in cur.fetchall()]
+                # A log with newer entries always has a head. Do not hide that it was removed.
+                removed = any(int(r["hash_version"]) != 1 for r in rows)
+                head = {"entries": len(rows), "last_hash": prev_hash, "legacy_entries": len(rows),
+                        "legacy_digest": "head-removed" if removed else AuditLog._legacy_digest(rows)}
+                cur.execute(
+                    "INSERT INTO audit_head (id, entries, last_hash, legacy_entries, legacy_digest, mac) VALUES (1, ?, ?, ?, ?, ?)",
+                    (head["entries"], head["last_hash"], head["legacy_entries"], head["legacy_digest"], AuditLog._head_mac(head)),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    org_id or "default-org",
-                    actor_id,
-                    actor_role,
-                    action,
-                    resource_type,
-                    resource_id or "",
-                    status,
-                    ip_address or "",
-                    json.dumps(details or {}),
-                    prev_hash,
-                    entry_hash,
-                    now,
-                ),
+            elif not hmac.compare_digest(AuditLog._head_mac(head), head["mac"]):
+                head = None  # Signing it again would hide the change that verify_chain() must report.
+            entry_hash = AuditLog._entry_hash(row, prev_hash)
+            names = (*AuditLog._FIELDS, "created_at")
+            cur.execute(
+                f"INSERT INTO audit_logs ({', '.join(names)}, prev_hash, entry_hash, hash_version) "
+                f"VALUES ({', '.join('?' * (len(names) + 2))}, 2)",
+                (*(row[name] for name in names), prev_hash, entry_hash),
             )
+            if head is not None:
+                # Counts up from the signed value, so earlier deletions stay visible.
+                head = {**head, "entries": int(head["entries"]) + 1, "last_hash": entry_hash}
+                cur.execute("UPDATE audit_head SET entries = ?, last_hash = ?, mac = ? WHERE id = 1",
+                            (head["entries"], entry_hash, AuditLog._head_mac(head)))
             return entry_hash
 
     @staticmethod
@@ -173,32 +217,42 @@ class AuditLog:
 
     @staticmethod
     def verify_chain() -> Dict[str, Any]:
-        conn = get_db()
-        cur = conn.cursor()
-        try:
+        with db_transaction(immediate=True) as (conn, cur):
+            AuditLog._lock(conn, cur)
             cur.execute("SELECT * FROM audit_logs ORDER BY id ASC")
             rows = [dict(r) for r in cur.fetchall()]
-            expected_prev = "0" * 64
-            for r in rows:
-                if r["prev_hash"] != expected_prev:
-                    return {"valid": False, "broken_id": r["id"], "reason": "prev_hash_mismatch", "checked": len(rows)}
-                recomputed = AuditLog._compute_entry_hash(
-                    r["prev_hash"],
-                    r["org_id"],
-                    r["actor_id"],
-                    r["action"],
-                    r["resource_type"],
-                    r["resource_id"] or "",
-                    r["status"],
-                    float(r["created_at"]),
-                )
-                if not hmac.compare_digest(recomputed, r["entry_hash"]):
-                    return {"valid": False, "broken_id": r["id"], "reason": "entry_hash_mismatch", "checked": len(rows)}
-                expected_prev = r["entry_hash"]
-            return {"valid": True, "checked": len(rows)}
-        finally:
-            cur.close()
-            conn.close()
+            head = AuditLog._read_head(cur)
+
+        def broken(reason: str, broken_id: Optional[int] = None) -> Dict[str, Any]:
+            return {"valid": False, "broken_id": broken_id, "reason": reason, "checked": len(rows)}
+
+        # A changed or removed master key gives the same result as an edited head.
+        if head and not hmac.compare_digest(AuditLog._head_mac(head), head["mac"]):
+            return broken("head_mac_mismatch")
+        expected_prev = "0" * 64
+        legacy = [r for r in rows if int(r["hash_version"]) == 1]
+        for index, row in enumerate(rows):
+            if row["prev_hash"] != expected_prev:
+                return broken("prev_hash_mismatch", row["id"])
+            old = int(row["hash_version"]) == 1
+            if old and index >= len(legacy):
+                return broken("entry_hash_mismatch", row["id"])
+            expected = (AuditLog._legacy_entry_hash if old else AuditLog._entry_hash)(row, expected_prev)
+            if not hmac.compare_digest(expected, row["entry_hash"]):
+                return broken("entry_hash_mismatch", row["id"])
+            expected_prev = row["entry_hash"]
+        if head is None:
+            if len(legacy) != len(rows):
+                return broken("head_missing")
+            return {"valid": True, "checked": len(rows), "sealed": not rows}
+        if head["legacy_digest"] == "head-removed":
+            return broken("head_missing")
+        if int(head["legacy_entries"]) != len(legacy) or not hmac.compare_digest(head["legacy_digest"], AuditLog._legacy_digest(legacy)):
+            return broken("legacy_entries_changed")
+        if int(head["entries"]) != len(rows) or head["last_hash"] != expected_prev:
+            return broken("entries_missing")
+        return {"valid": True, "checked": len(rows), "sealed": True,
+                "head": {"entries": len(rows), "last_hash": expected_prev}}
 
 
 class WorkerIdentityManager:

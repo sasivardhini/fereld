@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 import yaml
 
-from .ai_reliability import load_ai_suite, render_ai_verification_report, verify_ai_suite, write_evidence
+from .ai_reliability import _http_transport, load_ai_suite, render_ai_verification_report, verify_ai_suite, write_evidence
 
 
 def add_verify_arguments(parser: argparse.ArgumentParser) -> None:
@@ -24,6 +26,8 @@ def add_verify_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", default="", help="Optional output file path")
     parser.add_argument("--history-dir", default="", help="Directory for historical verification runs")
     parser.add_argument("--webhook", default="", help="Webhook URL to alert when verification fails")
+    parser.add_argument("--publish", action="store_true",
+                        help="Show the result on the dashboard of the Fereld server you are logged in to")
     parser.add_argument("--no-history", action="store_true", help="Do not persist run history")
     parser.add_argument(
         "--accept-removed",
@@ -75,6 +79,23 @@ def run_demo() -> None:
           "https://github.com/sasivardhini/fereld/blob/main/examples/ai-release-check/ai-suite.yaml")
 
 
+def publish(result: dict) -> None:
+    """Send case names and diagnoses to the control plane. Questions and answers are not in the result."""
+    try:
+        from .config import config  # Not part of the standalone fereld-verify package.
+        server, key = config.control_plane_url, config.api_key
+    except ImportError:
+        server, key = os.environ.get("FERELD_CONTROL_PLANE_URL", "http://127.0.0.1:8080"), os.environ.get("FERELD_API_KEY")
+    if not key:
+        raise ValueError("Run 'fereld login' or set FERELD_API_KEY.")
+    report = {**result, "regressions": len((result.get("diff") or {}).get("regressions") or [])}
+    keep = ("suite", "release", "passed", "incomplete", "total", "passed_count", "repeat", "p95_latency_ms", "regressions", "cases")
+    status, body = _http_transport(server.rstrip("/") + "/v1/ai-checks", "POST", {"Authorization": f"Bearer {key}"},
+                                   {k: report.get(k) for k in keep})
+    if status != 200 or "run_id" not in json.loads(body):
+        raise ValueError(f"The server answered with HTTP {status}.")
+
+
 def run_verify(args: argparse.Namespace) -> None:
     if args.demo:
         return run_demo()
@@ -100,6 +121,12 @@ def run_verify(args: argparse.Namespace) -> None:
         print(f"Wrote AI reliability report to {args.out}")
     else:
         print(out_txt)
+    if args.publish:
+        try:
+            publish(res)
+        except Exception as exc:
+            reason = str(exc) if type(exc) is ValueError else "The server cannot be reached."
+            print(f"The result was not published. {reason}", file=sys.stderr)
     if not res.get("passed"):
         sys.exit(1)
 

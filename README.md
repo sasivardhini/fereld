@@ -24,7 +24,7 @@ The demo checks two releases of a small document assistant. The second one start
 
 We also ran it on [AnythingLLM with a local model](docs/CASE_STUDY_ANYTHINGLLM.md). It blocked a release that still held last year's returns policy, and it missed one muddled answer.
 
-It works with any assistant that answers JSON requests over HTTP. The demo needs no Docker, GPU or API key. Checks compare text, status codes and sources; they do not judge whether a differently worded answer means the same thing.
+It works with any assistant that answers JSON requests over HTTP. The demo needs no Docker, GPU or API key. Checks compare text, status codes and sources. To compare meaning, add [a judge model](examples/ai-release-check/README.md#check-your-own-assistant), which can run locally.
 
 - [Run it in GitHub Actions](verify-ai/README.md), or install the check without the rest of Fereld.
 - [Require a reviewed baseline](docs/AI_RELEASE_APPROVAL.md) before a release.

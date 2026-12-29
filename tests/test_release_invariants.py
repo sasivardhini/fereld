@@ -505,13 +505,12 @@ class DownloadIntegration(IsolatedDatabaseTestCase):
             self.addCleanup(proc.wait, timeout=15)
             self.addCleanup(proc.terminate)
             self.auth = {"Authorization": "Bearer " + self.env["FERELD_API_KEY"]}
-            for _ in range(200):
-                if proc.poll() is not None:
-                    break
+            deadline = time.monotonic() + 60
+            while proc.poll() is None and time.monotonic() < deadline:
                 try:
-                    requests.get(self.base + "/health", timeout=1)
+                    requests.get(self.base + "/health", timeout=5)
                     return
-                except requests.ConnectionError:
+                except (requests.ConnectionError, requests.Timeout):
                     time.sleep(0.05)
             self.fail(self.access.read_text()[-1500:])
 
