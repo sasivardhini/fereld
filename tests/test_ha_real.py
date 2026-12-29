@@ -184,7 +184,7 @@ class _LeadershipMixin:
     def test_elect_endpoint_times_out_and_withdraws(self):
         Database.register_ha_node("node-a", "10.0.0.1", 8080)
         Database.register_ha_node("node-silent", "10.0.0.3", 8080)  # registered but never runs a scheduler
-        with _SimulatedNode("node-a"):
+        with _SimulatedNode("node-a") as node_a:
             deadline = time.time() + 5
             while time.time() < deadline and not (HACoordinator.get_lease_status(LEASE) or {}).get("holder_id") == "node-a":
                 time.sleep(0.02)
@@ -200,7 +200,10 @@ class _LeadershipMixin:
                 time.sleep(0.02)
             lease = HACoordinator.get_lease_status(LEASE)
             self.assertEqual(lease["holder_id"], "node-a")
-            self.assertGreater(int(lease["fencing_token"]), int(token))
+        # On a busy machine the transfer can be withdrawn before node-a's loop sees it. Then node-a never
+        # stepped down and keeps its token.
+        stepped_down = any(r.get("stepped_down") for r in node_a.results)
+        self.assertEqual(int(lease["fencing_token"]), int(token) + int(stepped_down))
 
     def test_elect_endpoint_rejects_unknown_stale_and_non_root(self):
         with self.assertRaises(HTTPException) as ctx:

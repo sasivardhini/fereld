@@ -3,7 +3,8 @@
 #
 # This workflow deliberately does NOT publish to PyPI or npm. Publishing to a public
 # package registry needs the maintainer's explicit approval and a separately
-# configured trusted publisher; add that as its own reviewed change.
+# configured trusted publisher; add that as its own reviewed change. Until then, run
+# scripts/publish_release.sh, which uploads the files built here and tests the result.
 #
 # Actions are pinned by full commit SHA; Dependabot keeps the pins current.
 name: Release
@@ -58,6 +59,7 @@ jobs:
           python -m pip install --upgrade build twine
           python -m build . --outdir dist/
           twine check dist/*
+          python scripts/check_wheel.py dist/*.whl
 
       - name: Generate CycloneDX SBOM for the source tree
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4

@@ -1,7 +1,9 @@
 name: Verify published Fereld
-run-name: Verify Fereld ${{ inputs.version }} from PyPI
+run-name: Verify Fereld ${{ inputs.version || 'latest' }} from PyPI
 
 on:
+  schedule:
+    - cron: "17 5 * * *"  # tests whatever PyPI serves, however it was uploaded
   workflow_dispatch:
     inputs:
       version:
@@ -19,12 +21,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      VERSION: ${{ inputs.version }}
+      REQUESTED: ${{ inputs.version }}
     # No source checkout. All application code must come from the public wheel.
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.11"
+      - name: Choose the version
+        run: |
+          version="${REQUESTED:-$(curl -fsS https://pypi.org/pypi/fereld/json | python -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Verify GitHub release checksums and provenance
         env:
           GH_TOKEN: ${{ github.token }}

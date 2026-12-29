@@ -110,6 +110,7 @@ jobs:
       - name: Build fereld Package
         run: |
           python -m build .
+          python scripts/check_wheel.py dist/*.whl
 
       - name: Check Package Metadata & Packaged CLI Smoke Test
         run: |

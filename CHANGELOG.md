@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.2
+
+Fixed:
+
+- The PyPI package includes the dashboard again. 1.12.0 and 1.12.1 were uploaded without it, so `/dashboard` returned a 503 error.
+- Release builds stop when the wheel has no dashboard, PyPI uploads use the files GitHub built, and the published package is tested every day.
+
 ## 1.12.1
 
 Fixed:
