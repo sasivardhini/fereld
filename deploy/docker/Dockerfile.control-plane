@@ -1,5 +1,5 @@
 # Fereld Control Plane Production Dockerfile
-FROM node:22-slim AS dashboard
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS dashboard
 WORKDIR /build/dashboard-ui
 COPY dashboard-ui/package*.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ COPY dashboard-ui/index.html dashboard-ui/tsconfig.json dashboard-ui/vite.config
 COPY dashboard-ui/src ./src
 RUN npm run build
 
-FROM python:3.10-slim
+FROM python:3.10-slim@sha256:6ff506466f8b1e981719b468cc0023b8ef000b983cdec0eafe119d01f379e31d
 
 WORKDIR /app
 

@@ -51,6 +51,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
+          package-manager-cache: false  # never build a release from a shared cache
       - name: Build operator dashboard
         working-directory: dashboard-ui
         run: npm ci && npm run build
@@ -71,9 +72,15 @@ jobs:
           upload-release-assets: false
 
       - name: Attest build provenance for dist/*
+        id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
+
+      - name: Keep the signed provenance with the release files
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp "$BUNDLE" "fereld-${GITHUB_REF_NAME}.intoto.jsonl"
 
       - name: Write checksums
         # Release assets are downloaded flat, so list bare file names: `sha256sum -c SHA256SUMS`
@@ -91,4 +98,5 @@ jobs:
           files: |
             dist/*
             fereld-${{ github.ref_name }}-sbom.cdx.json
+            fereld-${{ github.ref_name }}.intoto.jsonl
             SHA256SUMS

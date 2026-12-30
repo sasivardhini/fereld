@@ -11,6 +11,7 @@ Added:
 
 - `access_tests` in `verify-ai` tries to get one secret as each kind of user, in ten ways, across customers and after access is removed.
 - The `verify-ai` report starts with who could read what when a suite has access tests.
+- Each release carries its signed build provenance as a file, and CodeQL scans every change.
 
 Fixed:
 
