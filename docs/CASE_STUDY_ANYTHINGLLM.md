@@ -70,4 +70,4 @@ WORKSPACE=shop-release-1 uvx fereld@latest verify-ai ai-suite.yaml
 WORKSPACE=shop-release-2 uvx fereld@latest verify-ai ai-suite.yaml
 ```
 
-This needs Fereld 1.14 or later. Your answers will differ with another model, and may differ with the same one.
+This needs Fereld 1.15 or later. Your answers will differ with another model, and may differ with the same one.

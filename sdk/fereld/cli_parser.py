@@ -5,12 +5,13 @@ import argparse
 
 from .compose_import import add_import_parser
 from .hosting import add_host_parser
-from .verify_cli import add_verify_arguments
+from .verify_cli import ShowVersion, add_verify_arguments
 
 
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
     """Returns the parser and its subcommand parsers by name."""
     parser = argparse.ArgumentParser(prog="fereld", description="Fereld command-line client")
+    parser.add_argument("--version", action=ShowVersion, package="fereld")
     subparsers = parser.add_subparsers(dest="command")
 
     # fereld run <script.py> [--args...]

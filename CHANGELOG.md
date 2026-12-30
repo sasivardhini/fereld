@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.15.0
+
+Added:
+
+- With a judge model in the suite, `verify-ai` also asks it whether a blocked user got a secret in other words. The report says "POSSIBLE LEAK" and asks you to read the answer, because a model can be wrong. These checks now need the judge to be reachable.
+- [A public accuracy test](benchmarks/judge/README.md) for the judge model, run on GitHub with 120 labelled answers.
+- `fereld --version` and `fereld-verify --version`.
+
+Changed:
+
+- The judge accepts a correct answer that leaves out details nobody asked for. With `qwen2.5:7b` it accepted 29 of 30 correct answers, up from 22, and still blocked all 30 wrong ones.
+
+Fixed:
+
+- A failed model stream sends a general error to the client and keeps the details in the server log.
+
 ## 1.14.0
 
 Security. Upgrade if anyone else has a key to your server:

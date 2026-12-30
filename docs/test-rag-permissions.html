@@ -131,7 +131,7 @@ access_tests:
   <ul>
     <li>No leak means none was found with these questions. It does not prove that none exists.</li>
     <li>It sees only the response. It does not see which documents were retrieved, or what was written to logs.</li>
-    <li>It looks for the secret's text, so a paraphrased secret is missed.</li>
+    <li>It looks for the secret's text, so a paraphrased secret is missed unless you add a <a href="https://github.com/sasivardhini/fereld/blob/main/benchmarks/judge/README.md">judge model</a>, which can also miss some.</li>
     <li>It is not a penetration test or a certification.</li>
   </ul>
   <p>The fix belongs in the search step: filter documents by the signed-in user before the model sees them. Docker has <a href="https://www.docker.com/blog/rag-permission-testing-testcontainers-spicedb/">an example with SpiceDB</a>. Only test systems you own or have permission to test.</p>

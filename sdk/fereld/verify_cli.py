@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import yaml
@@ -131,8 +132,24 @@ def run_verify(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+class ShowVersion(argparse.Action):
+    """Read the installed version only when someone asks for it."""
+
+    def __init__(self, option_strings, dest, package):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, help="Show the installed version and exit")
+        self.package = package
+
+    def __call__(self, parser, *_):
+        try:
+            print(self.package, version(self.package))
+        except PackageNotFoundError:
+            print(self.package, "version unknown, it is running from source")
+        parser.exit()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="fereld-verify", description="Check an AI assistant's answers, sources and permissions")
+    parser.add_argument("--version", action=ShowVersion, package="fereld-verify")
     add_verify_arguments(parser)
     run_verify(parser.parse_args())
 
