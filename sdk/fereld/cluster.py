@@ -19,6 +19,7 @@ import requests
 ROOT = Path(os.getenv("FERELD_HOME", Path.home() / ".fereld" / "local")).expanduser().resolve()
 STATE = ROOT / ".fereld.pids"
 LOGS = ROOT / "logs"
+URL_FILE = ROOT / "url"
 
 
 @contextmanager
@@ -59,6 +60,7 @@ def stop() -> None:
     if alive:
         raise RuntimeError(f"Services are still stopping. Process records remain in {STATE}")
     STATE.unlink(missing_ok=True)
+    URL_FILE.unlink(missing_ok=True)
 
 
 def wait_until_ready(proc: subprocess.Popen, check, name: str) -> None:
@@ -147,6 +149,7 @@ def start() -> None:
         raise
     finally:
         session.close()
+    URL_FILE.write_text(base_url)
     print(f"Fereld control plane and worker ready at {base_url}")
     print(f"Dashboard at {base_url}/dashboard. Logs in {LOGS}")
     print("Verify Docker execution with 'fereld worker verify'. Add another machine with 'fereld worker invite'.")

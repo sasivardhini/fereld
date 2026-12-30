@@ -1,9 +1,8 @@
 """WebSocket connection helper that sends credentials in a header, never in the URL."""
 
-import websockets
-
 
 def _major_version() -> int:
+    import websockets
     try:
         return int(str(websockets.__version__).split(".")[0])
     except (AttributeError, ValueError):
@@ -15,6 +14,8 @@ def connect_authenticated(url: str, token: str, **kwargs):
 
     websockets 14+ takes `additional_headers`; older releases take `extra_headers`.
     """
+    import websockets  # Not installed in task containers, which use Queue and Dict over HTTP.
+
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     if _major_version() >= 14:
         return websockets.connect(url, additional_headers=headers, **kwargs)

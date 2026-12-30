@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.14.0
+
+Changed:
+
+- Without `image=`, a function runs on the Python version you use. Before this it ran on Python 3.10, so the first example failed for anyone on Python 3.11 or later with "code expected at most 16 arguments, got 18".
+- Fereld warns when an official Python image does not match your Python, and the error in the container says what to do.
+
+Added:
+
+- `access_tests` in `verify-ai` tries to get one secret as each kind of user, in ten ways, across customers and after access is removed.
+- The `verify-ai` report starts with who could read what when a suite has access tests.
+
+Fixed:
+
+- `fereld setup` with `FERELD_PORT` records the address, so later commands find it.
+- `fereld.Queue` and `fereld.Dict` work inside a task on a stock Python image.
+- `verify-ai` reports a server error during a permission check as an endpoint error, not as a leak.
+
 ## 1.13.0
 
 Behavior to check before upgrading:

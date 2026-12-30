@@ -7,7 +7,7 @@ import fereld
 
 app = fereld.App("my-app")
 
-@app.function(image="python:3.10-slim", region="default", timeout=60, keep_warm=15)
+@app.function(region="default", timeout=60, keep_warm=15)
 def square(x: int) -> int:
     return x * x
 

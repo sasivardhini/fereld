@@ -466,8 +466,8 @@ class FereldWorker(TaskExecution, InteractiveSessions):
                 break
 
     async def _precache_base_images(self):
-        """Asynchronously pre-caches standard baseline images (e.g. python:3.10-slim) in local Docker cache."""
-        precache_env = os.getenv("FERELD_PRECACHE_IMAGES", "python:3.10-slim")
+        """Asynchronously pre-caches standard baseline images (this Python version by default) in local Docker cache."""
+        precache_env = os.getenv("FERELD_PRECACHE_IMAGES", f"python:{sys.version_info.major}.{sys.version_info.minor}-slim")
         target_images = [img.strip() for img in precache_env.split(",") if img.strip()]
         loop = asyncio.get_running_loop()
 

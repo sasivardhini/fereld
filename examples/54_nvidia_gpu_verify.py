@@ -12,7 +12,7 @@ app = fereld.App(name="nvidia-gpu-verify")
 GPU_TYPE = os.environ.get("FERELD_GPU_TYPE", "nvidia")
 
 
-@app.function(image="python:3.10-slim", gpu=GPU_TYPE, timeout=120)
+@app.function(gpu=GPU_TYPE, timeout=120)
 def verify_cuda_inside_container() -> dict:
     import shutil
     import subprocess

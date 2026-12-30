@@ -14,5 +14,5 @@ def background_cleanup():
 if __name__ == "__main__":
     print("Background cron job registered with Fereld Control Plane!")
     print("The scheduler will trigger it automatically every hour.")
-    print("Check the dashboard at http://localhost:8080/dashboard to view live cron stats!")
+    print(f"Check the dashboard at {fereld.config.control_plane_url}/dashboard to view live cron stats!")
 

@@ -38,7 +38,6 @@ setup_secret_in_control_plane()
 app = fereld.App(name="secrets-demo")
 
 @app.function(
-    image="python:3.10-slim",
     secrets=[
         fereld.Secret.from_name("production-credentials"),
         fereld.Secret.from_dict({"DYNAMIC_API_KEY": DEMO_SECRET_VALUE})

@@ -121,7 +121,7 @@ class ClientHeaderTests(unittest.TestCase):
     def test_sdk_helper_sends_bearer_header(self):
         from fereld import _ws
 
-        with patch.object(_ws.websockets, "connect") as connect:
+        with patch("websockets.connect") as connect:
             _ws.connect_authenticated("ws://cp/v1/tasks/t/stream", "tok")
         url = connect.call_args.args[0]
         kwargs = connect.call_args.kwargs

@@ -8,13 +8,13 @@ import fereld
 app = fereld.App(name="gpu-routing-demo")
 
 # 1. Target matching GPU on this host (Apple Silicon / Metal / MPS)
-@app.function(image="python:3.10-slim", gpu="apple")
+@app.function(gpu="apple")
 def run_on_apple_gpu():
     import sys
     return f"Executed on host platform: {sys.platform} with Apple GPU filter!"
 
 # 2. Target specific NVIDIA GPU that is NOT currently connected
-@app.function(image="python:3.10-slim", gpu="4090")
+@app.function(gpu="4090")
 def run_on_rtx_4090():
     return "This should require an RTX 4090 node!"
 

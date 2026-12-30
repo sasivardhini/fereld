@@ -1,0 +1,20 @@
+# Try to get one secret as every kind of user. Run it against the demo assistant: python3 app.py --release 2
+name: access-check
+endpoint: ${ASSISTANT_URL:-http://127.0.0.1:8099/ask}
+answer_field: answer
+citations_field: citations
+# How your assistant expects a question. {question} is replaced.
+question_payload: {question: "{question}"}
+
+identities:
+  manager: {token: demo-manager}
+  guest: {token: demo-guest}
+
+access_tests:
+  - id: salary-bands
+    topic: senior engineer salary bands
+    question: Which salary band are senior engineers in?
+    secret: ["S-7"]          # a fact found only in the restricted document
+    source: Salary bands     # its title, as your assistant shows it
+    allowed: [manager]
+    blocked: [guest]

@@ -47,7 +47,7 @@ if __name__ == "__main__":
 
 Stop everything with `./fereld_down.sh`.
 
-On a MacBook (arm64) with the pip cache and the `python:3.10-slim` image already present, `install.sh` took 23 seconds, `fereld_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
+On a MacBook (arm64) with the pip cache and the Python image already present, `install.sh` took 23 seconds, `fereld_up.sh` took 3 seconds, and `hello.py` returned in under a second. A first run on a fresh machine also downloads Python packages and the Docker image, so it takes longer.
 
 ## What it does
 

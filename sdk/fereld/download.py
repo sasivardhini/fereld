@@ -4,8 +4,6 @@ import os
 import stat
 from pathlib import Path
 
-import requests
-
 from .config import config
 
 CHUNK_BYTES = 1024 * 1024
@@ -46,6 +44,8 @@ def download_file(url: str, destination: Path, *, expected_sha: str | None = Non
             offset = previous.st_size
             if offset:
                 headers.update({"Range": f"bytes={offset}-", "If-Range": f'"{saved[0].name}"'})
+
+        import requests  # Not installed in task containers, which import this module but do not download.
 
         with requests.get(url, headers=headers, stream=True, timeout=120, allow_redirects=False) as response:
             status = response.status_code

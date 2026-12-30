@@ -45,6 +45,15 @@ class Config:
                         self.api_key = disk_key
             except (OSError, ValueError, AttributeError) as exc:
                 log.warning("Ignoring unreadable %s: %s", config_file, exc)
+        if self.control_plane_url == DEFAULT_CONTROL_PLANE_URL and not os.getenv("FERELD_CONTROL_PLANE_URL"):
+            # `fereld setup` records its address here, so a custom FERELD_PORT works in every later command.
+            home = Path(os.getenv("FERELD_HOME", Path.home() / ".fereld" / "local")).expanduser()
+            try:
+                url = (home / "url").read_text().strip()
+            except OSError:
+                return
+            if _is_loopback_url(url):
+                self.control_plane_url = url
 
     def _load_local_dev_secret(self):
         dev_file = Path.home() / ".fereld" / "dev-secrets.json"

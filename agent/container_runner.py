@@ -213,7 +213,14 @@ async def run_asgi_websocket(asgi_app, ws_scope):
 def main():
     try:
         with open("/workspace/payload.pkl", "rb") as f:
-            data = cloudpickle.load(f)
+            try:
+                data = cloudpickle.load(f)
+            except (TypeError, ValueError, AttributeError, SystemError) as exc:
+                raise RuntimeError(
+                    f"This container (Python {sys.version_info.major}.{sys.version_info.minor}) could not read the function. "
+                    "Its Python version must match the one that sent it. Leave out image= to match automatically. "
+                    f"Original error: {type(exc).__name__}: {exc}"
+                ) from exc
 
         func = data["func"]
         args = data.get("args", ())

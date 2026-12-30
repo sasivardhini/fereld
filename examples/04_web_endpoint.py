@@ -23,7 +23,7 @@ def predict(prompt: str = "default prompt", temperature: float = 0.7):
 if __name__ == "__main__":
     print("\nWeb endpoint is registered with the control plane!")
     print("You can test it via curl:")
-    print("curl -X POST http://localhost:8080/web/inference-api/predict \\")
+    print(f"curl -X POST {fereld.config.control_plane_url}/web/inference-api/predict \\")
     print("     -H 'Content-Type: application/json' \\")
     print("     -d '{\"prompt\": \"Hello Fereld AI!\", \"temperature\": 0.9}'")
 

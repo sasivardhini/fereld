@@ -3,7 +3,7 @@ import time
 
 app = fereld.App("math-pipeline")
 
-@app.function(image="python:3.10-slim")
+@app.function()
 def calculate_primes(limit: int):
     import platform
     import os

@@ -211,7 +211,7 @@ class CoreComputeEngineTests(unittest.TestCase):
 
         # JSON dict export sanity
         payload = json.dumps(fereld.Image.debian_slim().to_dict())
-        self.assertIn("python:3.10-slim", payload)
+        self.assertIn(f"python:{sys.version_info.major}.{sys.version_info.minor}-slim", payload)
 
 
 if __name__ == "__main__":

@@ -48,12 +48,12 @@ def fastapi_app():
 if __name__ == "__main__":
     print("Deploying and testing ASGI FastAPI app on Fereld...")
 
-    base_url = "http://localhost:8080/web/example-asgi-fastapi/fastapi_app"
+    base_url = f"{fereld.config.control_plane_url}/web/example-asgi-fastapi/fastapi_app"
 
     # 1. Test Root GET /
     print(f"\n[1/3] GET {base_url}/")
     req1 = urllib.request.Request(f"{base_url}/")
-    with urllib.request.urlopen(req1, timeout=30) as res1:
+    with urllib.request.urlopen(req1, timeout=120) as res1:
         assert res1.status == 200, f"Expected 200, got {res1.status}"
         data1 = json.loads(res1.read().decode())
         print("Root Response:", data1)

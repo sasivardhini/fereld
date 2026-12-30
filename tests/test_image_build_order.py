@@ -1,3 +1,4 @@
+import sys
 import unittest
 
 from fereld.image import Image
@@ -42,7 +43,7 @@ class ImageBuildOrderTests(unittest.TestCase):
         base.run_commands("echo x")
         self.assertEqual(base.commands, [])
         self.assertEqual(base.pip_packages, ["six"])
-        self.assertEqual(Image.debian_slim().tag, "python:3.10-slim")
+        self.assertEqual(Image.debian_slim().tag, f"python:{sys.version_info.major}.{sys.version_info.minor}-slim")
 
     def test_constructor_arguments_still_supported(self):
         image = Image(pip_packages=["six"], apt_packages=["git"], commands=["echo x"], env_vars={"A": "1"})

@@ -6,7 +6,7 @@ import urllib.request
 import urllib.error
 from typing import Callable, Optional, Union, Dict, List
 from .function import RemoteFunction
-from .image import Image
+from .image import DEFAULT_IMAGE, Image
 from .volume import Volume
 from .secret import Secret
 from .mount import Mount
@@ -44,7 +44,7 @@ class App:
 
     def function(
         self,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,
@@ -128,7 +128,7 @@ class App:
 
     def cls(
         self,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,
@@ -167,7 +167,7 @@ class App:
     def web_endpoint(
         self,
         method: str = "POST",
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,
@@ -215,7 +215,7 @@ class App:
 
     def asgi_app(
         self,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,
@@ -279,7 +279,7 @@ class App:
         context_length: int = 8192,
         max_tokens: int = 512,
         temperature: float = 0.7,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         name: Optional[str] = None
     ) -> Callable[[Callable], RemoteFunction]:
         """

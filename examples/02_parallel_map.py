@@ -3,7 +3,7 @@ import time
 
 app = fereld.App("batch-pipeline")
 
-@app.function(image="python:3.10-slim")
+@app.function()
 def process_number(n: int):
     import time
     print(f"Worker processing item {n}...")

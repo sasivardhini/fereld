@@ -1,9 +1,15 @@
 import hashlib
 import json
 import base64
+import re
 import shlex
+import sys
 import cloudpickle
-from typing import List, Dict, Optional, Callable, Any, Tuple
+from typing import List, Dict, Optional, Callable, Any, Tuple, Union
+
+LOCAL_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
+# Functions travel as pickled bytecode, which only the same Python minor version can read.
+DEFAULT_IMAGE = f"python:{LOCAL_PYTHON}-slim"
 
 # A build step is (kind, payload). Steps are rendered into the Dockerfile in the
 # order they were added, so `.pip_install("x").run_commands("python -c 'import x'")`
@@ -14,7 +20,7 @@ Step = Tuple[str, Any]
 class Image:
     def __init__(
         self,
-        base_image: str = "python:3.10-slim",
+        base_image: str = DEFAULT_IMAGE,
         pip_packages: Optional[List[str]] = None,
         apt_packages: Optional[List[str]] = None,
         commands: Optional[List[str]] = None,
@@ -67,7 +73,7 @@ class Image:
         )
 
     @classmethod
-    def debian_slim(cls, python_version: str = "3.10") -> "Image":
+    def debian_slim(cls, python_version: str = LOCAL_PYTHON) -> "Image":
         return cls(base_image=f"python:{python_version}-slim")
 
     @classmethod
@@ -167,3 +173,15 @@ class Image:
             "dockerfile": self.to_dockerfile(),
             "build_functions": self.build_functions
         }
+
+
+def python_mismatch(image: Union[str, Image]) -> Optional[str]:
+    """Explain why an official Python image cannot read functions sent from this interpreter, or return None."""
+    base = image.base_image if isinstance(image, Image) else str(image)
+    if isinstance(image, Image) and getattr(image, "_custom_dockerfile", None):
+        return None
+    found = re.match(r"(?:docker\.io/)?(?:library/)?python:(\d+\.\d+)", base)
+    if not found or found[1] == LOCAL_PYTHON:
+        return None
+    return (f"The image {base} has Python {found[1]}, but this function is sent from Python {LOCAL_PYTHON}, so it will probably "
+            f"fail. Leave out image= to match automatically, or use python:{LOCAL_PYTHON}-slim.")

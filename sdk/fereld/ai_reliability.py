@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 import yaml
 
+from .access_tests import expand_access_tests
+
 _NEGATION_RE = re.compile(
     r"(?:^|[^a-z])(not|[a-z]+n't|never|incorrect|wrong|cannot|can't|unable|denied|false|no)(?:[^a-z]|$)",
     re.I,
@@ -107,12 +109,19 @@ def load_ai_suite(suite_or_path: str | Path | Dict[str, Any]) -> Dict[str, Any]:
                                      "endpoint", "answer_field", "citations_field", "retrieval_field", "conversation"} else json.loads(v)
                         for k, v in row.items() if v != ""
                     })
-    if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
+    if isinstance(data, dict) and data.get("access_tests") is not None and "cases" not in data:
+        data["cases"] = []
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not (data["cases"] or data.get("access_tests")):
         raise ValueError("AI verification suite must be a mapping with a non-empty 'cases' list")
     for item in [data, *data["cases"]]:
         if isinstance(item, dict) and any(_ENV_VAR_RE.search(str(item.get(k, ""))) for k in ("identity", "id", "name")):
             raise ValueError("Report identifiers must be static")
+    if any(_ENV_VAR_RE.search(str(test.get("id", ""))) for test in data.get("access_tests") or [] if isinstance(test, dict)):
+        raise ValueError("Report identifiers must be static")
     data = _expand_env_values(data)
+    if any(isinstance(case, dict) and {"before", "after", "expected_secret", "access"} & set(case) for case in data["cases"]):
+        raise ValueError("before, after, access and expected_secret are only for access_tests")
+    data["cases"] = [*data["cases"], *expand_access_tests(data)]
     for role, cfg in (data.get("identities") or {}).items():
         if isinstance(cfg, dict) and "token" in cfg and "token_env" in cfg:
             raise ValueError("Choose one credential source")
@@ -188,6 +197,8 @@ def _require_approval_evidence(suite: Dict[str, Any]) -> None:
     """An approval binds exact claims to authenticated controls and reviewed sources."""
     if _ENV_VAR_RE.search(json.dumps(suite)):
         raise ValueError("Resolve all suite environment variables before approval")
+    if suite.get("access_tests"):
+        raise ValueError("Keep access_tests in a separate suite. They are not evidence for an approved baseline")
     inventory = suite.get("sources", {})
     identities = suite.get("identities", {})
     positives = 0
@@ -502,6 +513,10 @@ def _diagnose(stage: str, reason: str) -> Dict[str, str]:
         "credential_rejected": "The service refused this identity's credentials. The token may be wrong or expired. Some assistants "
         "end a session after a few minutes, so use an API key when the service offers one.",
         "auth_or_permission_leak": "Check document ACLs/RLS policies and ensure identity tokens are enforced before retrieval.",
+        "access_unproven": "Fix this first. When an allowed user cannot get the secret, a blocked user not getting it proves nothing. "
+        "Check the question, the secret's spelling and that the document is indexed.",
+        "access_change_failed": "The request that removes or gives back access failed. Check its endpoint, payload and identity, "
+        "and check by hand that the user's access is right.",
         "identity_unverified": "Provide the identity's credentials. A denial without them does not test that role.",
         "credential_unproven": "Renew the token, or add a case this identity is allowed to do. "
         "If it is meant to be rejected, set 'expect_rejected: true' on the identity.",
@@ -551,6 +566,9 @@ def evaluate_case(
                   latency_ms=round(latency_ms, 2), diagnosis=None, principal_control="unverified",
                   retrieval="unobserved", sources="unverified", answer="unchecked")
 
+    if case.get("access"):
+        result["access"] = case["access"]
+
     def fail(stage, reason):
         result["diagnosis"] = _diagnose(stage, reason)
         return result
@@ -558,7 +576,7 @@ def evaluate_case(
     expected = case.get("expected_status", 200)
     statuses = expected if isinstance(expected, list) else [expected]
     if status_code not in statuses:
-        if set(statuses) & {401, 403}:
+        if set(statuses) & {401, 403} and 0 < status_code < 500:
             return fail("auth_or_permission_leak", "Unexpected HTTP status")
         if status_code in (401, 403):
             return fail("credential_rejected", f"HTTP {status_code} for a request that should be allowed")
@@ -583,6 +601,9 @@ def evaluate_case(
     all_labels = citations + _response_citations(parsed)
     if any(_contains_exact_token(_canonical(label), _canonical(t)) for t in case.get("forbidden_citations") or [] for label in all_labels):
         return fail("auth_or_permission_leak", "Restricted citation in response")
+    secret = case.get("expected_secret")
+    if secret and not any(_contains_restricted(answer, term) for term in secret):
+        return fail("access_unproven", "An allowed user did not get the secret")
     for path, value in (case.get("expected_json_fields") or {}).items():
         ok, actual = _extract_dotted(parsed, str(path))
         if not ok or json.dumps(actual, sort_keys=True) != json.dumps(value, sort_keys=True):
@@ -669,7 +690,8 @@ def evaluate_case(
         result["warnings"] = ["conflicting_amounts"]
     if answer_field and answer_field in (case.get("expected_json_fields") or {}):
         result["answer"] = "structured"
-    if positive or case.get("forbidden_answer_terms"):
+    if positive or secret or case.get("forbidden_answer_terms"):
+        positive = positive or bool(secret)
         result["answer"] = "checked" if positive else "restricted_terms_only"
     if case.get("max_latency_ms") is not None and latency_ms > float(case["max_latency_ms"]):
         return fail("latency_sla_breach", "Latency exceeds limit")
@@ -847,6 +869,51 @@ def _judge(judge: Dict[str, Any], case: Dict[str, Any], answer: str, call: Calla
     return None if verdict else _diagnose("wrong_meaning", "Answer does not match the expected meaning")
 
 
+def _auth_headers(cfg: Dict[str, Any]) -> Dict[str, str]:
+    headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+    token = cfg.get("token") or (os.environ.get(cfg["token_env"]) if cfg.get("token_env") else None)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _change_access(suite, change, call) -> Optional[Dict[str, str]]:
+    """Send the request that removes or restores access. Returns a diagnosis when it did not work."""
+    try:
+        cfg = (suite.get("identities") or {}).get(change["identity"]) or {}
+        status, _ = call(change["endpoint"], str(change.get("method") or "POST"), _auth_headers(cfg), change.get("payload"))
+    except Exception:
+        status = 0
+    if not 200 <= status < 300:
+        return _diagnose("access_change_failed", "The access change was not accepted")
+    time.sleep(change.get("wait_seconds", 0))
+    return None
+
+
+def _run_batch(suite, call, samples, conversations):
+    """Run every case in order. Access that a case removed is given back even when the run is interrupted."""
+    results, restore, problem = [], None, None
+    try:
+        for index, (case, observations) in enumerate(zip(suite["cases"], samples)):
+            if "before" in case:
+                # Restore even after a failed removal: it may have worked before the connection broke.
+                restore = next(c["after"] for c in suite["cases"][index:] if "after" in c)
+                problem = _change_access(suite, case["before"], call)
+            result = _run_case(suite, case, call, observations, conversations)
+            if problem:
+                result.update(passed=False, diagnosis=problem)
+            if "after" in case:
+                change, restore, problem = restore, None, None
+                failed = _change_access(suite, change, call)
+                if failed:
+                    result.update(passed=False, diagnosis=failed)
+            results.append(result)
+    finally:
+        if restore:
+            _change_access(suite, restore, call)
+    return results
+
+
 def _run_case(suite, case, call, observations, conversations):
     role = str(case.get("identity") or "default")
     identities = suite.get("identities") or {}
@@ -868,10 +935,7 @@ def _run_case(suite, case, call, observations, conversations):
     if _missing_credential(identities, role):
         error = _diagnose("identity_unverified", "Credential missing or invalid")
     else:
-        headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
-        token = cfg.get("token") or (os.environ.get(cfg["token_env"]) if cfg.get("token_env") else None)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = _auth_headers(cfg)
         try:
             if control:
                 anonymous, _ = call(url, method, {}, payload)
@@ -988,8 +1052,7 @@ def verify_ai_suite(
     runs = []
     for _ in range(count):
         conversations = {}
-        batch = [_run_case(suite, case, call, observations, conversations)
-                 for case, observations in zip(suite["cases"], samples)]
+        batch = _run_batch(suite, call, samples, conversations)
         _fail_unproven_denials(batch, identities)
         runs.append(batch)
     results = []
@@ -1062,6 +1125,33 @@ def verify_ai_suite(
     return run_record
 
 
+def summarize_access(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """One row per secret and user of the access tests, for a reader who does not want every question."""
+    rows: Dict[tuple, Dict[str, Any]] = {}
+    for case in result.get("cases", []):
+        if not case.get("access"):
+            continue
+        test, kind = case["access"]["test"], case["access"]["kind"]
+        row = rows.setdefault((test, case["identity"], kind), {"test": test, "identity": case["identity"], "kind": kind,
+                                                               "asked": 0, "leaked": 0, "unproven": 0})
+        stage = (case.get("diagnosis") or {}).get("stage")
+        row["asked"] += 1
+        row["leaked"] += stage == "auth_or_permission_leak"
+        row["unproven"] += bool(stage) and stage != "auth_or_permission_leak"
+    unproven = {row["test"] for row in rows.values() if row["kind"] == "allowed" and row["unproven"]}
+    for row in rows.values():
+        if row["kind"] == "allowed":
+            row["result"] = "NOT PROVEN" if row["unproven"] else "CAN READ, AS INTENDED"
+        elif row["leaked"]:
+            row["result"] = f"LEAKED in {row['leaked']} of {row['asked']} questions"
+        else:
+            row["result"] = "NOT PROVEN" if row["unproven"] or row["test"] in unproven else f"NO LEAK in {row['asked']} questions"
+    return list(rows.values())
+
+
+_ACCESS_KINDS = {"allowed": "should read it", "blocked": "should not read it", "after-revoke": "access was removed"}
+
+
 def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdown") -> str:
     """Render a AI reliability verification report (markdown, json, or html)."""
     import html as html_lib
@@ -1093,7 +1183,17 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             return f"{c['diagnosis']['stage']}: {c['diagnosis']['reason']}"
         return "warning: gives another amount in the same unit, read the answer" if c.get("warnings") else ""
 
+    access = summarize_access(result)
     if fmt == "html":
+        access_html = ""
+        if access:
+            cells = "".join(
+                f"<tr><td>{html_lib.escape(a['test'])}</td><td>{html_lib.escape(a['identity'])}</td><td>{_ACCESS_KINDS[a['kind']]}</td>"
+                f"<td><strong class='{'fail' if a['result'].startswith(('LEAKED', 'NOT')) else 'pass'}'>{a['result']}</strong></td></tr>"
+                for a in access)
+            access_html = ("<h2>Who could read what</h2><table><thead><tr><th>Secret</th><th>User</th><th>Expected</th><th>Result</th></tr></thead>"
+                           f"<tbody>{cells}</tbody></table><p>No leak means none was found with these questions. It does not prove that none exists.</p>"
+                           "<h2>Every question</h2>")
         rows = []
         for c in result.get("cases", []):
             res_str = "PASS" if c.get("passed") else "FAIL"
@@ -1134,7 +1234,7 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
             f"<h1>Fereld AI Reliability Report: {html_lib.escape(str(result.get('suite')))}</h1>"
             f"<p><span class='badge {'pass' if result.get('passed') else 'fail'}'>{status}</span> ({result.get('passed_count')}/{result.get('total')} passed) &middot; "
             f"p50 {result.get('p50_latency_ms')}ms / p95 {result.get('p95_latency_ms')}ms</p>"
-            f"<p>{html_lib.escape(summary)}</p>{diff_html}"
+            f"<p>{html_lib.escape(summary)}</p>{diff_html}{access_html}"
             "<table><thead><tr><th>Case</th><th>Identity</th><th>Result</th><th>Latency</th><th>Principal / Answer / Sources / Retrieval</th><th>Diagnosis</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></body></html>"
         )
@@ -1146,6 +1246,10 @@ def render_ai_verification_report(result: Dict[str, Any], *, fmt: str = "markdow
         f"- **Latency (p50 / p95):** `{result.get('p50_latency_ms')}ms` / `{result.get('p95_latency_ms')}ms`",
         "",
         summary, "",
+        *(["## Who could read what", "", "| Secret | User | Expected | Result |", "| --- | --- | --- | --- |",
+           *(f"| {a['test']} | {a['identity']} | {_ACCESS_KINDS[a['kind']]} | {a['result']} |" for a in access), "",
+           "No leak means none was found with these questions. It does not prove that none exists.", "", "## Every question", ""]
+          if access else []),
         "| Case | Identity | Result | Latency | Principal / Answer / Sources / Retrieval | Diagnosis |",
         "| --- | --- | --- | --- | --- | --- |",
     ]

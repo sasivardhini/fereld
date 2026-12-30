@@ -1,6 +1,6 @@
 from typing import Callable, Any, Optional, Union, Dict, List, TYPE_CHECKING
 from .function import RemoteFunction
-from .image import Image
+from .image import DEFAULT_IMAGE, Image
 from .volume import Volume
 from .mount import Mount
 from .retries import Retries
@@ -34,7 +34,7 @@ class RemoteClassWrapper:
         self,
         app: "App",
         user_cls: type,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,

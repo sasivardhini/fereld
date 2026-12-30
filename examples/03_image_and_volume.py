@@ -4,7 +4,7 @@ app = fereld.App("volume-pipeline")
 
 # 1. Custom Image defined purely in Python (installs pip package on demand)
 custom_image = (
-    fereld.Image.debian_slim(python_version="3.10")
+    fereld.Image.debian_slim()
     .pip_install("cowsay")
 )
 

@@ -98,7 +98,7 @@ Verify credentials, queue state, artifacts and application endpoints in an isola
 
 ### Python serialization compatibility
 
-Serialized Python functions require a compatible Python interpreter in the client and task container. In particular, Python 3.11 function code cannot generally be deserialized by Python 3.10. Select an image with the same Python minor version as the submitting SDK, such as python:3.11-slim for a Python 3.11 client. This limitation does not apply to ordinary shell commands executed in a sandbox. The runtime smoke test selects its Python image to match the client and is not a claim of cross-version serialization compatibility.
+Serialized Python functions require a compatible Python interpreter in the client and task container. In particular, Python 3.11 function code cannot generally be deserialized by Python 3.10. Without `image=`, Fereld uses the image that matches your Python, and it warns when an official Python image does not match. If you build your own image, give it the same Python minor version, such as 3.11 for a Python 3.11 client. This limitation does not apply to ordinary shell commands executed in a sandbox. The runtime smoke test selects its Python image to match the client and is not a claim of cross-version serialization compatibility.
 
 ## Join and revoke a trusted worker
 

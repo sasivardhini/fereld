@@ -12,7 +12,7 @@ import urllib.request
 import urllib.error
 from typing import Any, Callable, Iterable, List, Optional, Union, Dict, Generator, TYPE_CHECKING
 from .config import config
-from .image import Image
+from .image import DEFAULT_IMAGE, Image, python_mismatch
 from ._ws import connect_authenticated
 from .volume import Volume
 
@@ -281,7 +281,7 @@ class RemoteFunction:
         self,
         app: "App",
         fn: Callable,
-        image: Union[str, Image] = "python:3.10-slim",
+        image: Union[str, Image] = DEFAULT_IMAGE,
         gpu: Union[bool, str] = False,
         cpu: Optional[float] = None,
         memory: Optional[Union[int, str]] = None,
@@ -338,6 +338,9 @@ class RemoteFunction:
         self.sandbox = sandbox
         self.snapshot = snapshot
         self.name = name or fn.__name__
+        problem = python_mismatch(image)
+        if problem:
+            print(f"[Fereld] Warning: {self.name}: {problem}", file=sys.stderr)
 
         if self.batched:
             self._batcher = _BatchQueue(self, max_batch_size=self.max_batch_size, wait_ms=self.wait_ms)
