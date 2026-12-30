@@ -8,6 +8,8 @@ uvx fereld@latest setup
 
 Open [the dashboard](http://127.0.0.1:8080/dashboard). Run `uvx fereld@latest worker verify` to check Docker execution. Stop with `uvx fereld@latest stop`.
 
+On Linux with rootless Docker, CPU and memory limits need cgroup v2 with those controllers delegated to your user. Without that, a task or sandbox that asks for a limit fails with an error instead of running without it. See [sandbox runtimes](sandbox-runtimes.md).
+
 ## Add a second machine
 
 1. On the first machine, run `uvx fereld@latest worker invite`.
