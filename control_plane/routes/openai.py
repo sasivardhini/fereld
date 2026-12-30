@@ -2,6 +2,7 @@ import time
 import json
 import uuid
 import asyncio
+import logging
 from fastapi import APIRouter, HTTPException, Request, Depends
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
@@ -11,6 +12,7 @@ from ..gpu_manager import GPUInventoryManager
 from ..state import state, TaskRecord
 from ..auth import verify_api_key, require_role, enforce_org_ownership
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["openai-gateway"])
 
 class ChatMessage(BaseModel):
@@ -379,8 +381,9 @@ async def chat_completions(req: ChatCompletionRequest, request: Request, auth: d
                 }
                 yield f"data: {json.dumps(stop_chunk)}\n\n"
                 yield "data: [DONE]\n\n"
-            except Exception as e:
-                yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            except Exception:
+                logger.exception("Worker stream for task %s stopped", task_id)
+                yield f"data: {json.dumps({'error': 'The stream stopped because of a server error'})}\n\n"
             finally:
                 state.task_yield_queues.pop(task_id, None)
                 state.task_wait_events.pop(task_id, None)

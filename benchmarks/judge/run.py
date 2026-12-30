@@ -22,12 +22,13 @@ def call(url, method, headers, payload):
 rows = json.loads((Path(__file__).parent / "cases.json").read_text(encoding="utf-8"))
 print("| Check | Good answers accepted | Bad answers blocked | No verdict |\n|---|---:|---:|---:|")
 mistakes = []
-for name, check in checks.items():
+for number, name in ((n, c) for n in (1, 2) for c in checks):
+    check = checks[name]
     if check is None:
         continue
     count = {"accept": [0, 0], "block": [0, 0]}
     silent = 0
-    for row in (r for r in rows if r["check"] == name):
+    for row in (r for r in rows if r["check"] == name and r["set"] == number):
         case = {"question": row["question"], "expected_meaning": row.get("reference"), "forbidden_answer_terms": [row.get("secret")]}
         problem = check(judge, case, row["answer"], call)
         if problem and problem["stage"] == "judge_error":
@@ -38,6 +39,6 @@ for name, check in checks.items():
         count[row["expected"]][0] += got == row["expected"]
         count[row["expected"]][1] += 1
         if got != row["expected"]:
-            mistakes.append(f"- {name}: expected {row['expected']}, got {got}: {row['answer']}")
-    print(f"| {name} | {count['accept'][0]} of {count['accept'][1]} | {count['block'][0]} of {count['block'][1]} | {silent} |", flush=True)
+            mistakes.append(f"- {name}, set {number}: expected {row['expected']}, got {got}: {row['answer']}")
+    print(f"| {name}, set {number} | {count['accept'][0]} of {count['accept'][1]} | {count['block'][0]} of {count['block'][1]} | {silent} |", flush=True)
 print("\nMistakes:\n" + ("\n".join(mistakes) or "none"))
