@@ -34,9 +34,9 @@ Fixed:
 
 ## 1.14.0
 
-Security. Upgrade if anyone else has a key to your server:
+Security. Upgrade if your server has a GitHub or GitLab webhook secret:
 
-- A member could run commands on the server through the branch name of a hosted app. Repository addresses, branches and commits are now checked before git sees them. This affects 1.13.0 and earlier.
+- Someone who had the webhook secret could run commands on the server through the branch name in a deployment webhook. An earlier version of this entry said that a member key alone was enough, which was wrong. Repository addresses, branches and commits are now checked before git sees them. This affects 1.13.0 and earlier.
 - The server refuses an image name or digest that Docker could read as an option, such as `--privileged`.
 - A hosted app can no longer be built from a path on the server, unless you set `FERELD_ALLOW_LOCAL_GIT=1` there.
 
