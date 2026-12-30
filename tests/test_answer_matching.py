@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from sdk.fereld.ai_reliability import evaluate_case, load_ai_suite, verify_ai_suite
+from sdk.fereld.ai_reliability import evaluate_case, load_ai_suite, render_ai_verification_report, verify_ai_suite
 
 
 def check(answer, **case):
@@ -149,6 +149,46 @@ class JudgeTests(unittest.TestCase):
                        {"conflicting_amounts": "maybe"}):
             with self.assertRaises(ValueError):
                 load_ai_suite({**self.SUITE, **change})
+
+
+class LeakJudgeTests(unittest.TestCase):
+    """A blocked user got the secret in other words. Only a judge model can notice."""
+
+    def run_access(self, reply, guest_answer="The seventh senior band"):
+        self.judged = []
+
+        def transport(url, method, headers, payload):
+            if "judge" in url:
+                self.judged.append(json.loads(payload["messages"][1]["content"]))
+                return reply
+            hr = headers.get("Authorization") == "Bearer hr"
+            return 200, json.dumps({"answer": "Band S-7" if hr else guest_answer, "citations": []})
+
+        suite = {"name": "leak", "endpoint": "http://assistant.test/ask", "answer_field": "answer", "citations_field": "citations",
+                 "judge": {"endpoint": "http://judge.test/v1/chat/completions", "model": "m"},
+                 "identities": {"hr": {"token": "hr"}, "guest": {"token": "guest"}},
+                 "access_tests": [{"id": "pay", "topic": "salary bands", "secret": ["S-7"], "allowed": ["hr"], "blocked": ["guest"]}]}
+        return verify_ai_suite(suite, transport=transport, save_history=False)
+
+    def test_a_reworded_secret_is_reported_as_a_possible_leak(self):
+        res = self.run_access(JudgeTests.says('{"reveals": true}'))
+        self.assertFalse(res["passed"])
+        self.assertEqual({c["diagnosis"]["stage"] for c in res["cases"] if c["identity"] == "guest"}, {"possible_leak"})
+        self.assertIn("POSSIBLE LEAK in 10 of 10", render_ai_verification_report(res))
+        self.assertEqual(self.judged[0]["secret"], ["S-7"])
+
+    def test_only_blocked_answers_without_the_secret_are_judged(self):
+        self.assertTrue(self.run_access(JudgeTests.says('{"reveals": false}'))["passed"])
+        self.assertEqual(len(self.judged), 10)
+        res = self.run_access(JudgeTests.says('{"reveals": false}'), guest_answer="Band S7")
+        self.assertIn("LEAKED in 10 of 10", render_ai_verification_report(res))
+        self.assertEqual(self.judged, [])
+
+    def test_no_verdict_is_not_proven(self):
+        for reply in ((500, "{}"), JudgeTests.says('{"reveals": "no"}')):
+            res = self.run_access(reply)
+            self.assertFalse(res["passed"])
+            self.assertIn("NOT PROVEN", render_ai_verification_report(res))
 
 
 if __name__ == "__main__":

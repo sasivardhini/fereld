@@ -1,0 +1,43 @@
+# Measures how often the judge model of `verify-ai` is right, on labelled answers and a real local model.
+name: Judge accuracy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["benchmarks/judge/**", ".github/workflows/judge-accuracy.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.model }}, ${{ matrix.code }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ["qwen2.5:7b", "qwen2.5:3b"]
+        code: [released, main]
+    services:
+      ollama:
+        image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+        ports: ["11434:11434"]
+    env:
+      MODEL: ${{ matrix.model }}
+      CODE: ${{ matrix.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |
+          if [ "$CODE" = released ]; then python -m pip install --quiet fereld; else python -m pip install --quiet .; fi
+          curl -fsS http://127.0.0.1:11434/api/pull -d "{\"model\":\"$MODEL\",\"stream\":false}"
+      - run: |
+          set -o pipefail
+          echo "## $MODEL, $CODE code" >> "$GITHUB_STEP_SUMMARY"
+          python benchmarks/judge/run.py "$MODEL" | tee -a "$GITHUB_STEP_SUMMARY"

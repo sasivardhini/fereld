@@ -29,6 +29,7 @@ It works with any assistant that answers JSON requests over HTTP. The demo needs
 - [Test whether one user can see another's documents](https://sasivardhini.github.io/fereld/test-rag-permissions.html), in ten ways per secret.
 - Run it in GitHub Actions, or install the check on its own, with [fereld-verify](https://github.com/sasivardhini/fereld-verify).
 - [Require a reviewed baseline](docs/AI_RELEASE_APPROVAL.md) before a release.
+- Want it done for you? [Request a check](https://github.com/sasivardhini/fereld-verify/issues/new?template=request-check.yml). It is paid work with a fixed price agreed first.
 
 ## Run apps and Python jobs
 
