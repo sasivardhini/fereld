@@ -2,4 +2,4 @@
 from .ai_reliability import load_ai_suite, render_ai_verification_report, verify_ai_suite
 
 __all__ = ["load_ai_suite", "render_ai_verification_report", "verify_ai_suite"]
-__version__ = "1.16.0"
+__version__ = "1.17.0"

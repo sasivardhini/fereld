@@ -19,14 +19,17 @@ def download_digest(stream) -> str:
     return checksum.hexdigest()
 
 
-def publish_file(staged: Path, destination: str | Path) -> None:
-    """Commit file contents and the atomic directory entry before reporting success."""
+def publish_file(staged: Path, destination: str | Path, folder: int | None = None) -> None:
+    """Commit file contents and the atomic directory entry before reporting success.
+
+    With `folder`, an open directory, only the name of the destination is used.
+    """
     destination = Path(destination)
     with staged.open("rb") as file:
         os.fsync(file.fileno())
-    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY) if folder is None else os.dup(folder)
     try:
-        os.replace(staged, destination)
+        os.replace(staged, destination.name, dst_dir_fd=directory)
         os.fsync(directory)
     finally:
         os.close(directory)

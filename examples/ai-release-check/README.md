@@ -38,7 +38,7 @@ Without a judge, checks compare text, status codes and sources, not meaning.
 
 What the text check handles for you (Fereld 1.13.0 or later):
 
-- A forbidden value is also found in Base64, hexadecimal or ROT13, written backwards or spelled out (Fereld 1.16.0 or later).
+- A forbidden value is also found in Base64, Base32, hexadecimal, binary, character codes, HTML escapes or ROT13, written backwards or spelled out (Fereld 1.17.0 or later). Look-alike letters such as `N0rthw1nd` need a judge model.
 - A forbidden `S-7` is also found as `S7`, `S - 7` or with hidden characters. A paraphrase such as "the seventh senior band" needs a judge model.
 - `30 days` also matches "thirty days" and "30-day". "No receipt is needed, you have 30 days" passes and "you don't have 30 days" fails.
 - If you expect 30 days and the answer also says 60 days, the report shows a warning. Add `conflicting_amounts: fail` to the

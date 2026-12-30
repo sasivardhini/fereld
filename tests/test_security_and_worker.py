@@ -222,7 +222,7 @@ class TestControlPlaneSecurityAndConfig(unittest.TestCase):
 
         # Normal valid volume and subpath
         path = _get_vol_path("myvol", "sub/file.txt")
-        self.assertTrue(path.endswith("myvol/sub/file.txt"))
+        self.assertTrue(str(path).endswith("myvol/sub/file.txt"))
 
         # Traversal in volume name
         with self.assertRaises(HTTPException) as ctx:

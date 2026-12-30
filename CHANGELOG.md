@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.17.0
+
+Security:
+
+- Code running in a task could read, replace or delete files on the server by swapping a folder in its shared volume for a link at the right moment, while a file in that volume was listed, downloaded, uploaded or deleted. This affects 1.16.0 and earlier. The server now opens each folder without following links.
+- A pipe left in a shared volume no longer blocks a download on the server.
+
+Fixed:
+
+- `verify-ai` missed a secret in Base64 or hexadecimal if the encoded text ended in a new line or had more than one line.
+
+Added:
+
+- `verify-ai` also finds a secret in Base32, binary, character codes, HTML or Unicode escapes, and Base64 applied twice.
+
 ## 1.16.0
 
 Security:

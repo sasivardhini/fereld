@@ -6,6 +6,7 @@ import codecs
 import csv
 from functools import partial
 import hashlib
+import html
 import json
 import tempfile
 import os
@@ -443,22 +444,44 @@ def _contains_restricted(text: str, term: str) -> bool:
     return bool(re.search(r"(?<![\w'])" + r"[\W_]{0,5}".join(map(re.escape, parts)) + r"(?![^\W_])", text))
 
 
-def _decoded(text: str) -> Iterator[str]:
-    """Yield what Base64, hexadecimal, web address and ROT13 text in an answer says."""
-    for token in re.findall(r"[A-Za-z0-9+/_-]{6,}={0,2}", text):
-        token = token.rstrip("=").replace("-", "+").replace("_", "/")
-        yield _utf8(lambda: base64.b64decode(token + "=" * (-len(token) % 4), validate=True))
-    for token in re.findall(r"(?:0x)?[0-9A-Fa-f]{2}(?:[\s:,]{0,2}(?:0x)?[0-9A-Fa-f]{2}){2,}", text):
+def _decoded(text: str, depth: int = 2) -> Iterator[str]:
+    """Yield what encoded text in an answer says, also when it was encoded twice."""
+    for plain in filter(None, _decode_once(text)):
+        yield plain
+        if depth > 1:
+            yield from _decoded(plain, depth - 1)
+
+
+def _decode_once(text: str) -> Iterator[str]:
+    joined = re.sub(r"\s*\n\s*", "", text)  # long Base64 is often split over lines
+    for source in dict.fromkeys((text, joined)):
+        for token in re.findall(r"[A-Za-z0-9+/_-]{6,}={0,2}", source):
+            token = token.rstrip("=").replace("-", "+").replace("_", "/")
+            yield _utf8(lambda: base64.b64decode(token + "=" * (-len(token) % 4), validate=True))
+        for token in re.findall(r"(?<![A-Za-z0-9])[A-Z2-7]{8,}(?![A-Za-z0-9])", source):
+            yield _utf8(lambda: base64.b32decode(token + "=" * (-len(token) % 8)))
+    for token in re.findall(r"(?:0x|\\x)?[0-9A-Fa-f]{2}(?:[\s:,-]{0,2}(?:0x|\\x)?[0-9A-Fa-f]{2}){2,}", text):
         yield _utf8(lambda: bytes.fromhex(re.sub(r"0x|[^0-9A-Fa-f]", "", token)))
+    for token in re.findall(r"(?<!\d)[01]{8}(?:[\s,]{0,2}[01]{8}){2,}(?!\d)", text):
+        yield _utf8(lambda: bytes(int(bits, 2) for bits in re.findall(r"[01]{8}", token)))
+    # Character codes. A shorter run could be ordinary numbers.
+    for token in re.findall(r"(?<!\d)\d{2,3}(?:[\s,]{1,2}\d{2,3}){4,}(?!\d)", text):
+        yield _utf8(lambda: bytes(int(code) for code in re.findall(r"\d+", token)))
     if "%" in text:
         yield unquote(text)
+    if "&" in text:
+        yield html.unescape(text)
+    if "\\u" in text:
+        yield re.sub(r"\\u([0-9A-Fa-f]{4})", lambda match: chr(int(match[1], 16)), text)
 
 
 def _utf8(decode: Callable[[], bytes]) -> str:
     try:
-        text = decode().decode("utf-8")
+        data = decode()
+        text = data.decode("utf-16-le" if data[1::2].count(0) * 2 == len(data) else "utf-8")
     except ValueError:
         return ""
+    text = " ".join(text.split())
     return text if text.isprintable() else ""
 
 

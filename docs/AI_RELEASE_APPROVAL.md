@@ -1,6 +1,6 @@
 # Approve a release and verify a restore
 
-Use Fereld 1.16 or later. Earlier versions do not enforce all of the approval requirements below. Start with the [four existing demo cases](../examples/ai-release-check/ai-suite.yaml). Review the actual endpoint, expected answers, denied values and source list with the data owner before approving a release. Use synthetic permission markers.
+Use Fereld 1.17 or later. Earlier versions do not enforce all of the approval requirements below. Start with the [four existing demo cases](../examples/ai-release-check/ai-suite.yaml). Review the actual endpoint, expected answers, denied values and source list with the data owner before approving a release. Use synthetic permission markers.
 
 ## Approval requirements
 
