@@ -47,5 +47,5 @@ in the file. The report is written even when a check fails; add an upload step w
 
 ## Source layout
 
-The two modules here are links to `sdk/fereld/`, so the package and the main CLI always run the same code. On Windows,
+The modules here are links to `sdk/fereld/`, so the package and the main CLI always run the same code. On Windows,
 clone with `git config --global core.symlinks true`.
