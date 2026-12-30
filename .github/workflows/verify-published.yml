@@ -48,6 +48,11 @@ jobs:
           set -euo pipefail
           python -m venv "$RUNNER_TEMP/fereld"
           source "$RUNNER_TEMP/fereld/bin/activate"
+          # PyPI's edge servers can serve the previous index for ten minutes after an upload.
+          for _ in $(seq 45); do
+            if curl -fsS https://pypi.org/simple/fereld/ | grep -q "fereld-$VERSION-py3"; then break; fi
+            sleep 20
+          done
           python -m pip --isolated install --index-url https://pypi.org/simple --no-cache-dir --only-binary fereld --report install.json "fereld==$VERSION"
           python -m pip check
           python - <<'PY'
