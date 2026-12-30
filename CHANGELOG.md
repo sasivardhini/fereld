@@ -16,6 +16,7 @@ Fixed:
 
 - `fereld setup` with `FERELD_PORT` records the address, so later commands find it.
 - `fereld.Queue` and `fereld.Dict` work inside a task on a stock Python image.
+- On Linux, tasks can reach a server started with `fereld setup`. The worker listens on Docker's bridge address and accepts connections only from that network. A host firewall can still block it.
 - `verify-ai` reports a server error during a permission check as an endpoint error, not as a leak.
 
 ## 1.13.0

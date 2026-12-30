@@ -17,6 +17,10 @@ import docker
 import websockets
 
 try:
+    from .bridge_relay import relay_for_containers
+except ImportError:
+    from bridge_relay import relay_for_containers
+try:
     from .worker_files import _discard_container, _parse_cpu_limit, _parse_memory_limit
 except ImportError:
     from worker_files import _discard_container, _parse_cpu_limit, _parse_memory_limit
@@ -266,6 +270,8 @@ class FereldWorker(TaskExecution, InteractiveSessions):
         print(f"Connecting to Control Plane: {self.server_url} ...")
 
         await asyncio.get_running_loop().run_in_executor(None, self.reap_orphaned_containers)
+
+        self._bridge_relay = await relay_for_containers(self.docker_client, self.server_url)
 
         # Start background warm container reaper & image pre-caching
         asyncio.create_task(self._reap_warm_containers())
