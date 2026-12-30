@@ -49,7 +49,18 @@ fereld worker verify --region remote
 worker_id="$(b sh -c 'cat /root/.fereld/workers/*.json' | python -c 'import json,sys; print(json.load(sys.stdin)["worker_id"])')"
 
 echo "== A used invitation is refused"
-if b sh -c 'HOME=/tmp/other /root/env/bin/fereld worker join --ssh nobody@'"$gateway"' --token /root/invitation' 2>/dev/null; then exit 1; fi
+b cat /root/invitation | python -c '
+import json, sys, urllib.error, urllib.request
+body = json.dumps({"worker_id": "node-again", "enrollment_token": sys.stdin.read().strip()}).encode()
+request = urllib.request.Request("http://127.0.0.1:8080/v1/security/workers/enroll", body, {"Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(request, timeout=10)
+except urllib.error.HTTPError as error:
+    assert error.code == 401, error.code
+    print("The server refused it with 401")
+else:
+    raise SystemExit("A used invitation was accepted")
+'
 
 echo "== Run jobs on both, then pull the plug on the second machine"
 IMAGE="$image" timeout 240 python - <<'PY'

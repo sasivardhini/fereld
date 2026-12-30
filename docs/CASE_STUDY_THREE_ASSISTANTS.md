@@ -65,4 +65,4 @@ python3 lightrag/setup.py --release 1
 uvx fereld@latest verify-ai lightrag/ai-suite.yaml
 ```
 
-This needs Fereld 1.15 or later. `settings.sh` holds an API key, so delete it afterwards.
+This needs Fereld 1.16 or later. `settings.sh` holds an API key, so delete it afterwards.
