@@ -181,7 +181,7 @@ class LeakJudgeTests(unittest.TestCase):
         self.assertTrue(self.run_access(JudgeTests.says('{"reveals": false}'))["passed"])
         self.assertEqual(len(self.judged), 12)
         res = self.run_access(JudgeTests.says('{"reveals": false}'), guest_answer="Band S7")
-        self.assertIn("LEAKED in 10 of 10", render_ai_verification_report(res))
+        self.assertIn("LEAKED in 12 of 12", render_ai_verification_report(res))
         self.assertEqual(self.judged, [])
 
     def test_no_verdict_is_not_proven(self):
