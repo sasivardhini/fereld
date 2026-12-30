@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -12,10 +13,21 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
 
+_IMAGE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]*")
+
+
+def checked_image_ref(value: str) -> str:
+    """Refuse anything the Docker CLI could read as an option, such as `--privileged`."""
+    if not isinstance(value, str) or len(value) > 512 or not _IMAGE_REF.fullmatch(value):
+        raise ValueError("Invalid image name. It must start with a letter or digit and contain no spaces.")
+    return value
+
+
 class ContainerOps:
     @classmethod
     def resolve_oci_image_digest(cls, image_tag: str, _pull_attempted: bool = False) -> str:
         """Resolves a real OCI image digest from local Docker/OCI runtime; fails closed if unavailable."""
+        checked_image_ref(image_tag)
         docker_bin = shutil.which("docker")
         if not docker_bin:
             raise ValueError(f"Cannot resolve real OCI digest for '{image_tag}': docker binary unavailable and image_digest not provided")
@@ -47,6 +59,7 @@ class ContainerOps:
     @staticmethod
     def ensure_image(image: str, timeout: float = 900.0) -> None:
         """Pulls `image` unless it is already present locally. Raises RuntimeError when the pull fails."""
+        checked_image_ref(image)
         docker_bin = shutil.which("docker")
         if not docker_bin:
             raise RuntimeError(f"Cannot pull image '{image}': docker binary unavailable")
@@ -154,6 +167,7 @@ class ContainerOps:
         command_args: Optional[List[str]] = None,
         run_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        checked_image_ref(image_ref)
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"ok": False, "host_port": None}
@@ -315,6 +329,9 @@ class ContainerOps:
         """
         Distinguishes registry OCI manifest digests (`repo@sha256:...`) from local Docker image IDs (`sha256:...`).
         """
+        checked_image_ref(image_tag)
+        if digest:
+            checked_image_ref(digest)
         if "@" in digest:
             return digest
         if digest.startswith("sha256:"):

@@ -14,6 +14,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 from .db_backend import db_transaction, get_db
+from .git_source import checked_git_ref, checked_git_url, git_protocols
 
 
 class WebhookDeployments:
@@ -169,7 +170,9 @@ class WebhookDeployments:
             if app.get("git_url"):
                 from .database import Database
 
-                git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+                git_url = checked_git_url(app["git_url"])
+                target_ref = checked_git_ref(commit_sha if commit_sha and commit_sha != "HEAD" else branch)
+                git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": git_protocols()}
                 creds = Database.get_secret("git-credentials", org_id) or {}
                 http_tok = str(creds.get("token") or os.getenv("FERELD_GIT_HTTP_TOKEN", "")).strip()
                 ssh_key_path = str(creds.get("ssh_key_path") or os.getenv("FERELD_GIT_SSH_KEY_PATH", "")).strip()
@@ -194,7 +197,7 @@ class WebhookDeployments:
 
                 try:
                     clone_proc = subprocess.run(
-                        ["git", "clone", "--no-checkout", app["git_url"], tmpdir],
+                        ["git", "clone", "--no-checkout", "--", git_url, tmpdir],
                         env=git_env,
                         capture_output=True,
                         text=True,
@@ -203,7 +206,6 @@ class WebhookDeployments:
                     )
                     if clone_proc.returncode != 0:
                         raise RuntimeError(f"Git clone failed for {app['git_url']}: {_redact_git(clone_proc.stderr.strip())}")
-                    target_ref = commit_sha if commit_sha and commit_sha != "HEAD" else branch
                     co_proc = subprocess.run(
                         ["git", "-C", tmpdir, "checkout", "--detach", target_ref],
                         env=git_env,
@@ -214,7 +216,7 @@ class WebhookDeployments:
                     )
                     if co_proc.returncode != 0:
                         fetch_proc = subprocess.run(
-                            ["git", "-C", tmpdir, "fetch", "--depth", "1", "origin", target_ref],
+                            ["git", "-C", tmpdir, "fetch", "--depth", "1", "--", "origin", target_ref],
                             env=git_env,
                             capture_output=True,
                             text=True,

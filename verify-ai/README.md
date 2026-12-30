@@ -3,10 +3,10 @@
 The `fereld verify-ai` release check on its own. It installs PyYAML and nothing else, so it suits a CI job that does not
 need the rest of Fereld.
 
-It is not on PyPI yet. Install it from the repository:
+It has [its own repository](https://github.com/sasivardhini/fereld-verify), with a shorter guide. It is not on PyPI yet:
 
 ```sh
-pip install "git+https://github.com/sasivardhini/fereld#subdirectory=verify-ai"
+pip install "git+https://github.com/sasivardhini/fereld-verify"
 fereld-verify --demo          # blocks a bad release of a built-in assistant
 fereld-verify ai-suite.yaml   # checks yours
 ```
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: sasivardhini/fereld/verify-ai@main  # pin a commit SHA in real use
+      - uses: sasivardhini/fereld-verify@main  # pin a commit SHA in real use
         with:
           suite: ai-suite.yaml
           report: assistant-report.html

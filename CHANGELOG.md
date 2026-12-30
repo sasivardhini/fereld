@@ -2,6 +2,12 @@
 
 ## 1.14.0
 
+Security. Upgrade if anyone else has a key to your server:
+
+- A member could run commands on the server through the branch name of a hosted app. Repository addresses, branches and commits are now checked before git sees them. This affects 1.13.0 and earlier.
+- The server refuses an image name or digest that Docker could read as an option, such as `--privileged`.
+- A hosted app can no longer be built from a path on the server, unless you set `FERELD_ALLOW_LOCAL_GIT=1` there.
+
 Changed:
 
 - Without `image=`, a function runs on the Python version you use. Before this it ran on Python 3.10, so the first example failed for anyone on Python 3.11 or later with "code expected at most 16 arguments, got 18".

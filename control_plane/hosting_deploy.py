@@ -14,6 +14,7 @@ import uuid
 from typing import Any, Callable, Dict, Optional
 
 from .db_backend import db_transaction
+from .hosting_containers import checked_image_ref
 
 log = logging.getLogger("fereld.hosting")
 
@@ -295,6 +296,9 @@ class Deployments:
         the existing container, verifies healthcheck before cutting over, and fails closed if no
         runtime execution is available.
         """
+        checked_image_ref(image_tag)
+        if image_digest:
+            checked_image_ref(image_digest)
         dep_id = f"dep_{uuid.uuid4().hex[:10]}"
         digest = image_digest or cls.resolve_oci_image_digest(image_tag)
         now = time.time()

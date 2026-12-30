@@ -8,6 +8,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 from .db_backend import db_transaction, get_db
+from .git_source import checked_git_ref, checked_git_url
 from .hosting_containers import ContainerOps
 from .hosting_deploy import Deployments
 from .hosting_services import SERVICE_TEMPLATES, ManagedServices
@@ -109,6 +110,9 @@ class HostingPlatform(Deployments, ContainerOps, ManagedServices, WebhookDeploym
         now = time.time()
         org = org_id or "default-org"
         validate_route(custom_domain or "unset", healthcheck_path or "/health")
+        if git_url:
+            checked_git_url(git_url)
+        checked_git_ref(git_branch or "main")
         if custom_domain:
             custom_domain = custom_domain.lower()
         with db_transaction(immediate=True) as (conn, cur):

@@ -27,7 +27,7 @@ We also ran it on [AnythingLLM with a local model](docs/CASE_STUDY_ANYTHINGLLM.m
 It works with any assistant that answers JSON requests over HTTP. The demo needs no Docker, GPU or API key. Checks compare text, status codes and sources. To compare meaning, add [a judge model](examples/ai-release-check/README.md#check-your-own-assistant), which can run locally.
 
 - [Test whether one user can see another's documents](https://sasivardhini.github.io/fereld/test-rag-permissions.html), in ten ways per secret.
-- [Run it in GitHub Actions](verify-ai/README.md), or install the check without the rest of Fereld.
+- Run it in GitHub Actions, or install the check on its own, with [fereld-verify](https://github.com/sasivardhini/fereld-verify).
 - [Require a reviewed baseline](docs/AI_RELEASE_APPROVAL.md) before a release.
 
 ## Run apps and Python jobs

@@ -275,6 +275,9 @@ class HostingDeployTests(IsolatedDatabaseTestCase):
         subprocess.run(["git", "-C", str(repo_dir), "add", "."], check=True)
         subprocess.run(["git", "-C", str(repo_dir), "commit", "-m", "c2"], check=True, capture_output=True)
 
+        local_git = patch.dict(os.environ, {"FERELD_ALLOW_LOCAL_GIT": "1"})
+        local_git.start()
+        self.addCleanup(local_git.stop)
         app_git = HostingPlatform.create_app(
             "org-audit", prj["project_id"], prj["default_env_id"], "git-exact", git_url=str(repo_dir), git_branch="main"
         )
