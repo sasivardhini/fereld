@@ -19,7 +19,6 @@ from tests._isolated_db import IsolatedDatabaseTestCase
 
 class HostingDeployTests(IsolatedDatabaseTestCase):
     def test_build_runner_plans_and_subprocess_execution(self):
-        self.assertIn("compose", build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="compose"))
         self.assertIn("pack", build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="buildpacks"))
         with self.assertRaises(ValueError):
             build_image_plan(repo_dir="/tmp/app", image_tag="app:v1", build_type="unknown")

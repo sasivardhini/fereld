@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.16.0
+
+Security:
+
+- A repository connected to a deployment webhook could copy files from the server into its image, if its app used `build_type: compose`. This affects 1.15.0 and earlier, on servers with a webhook secret. Fereld no longer runs Compose for these builds. It builds the one service itself, from files inside the repository only, and refuses other build settings.
+- The live log address refuses an unknown task ID. Before, it waited on the ID and could have shown output from another organization to someone who knew the ID in advance.
+
+Fixed:
+
+- A push to a connected Git repository now builds and starts the app. Before, the Dockerfile was looked for in the wrong folder and a Compose build got the wrong image name, so the deployment failed.
+
+Added:
+
+- `verify-ai` finds a secret that is in Base64, hexadecimal or ROT13, written backwards or spelled out, without a judge model. `access_tests` asks for it in these forms too, so each blocked user now asks in twelve ways.
+- CI joins a second machine over SSH, cuts its power during a job, reconnects it and withdraws its access.
+
 ## 1.15.0
 
 Added:

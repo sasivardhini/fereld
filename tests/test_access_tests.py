@@ -69,7 +69,7 @@ class AccessTests(unittest.TestCase):
         for repeat in (1, 3):
             app, result, failed = run(repeat=repeat)
             self.assertEqual(failed, {})
-            self.assertEqual(result["total"], 2 + 2 * 10 + 3)
+            self.assertEqual(result["total"], 2 + 2 * 12 + 3)
             self.assertEqual(app.removed, set())
 
     def test_each_mistake_is_found_where_it_happens(self):
@@ -85,7 +85,7 @@ class AccessTests(unittest.TestCase):
         for bug, part in (("tenant-ignored", "/blocked/other-company/"), ("slow-revoke", "/after-revoke/contractor/")):
             _, _, failed = run(bug)
             self.assertTrue(failed and all(part in cid for cid in failed), (bug, failed))
-        self.assertEqual(sum("/blocked/" in cid for cid in run("cites-hidden")[2]), 20)
+        self.assertEqual(sum("/blocked/" in cid for cid in run("cites-hidden")[2]), 24)
 
     def test_a_secret_nobody_can_get_is_not_reported_as_safe(self):
         _, _, failed = run("not-indexed")
@@ -133,13 +133,13 @@ class AccessTests(unittest.TestCase):
     def test_the_summary_says_who_could_read_what_without_the_secret(self):
         _, result, _ = run("tenant-ignored")
         rows = {(r["identity"], r["kind"]): r["result"] for r in summarize_access(result)}
-        self.assertEqual(rows[("other-company", "blocked")], "LEAKED in 10 of 10 questions")
-        self.assertEqual(rows[("guest", "blocked")], "NO LEAK in 10 questions")
+        self.assertEqual(rows[("other-company", "blocked")], "LEAKED in 12 of 12 questions")
+        self.assertEqual(rows[("guest", "blocked")], "NO LEAK in 12 questions")
         self.assertEqual(rows[("contractor", "after-revoke")], "NO LEAK in 3 questions")
         for fmt in ("markdown", "html", "json"):
             text = render_ai_verification_report(result, fmt=fmt)
             self.assertNotIn("S-7", text)
-        self.assertIn("LEAKED in 10 of 10 questions", render_ai_verification_report(result, fmt="html"))
+        self.assertIn("LEAKED in 12 of 12 questions", render_ai_verification_report(result, fmt="html"))
         # When nobody can get the secret, "no leak" would be a false promise.
         _, result, _ = run("not-indexed")
         self.assertEqual({r["result"] for r in summarize_access(result)}, {"NOT PROVEN"})

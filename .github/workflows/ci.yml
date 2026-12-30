@@ -254,6 +254,22 @@ jobs:
         env:
           FERELD_MEASURE: "1"
 
+  two-machines:
+    name: Second machine over SSH, with a power cut
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DIND_IMAGE: docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install .
+      - run: bash scripts/ci_two_machines.sh
+
   rootless:
     name: Worker on rootless Docker
     runs-on: ubuntu-latest
@@ -403,6 +419,10 @@ jobs:
         env:
           FERELD_LIVE_DOCKER: "1"
         run: python -m unittest tests.test_dbrecovery tests.test_handover -v
+      - name: Verify that a Git push becomes a running app
+        env:
+          FERELD_LIVE_DOCKER: "1"
+        run: python -m unittest tests.test_git_builds -v
 
   gvisor:
     name: Real gVisor sandbox smoke test

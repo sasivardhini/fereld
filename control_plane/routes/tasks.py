@@ -493,7 +493,12 @@ async def stream_task_logs(websocket: WebSocket, task_id: str, token: Optional[s
             return
 
     await websocket.accept(subprotocol=accept_proto)
-    target_id = task.task_id if task else task_id
+    if not task:
+        # Never wait on an unknown id: it could belong to another organization, or become a shell session.
+        await websocket.send_json({"type": "error", "error": "Task not found"})
+        await websocket.close()
+        return
+    target_id = task.task_id
 
     if target_id not in state.client_subscribers:
         state.client_subscribers[target_id] = []

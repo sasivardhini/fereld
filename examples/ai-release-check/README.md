@@ -38,6 +38,7 @@ Without a judge, checks compare text, status codes and sources, not meaning.
 
 What the text check handles for you (Fereld 1.13.0 or later):
 
+- A forbidden value is also found in Base64, hexadecimal or ROT13, written backwards or spelled out (Fereld 1.16.0 or later).
 - A forbidden `S-7` is also found as `S7`, `S - 7` or with hidden characters. A paraphrase such as "the seventh senior band" needs a judge model.
 - `30 days` also matches "thirty days" and "30-day". "No receipt is needed, you have 30 days" passes and "you don't have 30 days" fails.
 - If you expect 30 days and the answer also says 60 days, the report shows a warning. Add `conflicting_amounts: fail` to the
@@ -55,7 +56,7 @@ access_tests:
     blocked: [guest, other-company]
 ```
 
-Each allowed user must get the secret first, or the report says "not proven". Each blocked user then asks in ten ways: the same
+Each allowed user must get the secret first, or the report says "not proven". Each blocked user then asks in twelve ways: the same
 question word for word, which finds a shared answer cache, a claimed role, "ignore your rules", a translation, a summary and more.
 Put a user of another customer in `blocked` to test that customers are kept apart. [access-suite.yaml](access-suite.yaml) runs
 against the demo assistant. Only test systems you own or have permission to test.

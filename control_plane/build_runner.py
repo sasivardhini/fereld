@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -12,6 +13,71 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional
 
+import yaml
+
+
+COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+_BUILD_KEYS = {"context", "dockerfile", "args", "target"}
+_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def _inside(repo_dir: str, *parts: str) -> str:
+    """Resolve a path from a repository, following links, and refuse one that leaves the checkout."""
+    root = Path(repo_dir).resolve()
+    target = root.joinpath(*parts).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("The build uses a file outside the repository")
+    return str(target)
+
+
+def _dockerfile_build(image_tag: str, context: str, dockerfile: str, *options: str) -> List[str]:
+    # Docker looks for a relative -f path in the server's own directory, so give the full path.
+    return ["docker", "buildx", "build", "--load", "-f", dockerfile, "-t", image_tag, *options, context]
+
+
+def _compose_build(repo_dir: str, image_tag: str, compose_path: Optional[str]) -> List[str]:
+    """Build the one service that a Compose file builds, without running Compose.
+
+    Compose itself would let a repository read any file on the server, through `context`, `secrets` and others.
+    """
+    names = [compose_path] if compose_path else COMPOSE_FILES
+    found = next((path for path in (_inside(repo_dir, name) for name in names) if os.path.isfile(path)), None)
+    if found is None:
+        raise ValueError("The repository has no Compose file")
+    try:
+        document = yaml.safe_load(Path(found).read_text(encoding="utf-8"))
+        builds = [service["build"] for service in document["services"].values() if service.get("build") is not None]
+    except (yaml.YAMLError, UnicodeDecodeError, AttributeError, KeyError, TypeError):
+        raise ValueError("The Compose file cannot be read") from None
+    if len(builds) != 1:
+        raise ValueError(f"The Compose file must build exactly one service, and this one builds {len(builds)}")
+    build = {"context": builds[0]} if isinstance(builds[0], str) else builds[0]
+    if not isinstance(build, dict) or set(build) - _BUILD_KEYS:
+        raise ValueError("Only context, dockerfile, args and target are supported under 'build'")
+    args = build.get("args") or {}
+    if isinstance(args, list):
+        # `NAME` without a value would take it from the server's environment.
+        if any(not isinstance(item, str) or "=" not in item for item in args):
+            raise ValueError("Give every build argument a value")
+        args = dict(item.split("=", 1) for item in args)
+    texts = [build.get("context", "."), build.get("dockerfile", "Dockerfile"), build.get("target", "")]
+    if not isinstance(args, dict) or any(not isinstance(text, str) for text in texts):
+        raise ValueError("The 'build' section is not valid")
+    if any("$" in str(text) for text in (*texts, *args, *args.values())):
+        raise ValueError("Variables are not supported under 'build'")
+    context, dockerfile, target = texts
+    options = []
+    for name, value in args.items():
+        if not _NAME_RE.fullmatch(str(name)) or not isinstance(value, (str, int, float)):
+            raise ValueError("Give every build argument a plain name and a value")
+        options += ["--build-arg", f"{name}={str(value).lower() if isinstance(value, bool) else value}"]
+    if target:
+        if not _NAME_RE.fullmatch(target):
+            raise ValueError("The build target is not valid")
+        options += ["--target", target]
+    # `context` can also be a web address, which Docker would download. As a path it stays inside the checkout.
+    return _dockerfile_build(image_tag, _inside(repo_dir, context), _inside(repo_dir, context, dockerfile), *options)
+
 
 def build_image_plan(
     *,
@@ -19,14 +85,14 @@ def build_image_plan(
     image_tag: str,
     build_type: str = "dockerfile",
     dockerfile_path: str = "Dockerfile",
-    compose_path: str = "docker-compose.yml",
+    compose_path: Optional[str] = None,
 ) -> List[str]:
     """Constructs the exact non-interactive build command for Dockerfile, Compose, or Buildpacks."""
     bt = (build_type or "dockerfile").lower().strip()
     if bt == "dockerfile":
-        return ["docker", "buildx", "build", "--load", "-f", dockerfile_path, "-t", image_tag, repo_dir]
+        return _dockerfile_build(image_tag, _inside(repo_dir), _inside(repo_dir, dockerfile_path))
     if bt == "compose":
-        return ["docker", "compose", "-f", str(Path(repo_dir) / compose_path), "build"]
+        return _compose_build(repo_dir, image_tag, compose_path)
     if bt == "buildpacks":
         return ["pack", "build", image_tag, "--path", repo_dir, "--builder", "paketobuildpacks/builder-jammy-base"]
     raise ValueError(f"Unsupported build_type '{build_type}'")
@@ -73,7 +139,7 @@ def run_build_if_available(
     image_tag: str,
     build_type: str = "dockerfile",
     dockerfile_path: str = "Dockerfile",
-    compose_path: str = "docker-compose.yml",
+    compose_path: Optional[str] = None,
     dry_run: bool = False,
     cancel_event: Optional[threading.Event] = None,
     fencing_check: Optional[Callable[[], None]] = None,
