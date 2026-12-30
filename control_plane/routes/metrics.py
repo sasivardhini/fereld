@@ -33,7 +33,7 @@ async def get_prometheus_metrics():
     """Prometheus metrics for the whole cluster. Set FERELD_METRICS_TOKEN to require it as a bearer token."""
     lines = []
 
-    # 1. Tasks by Status
+    # Tasks by Status
     lines.append("# HELP fereld_tasks_total Current in-memory task records by status")
     lines.append("# TYPE fereld_tasks_total gauge")
     status_counts = {"COMPLETED": 0, "FAILED": 0, "RUNNING": 0, "QUEUED": 0}
@@ -48,7 +48,7 @@ async def get_prometheus_metrics():
     for st, cnt in sorted(status_counts.items()):
         lines.append(f'fereld_tasks_total{{status="{st}"}} {cnt}')
 
-    # 2. Task Duration Percentiles
+    # Task Duration Percentiles
     lines.append("\n# HELP fereld_task_duration_seconds Task execution latency percentiles")
     lines.append("# TYPE fereld_task_duration_seconds gauge")
     durations.sort()
@@ -60,7 +60,7 @@ async def get_prometheus_metrics():
         rendered = f"{value:.3f}" if math.isfinite(value) else "NaN"
         lines.append(f'fereld_task_duration_seconds{{quantile="{fraction}"}} {rendered}')
 
-    # 3. Active Workers by Region
+    # Active Workers by Region
     lines.append("\n# HELP fereld_workers_active Number of active connected worker nodes by region")
     lines.append("# TYPE fereld_workers_active gauge")
     region_counts = {}
@@ -71,7 +71,7 @@ async def get_prometheus_metrics():
     if not region_counts:
         lines.append('fereld_workers_active{region="none"} 0')
 
-    # 4. Worker Hardware & Load Gauges
+    # Worker Hardware & Load Gauges
     lines.append("\n# HELP fereld_worker_active_containers Number of active tasks recorded for worker")
     lines.append("# TYPE fereld_worker_active_containers gauge")
     for w in state.workers.values():
@@ -98,7 +98,7 @@ async def get_prometheus_metrics():
             if isinstance(vram, (int, float)) and math.isfinite(vram) and vram >= 0:
                 lines.append(f'fereld_worker_gpu_vram_mb{{worker="{_label(w.worker_id)}",gpu="{gname}",device="{index}"}} {vram}')
 
-    # 5. Core runtime counters
+    # Core runtime counters
     summary = Database.get_compute_summary()
     lines.append("\n# HELP fereld_cpu_seconds_total Total CPU core-seconds consumed")
     lines.append("# TYPE fereld_cpu_seconds_total counter")
@@ -109,7 +109,7 @@ async def get_prometheus_metrics():
     lines.append(f"fereld_gpu_seconds_total {summary.get('total_gpu_seconds', 0.0):.2f}")
 
 
-    # 6. Workflows by Status
+    # Workflows by Status
     wfs = Database.list_workflows(limit=100)
     wf_counts = {"COMPLETED": 0, "FAILED": 0, "RUNNING": 0}
     for wf in wfs:

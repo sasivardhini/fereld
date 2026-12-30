@@ -10,13 +10,13 @@ Include what you found, how to reproduce it, and which part is affected (control
 
 ## Supported versions
 
-Fereld is a developer preview. Only the latest commit on `main` and the latest release receive fixes. Older versions are not patched.
+Fereld is a developer preview. Only the latest commit on `main` and the latest release receive fixes. Older versions are not patched. Past problems are in the [security advisories](https://github.com/sasivardhini/fereld/security/advisories).
 
-No release has been tagged yet. Releases will be GitHub releases created from `v*` tags by [release.yml](.github/workflows/release.yml). Each one will carry a CycloneDX SBOM, a `SHA256SUMS` file and build provenance attestations, which you can check with `gh attestation verify <file> --repo sasivardhini/fereld`.
+[Releases](https://github.com/sasivardhini/fereld/releases) are built from `v*` tags by [release.yml](.github/workflows/release.yml). Each one carries a CycloneDX SBOM, a `SHA256SUMS` file and build provenance attestations, which you can check with `gh attestation verify <file> --repo sasivardhini/fereld`.
 
 ## Scope and current limits
 
-Fereld is meant for code you trust, on machines you control. Known gaps are listed in [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and the threat model is in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md). In particular:
+Fereld is meant for code you trust, on machines you control. Known gaps are listed in [docs/LIMITATIONS.md](docs/LIMITATIONS.md). In particular:
 
 - Ordinary Docker tasks are not a security boundary against hostile code. Use the gVisor (`runsc`) sandbox runtime for untrusted code.
 - No independent security review or penetration test has been done.

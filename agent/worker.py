@@ -49,7 +49,7 @@ def detect_hardware():
 
     gpus = []
 
-    # 1. Explicit override via FERELD_GPUS env var (e.g. "NVIDIA RTX 4090:24576,NVIDIA A100:81920")
+    # Explicit override via FERELD_GPUS env var (e.g. "NVIDIA RTX 4090:24576,NVIDIA A100:81920")
     env_gpus = os.getenv("FERELD_GPUS")
     if env_gpus:
         for entry in env_gpus.split(","):
@@ -62,7 +62,7 @@ def detect_hardware():
             else:
                 gpus.append({"name": entry, "memory_mb": 16384})
 
-    # 2. Check for NVIDIA GPUs via nvidia-smi (capture real UUIDs when available)
+    # Check for NVIDIA GPUs via nvidia-smi (capture real UUIDs when available)
     if not gpus:
         try:
             smi = subprocess.run(
@@ -82,7 +82,7 @@ def detect_hardware():
         except (OSError, subprocess.SubprocessError):
             pass
 
-    # 3. Check for Apple Silicon GPU (Metal / MPS)
+    # Check for Apple Silicon GPU (Metal / MPS)
     if not gpus and sys.platform == "darwin":
         try:
             proc = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True)
@@ -281,7 +281,7 @@ class FereldWorker(TaskExecution, InteractiveSessions):
         while True:
             try:
                 async with self._connect_control_plane() as ws:
-                    # 1. Send Handshake
+                    # Send Handshake
                     handshake = {
                         "type": "REGISTER",
                         "attempts": {
@@ -299,7 +299,7 @@ class FereldWorker(TaskExecution, InteractiveSessions):
                     }
                     await ws.send(json.dumps(handshake))
 
-                    # 2. Start heartbeat & message loop
+                    # Start heartbeat & message loop
                     heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws))
                     loop = asyncio.get_running_loop()
                     try:

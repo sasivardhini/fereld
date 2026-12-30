@@ -312,7 +312,7 @@ class WebhookDeployments:
         lease_owner = f"deployer:{HACoordinator.get_node_id()}"
         processed = 0
 
-        # 1. Crash recovery: reclaim expired RUNNING hosting.deploy leases
+        # Crash recovery: reclaim expired RUNNING hosting.deploy leases
         with db_transaction(immediate=True) as (conn, cur):
             cur.execute(
                 """
@@ -350,7 +350,7 @@ class WebhookDeployments:
                         (now, exp["task_id"], exp_fence, now),
                     )
 
-        # 2. Claim and execute one job at a time (no batch claiming without active lease renewal)
+        # Claim and execute one job at a time (no batch claiming without active lease renewal)
         for _ in range(limit):
             claimed: Optional[Dict[str, Any]] = None
             claim_now = time.time()

@@ -37,7 +37,7 @@ async def list_apps(auth: dict = Depends(require_role("read_only"))):
 async def stop_app(app_name: str, auth: dict = Depends(require_role("admin"))):
     org_id = auth.get("org_id", "default-org")
 
-    # 1. Remove active endpoints from memory (scoped to org)
+    # Remove active endpoints from memory (scoped to org)
     removed_endpoints = []
     for key in list(state.web_endpoints.keys()):
         ep = state.web_endpoints[key]
@@ -45,7 +45,7 @@ async def stop_app(app_name: str, auth: dict = Depends(require_role("admin"))):
             removed_endpoints.append(f"{ep.app_name}/{ep.function_name}")
             del state.web_endpoints[key]
 
-    # 2. Delete from SQLite database (removes endpoints and cron jobs for this org)
+    # Delete from SQLite database (removes endpoints and cron jobs for this org)
     Database.delete_app(app_name, org_id=org_id)
 
     return {

@@ -12,4 +12,4 @@ Later, depending on what users need:
 - vLLM and SGLang serving tested on real GPUs.
 - Multi-machine hosting with public TLS certificates.
 
-Hardware-dependent work needs people with that hardware. If you can run tests on a GPU machine or a multi-node setup, see [docs/COMMUNITY_HARDWARE_PROGRAM.md](docs/COMMUNITY_HARDWARE_PROGRAM.md).
+Hardware-dependent work needs people with that hardware. If you can run tests on a GPU machine or a multi-node setup, please [open an issue](https://github.com/sasivardhini/fereld/issues/new).

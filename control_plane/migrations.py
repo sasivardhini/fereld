@@ -595,7 +595,7 @@ def _migration_0004_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
     real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
 
-    # 1. Real scheduler leadership lease table (prevents split-brain scheduling)
+    # Real scheduler leadership lease table (prevents split-brain scheduling)
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS scheduler_leases (
@@ -608,7 +608,7 @@ def _migration_0004_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         """
     )
 
-    # 2. Cross-replica worker message routing table
+    # Cross-replica worker message routing table
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS replica_messages (
@@ -626,11 +626,11 @@ def _migration_0004_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         "CREATE INDEX IF NOT EXISTS idx_replica_messages_target ON replica_messages (target_node_id, status, id ASC)"
     )
 
-    # 3. Track which control-plane replica owns each worker socket & draining state
+    # Track which control-plane replica owns each worker socket & draining state
     _ensure_column(conn, cur, "workers_state", "control_plane_node_id", "TEXT", None)
     _ensure_column(conn, cur, "ha_cluster_nodes", "draining", "INTEGER NOT NULL DEFAULT 0", None)
 
-    # 4. Fix cross-tenant namespace collision on artifacts: PRIMARY KEY (org_id, name, version)
+    # Fix cross-tenant namespace collision on artifacts: PRIMARY KEY (org_id, name, version)
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS artifacts_v2 (
@@ -667,7 +667,7 @@ def _migration_0005_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
     auto_pk = "BIGSERIAL PRIMARY KEY" if conn.is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
     real_t = "DOUBLE PRECISION" if conn.is_postgres else "REAL"
 
-    # 1. Individual worker identities & short-lived enrollment tokens
+    # Individual worker identities & short-lived enrollment tokens
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS worker_enrollment_tokens (
@@ -695,7 +695,7 @@ def _migration_0005_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         """
     )
 
-    # 2. Scoped service accounts & API key metadata (keep api_keys at 6 columns for legacy positional INSERT compatibility)
+    # Scoped service accounts & API key metadata (keep api_keys at 6 columns for legacy positional INSERT compatibility)
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS api_key_metadata (
@@ -720,7 +720,7 @@ def _migration_0005_up(conn: UnifiedConnection, cur: UnifiedCursor) -> None:
         """
     )
 
-    # 3. Tamper-resistant hash-chained audit logs
+    # Tamper-resistant hash-chained audit logs
     cur.execute(
         f"""
         CREATE TABLE IF NOT EXISTS audit_logs (

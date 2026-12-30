@@ -55,7 +55,7 @@ class TaskExecution:
 
         c_server_url = self._container_server_url()
 
-        # 1. Custom Image Build / Cache Check
+        # Custom Image Build / Cache Check
         if image_recipe and "dockerfile" in image_recipe:
             target_tag = image_recipe.get("tag", image)
             image_exists = False
@@ -136,7 +136,7 @@ fn(*args, **kwargs)
                 }))
             image = target_tag
 
-        # 2. Setup Persistent Volumes with S3 Sync Down
+        # Setup Persistent Volumes with S3 Sync Down
         volume_mounts = {}
         shm_host_dir = "/tmp/fereld_shm"
         os.makedirs(shm_host_dir, exist_ok=True)
@@ -164,7 +164,7 @@ fn(*args, **kwargs)
             volume_mounts[str(host_vol_dir)] = {"bind": container_path, "mode": "rw"}
             ctx.setdefault("mounted_volumes", []).append((sync_config, str(host_vol_dir)))
 
-        # 3. Check for warm container reuse (disabled for bidirectional stdin WS sessions)
+        # Check for warm container reuse (disabled for bidirectional stdin WS sessions)
         invocation = task_data.get("invocation")
         is_asgi_ws = isinstance(invocation, dict) and invocation.get("mode") == "asgi_ws"
         is_warm_execution = False

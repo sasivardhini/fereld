@@ -206,7 +206,7 @@ class CronScheduler:
         while self.is_running:
             try:
                 now = time.time()
-                # 0. Reclaim any stale IN_FLIGHT messages from crashed replicas, then deliver pending messages
+                # Reclaim any stale IN_FLIGHT messages from crashed replicas, then deliver pending messages
                 HACoordinator.reclaim_stale_in_flight_messages(ttl_seconds=30.0, now=now)
                 for msg in HACoordinator.fetch_pending_replica_messages(now=now):
                     ws = state.worker_sockets.get(msg["worker_id"])
@@ -222,10 +222,10 @@ class CronScheduler:
                     else:
                         HACoordinator.nack_replica_message(msg["id"], in_flight_ts=msg.get("in_flight_ts"))
 
-                # 1. Evict locally connected dead workers
+                # Evict locally connected dead workers
                 await state.check_evict_dead_workers(timeout_seconds=90.0)
 
-                # 2. Acquire/renew scheduler leadership lease (only leader runs global scheduling & cron)
+                # Acquire/renew scheduler leadership lease (only leader runs global scheduling & cron)
                 if HACoordinator.is_draining():
                     await asyncio.sleep(2)
                     continue
@@ -244,7 +244,7 @@ class CronScheduler:
                     log.warning("Scheduler lost the leader lease (token %s) mid-iteration; stopping leader work", fence)
                     return False
 
-                # 2b. Reclaim expired durable task leases, reroute dead-replica messages, & enforce deadlines
+                # Reclaim expired durable task leases, reroute dead-replica messages, & enforce deadlines
                 HACoordinator.reroute_dead_replica_messages()
                 await state.reclaim_expired_attempts(now)
 
@@ -263,19 +263,19 @@ class CronScheduler:
                         state.tasks[tid].error = dt.get("error")
                         await state._emit_terminal_failure(state.tasks[tid], dt.get("error") or "Deadline exceeded")
 
-                # 1c. Dispatch any queued or retry-ready tasks
+                # Dispatch any queued or retry-ready tasks
                 if not fenced():
                     await asyncio.sleep(2)
                     continue
                 await state.dispatch_next_pending()
 
-                # 2. Enforce Sandbox TTL expirations
+                # Enforce Sandbox TTL expirations
                 await self._reap_expired_sandboxes(now)
 
-                # 3. Enforce HA control-plane lease expirations & auto-failover
+                # Enforce HA control-plane lease expirations & auto-failover
                 Database.expire_stale_ha_nodes(ttl_seconds=15.0)
 
-                # 3b. Execute queued GitHub webhook deployment jobs non-blockingly in background thread executor
+                # Execute queued GitHub webhook deployment jobs non-blockingly in background thread executor
                 if not fenced():
                     await asyncio.sleep(2)
                     continue
@@ -286,7 +286,7 @@ class CronScheduler:
                             asyncio.to_thread(HostingPlatform.process_pending_webhook_deployments, 3)
                         )
 
-                # 4. Check and trigger scheduled cron jobs
+                # Check and trigger scheduled cron jobs
                 jobs = Database.load_cron_jobs()
                 for job in jobs:
                     if not job.get("is_active", True):
@@ -298,7 +298,7 @@ class CronScheduler:
                             break
                         await self._trigger_job(job)
 
-                # 5. Scheduled backups when FERELD_BACKUP_DIR is configured
+                # Scheduled backups when FERELD_BACKUP_DIR is configured
                 bkp_dir = os.getenv("FERELD_BACKUP_DIR", "").strip()
                 if bkp_dir and fenced():
                     interval = float(os.getenv("FERELD_BACKUP_INTERVAL_SECONDS", "3600"))
@@ -316,7 +316,7 @@ class CronScheduler:
         app_name = job["app_name"]
         fn_name = job["function_name"]
 
-        # 1. Calculate next run time
+        # Calculate next run time
         sched_type = job["schedule_type"]
         sched_expr = job["schedule_expr"]
         now = time.time()
@@ -335,7 +335,7 @@ class CronScheduler:
             log.info("Cron job %s run already claimed by another scheduler; skipping", job_key)
             return
 
-        # 2. Dispatch task to worker
+        # Dispatch task to worker
         task_id = str(uuid.uuid4())
         worker, gpu_uuids = state.find_worker_and_reserve_gpus(job.get("gpu", False), task_id)
         if not worker:

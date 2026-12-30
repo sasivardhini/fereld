@@ -478,13 +478,13 @@ def reconcile_manifest(
             out.update(extra or {})
             return out
 
-        # 0. Containers recorded before stack networks existed (or detached by hand) rejoin the stack network.
+        # Containers recorded before stack networks existed (or detached by hand) rejoin the stack network.
         #    `docker network connect` does not restart anything, so this is safe for data-bearing services too.
         if prior_services and os.getenv("FERELD_HOSTING_RUNTIME", "").strip().lower() == "docker":
             _fence()
             attach_stack_network(org_id, name, prior_services)
 
-        # 1. Repair planning: which recorded components are drifted, and may we touch them?
+        # Repair planning: which recorded components are drifted, and may we touch them?
         force: set = set()
         manual_actions: List[Dict[str, Any]] = []
         if repair and prior_services:
@@ -691,7 +691,7 @@ def reconcile_manifest(
                     report["recorded"] = False
             raise ManifestApplyError(error, report) from exc
 
-        # 2. Remove services dropped from the manifest and instances superseded in this run (stateless only).
+        # Remove services dropped from the manifest and instances superseded in this run (stateless only).
         retained: Dict[str, Any] = {}
         removed: List[str] = []
         for old_name, old_svc in [(n, s) for n, s in prior_services.items() if n not in new_services] + replaced:
@@ -706,7 +706,7 @@ def reconcile_manifest(
             else:
                 removed.append(old_name)
 
-        # 3. Status: components touched in this run were verified by the platform; re-check the reused ones live.
+        # Status: components touched in this run were verified by the platform; re-check the reused ones live.
         touched_names = {t["service"] for t in touched}
         components = _inspect_services(org_id, {k: v for k, v in new_services.items() if k not in touched_names}, plan["order"], name)
         for t in touched:

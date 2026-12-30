@@ -139,7 +139,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     endpoint.total_invocations += 1
     Database.increment_endpoint_invocations(endpoint.key)
 
-    # 1. Build structured JSON invocation (template payload stays opaque on control plane)
+    # Build structured JSON invocation (template payload stays opaque on control plane)
     if endpoint.is_asgi:
         raw_body = await request.body()
         headers_list = [[k.lower(), v] for k, v in request.headers.items()]
@@ -179,7 +179,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
     secret_env = _resolve_secret_env(endpoint.secrets, endpoint.org_id)
 
-    # 2. Find available worker node
+    # Find available worker node
     task_id = str(uuid.uuid4())
     worker, gpu_uuids = state.find_worker_and_reserve_gpus(endpoint.gpu, task_id)
     if not worker:
@@ -239,7 +239,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
         await _fail_unfinished_web_task(task_id, worker.worker_id, "Worker dispatch failed")
         raise HTTPException(status_code=503, detail=f"Failed to dispatch to worker: {e}")
 
-    # 4. If streaming endpoint, yield Server-Sent Events (SSE) directly
+    # If streaming endpoint, yield Server-Sent Events (SSE) directly
     if endpoint.stream or "text/event-stream" in request.headers.get("accept", ""):
         q = asyncio.Queue()
         state.task_yield_queues[task_id] = q
@@ -268,7 +268,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
 
         return StreamingResponse(sse_generator(), media_type="text/event-stream")
 
-    # 4b. Wait for standard execution to finish
+    # Wait for standard execution to finish
     try:
         await asyncio.wait_for(wait_event.wait(), timeout=endpoint.timeout)
     except asyncio.TimeoutError:
@@ -281,7 +281,7 @@ async def handle_web_endpoint_call(app_name: str, function_name: str, request: R
     if task_result.status == "FAILED":
         raise HTTPException(status_code=500, detail=task_result.error or "Remote execution failed.")
 
-    # 5. Return structured JSON result from worker container
+    # Return structured JSON result from worker container
     if task_result.result_json:
         parsed = json.loads(task_result.result_json)
         output = parsed.get("value") if isinstance(parsed, dict) and "value" in parsed else parsed
